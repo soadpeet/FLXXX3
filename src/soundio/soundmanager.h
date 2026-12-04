@@ -95,6 +95,10 @@ class SoundManager : public QObject {
     /// The controller came after the start (desktop): lists the sound devices again and
     /// routes main and headphones to it (applyPreferredRouting()).
     void applyPreferredRoutingAgain();
+    /// Desktop: the configured devices could not be opened. Tries every WASAPI and
+    /// DirectSound output, one after the other (not saved: the configured devices are tried
+    /// again at the next start). Ok when one of them runs.
+    SoundDeviceStatus setupFallbackDevices();
 #endif
 
     void onDeviceOutputCallback(const SINT iFramesPerBuffer);

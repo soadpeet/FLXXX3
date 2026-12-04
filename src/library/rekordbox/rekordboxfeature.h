@@ -143,6 +143,9 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     bool m_shown = false;
     QString m_devicePlaylist;
     QStringList m_devicePlaylists;
+    // The playlist the user opened (empty: all tracks); kept across rescans.
+    QString m_userPlaylist;
+    void showCurrentList();
     // Library folders at the last check: those with a Rekordbox export are read like a stick.
     QStringList m_libraryFolders;
 #endif

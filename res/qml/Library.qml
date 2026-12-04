@@ -52,9 +52,14 @@ Item {
         desktopLoader.item.focusSearchField();
     }
     // Back to the first level of the BROWSE screen (category TRACK).
+    // A playlist is on the screen (not ALL TRACKS).
+    readonly property bool playlistOpen: !!browseLoader.item && browseLoader.item.openedList !== null && !browseLoader.item.allTracks
+
     function resetBrowse() {
         if (browseLoader.item) {
-            browseLoader.item.selectCategory("TRACK");
+            // A source was chosen: all its tracks. The chosen category stays (ARTIST, KEY ...).
+            browseLoader.item.forgetOpenedList();
+            browseLoader.item.selectCategory(browseLoader.item.category);
         }
     }
 

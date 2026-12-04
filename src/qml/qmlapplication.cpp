@@ -266,7 +266,16 @@ QmlApplication::QmlApplication(
     if (result != SoundDeviceStatus::Ok) {
         const int reInt = static_cast<int>(result);
         qCritical() << "Error setting up sound devices:" << reInt;
-#ifndef Q_OS_ANDROID
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID)
+        // FLXXX3 does not end without a word: another device, else it runs without sound.
+        if (m_pCoreServices->getSoundManager()->setupFallbackDevices() !=
+                SoundDeviceStatus::Ok) {
+            QMessageBox::warning(nullptr,
+                    QStringLiteral("FLXXX3"),
+                    QStringLiteral("No sound output could be opened. FLXXX3 runs without "
+                                   "sound. Check the audio devices and start it again."));
+        }
+#elif !defined(Q_OS_ANDROID)
         exit(reInt);
 #endif
     }

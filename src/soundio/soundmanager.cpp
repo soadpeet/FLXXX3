@@ -546,6 +546,41 @@ SoundDeviceStatus SoundManager::setConfig(const SoundManagerConfig& config) {
 }
 
 #ifdef FLXXX3
+SoundDeviceStatus SoundManager::setupFallbackDevices() {
+    SoundDeviceStatus status = SoundDeviceStatus::Error;
+    for (const QString& api : {SoundManagerConfig::kAPIWasapi,
+                 SoundManagerConfig::kAPIDirectSound}) {
+        const QList<SoundDevicePointer> devices = getDeviceList(api, true, false);
+        for (const auto& pDevice : devices) {
+            if (pDevice->getNumOutputChannels() < 2) {
+                continue;
+            }
+            closeActiveConfig();
+            m_config.setAPI(api);
+            m_config.clearOutputs();
+            m_config.clearInputs();
+            m_config.addOutput(pDevice->getDeviceId(),
+                    AudioOutput(AudioPathType::Main,
+                            0,
+                            mixxx::audio::ChannelCount::stereo(),
+                            0));
+            m_config.setSampleRate(pDevice->getDefaultSampleRate());
+            status = setupDevices();
+            if (status == SoundDeviceStatus::Ok) {
+                qWarning() << "FLXXX3: sound goes to the fallback device"
+                           << pDevice->getDeviceId().name << "via" << api;
+                return status;
+            }
+        }
+    }
+    // Nothing opens: run without sound output.
+    closeActiveConfig();
+    m_config.clearOutputs();
+    m_config.clearInputs();
+    setupDevices();
+    return status;
+}
+
 void SoundManager::applyPreferredRoutingAgain() {
 #ifndef __ANDROID__
     // PortAudio knows only the devices of its start: close the devices, restart it and

@@ -115,19 +115,43 @@ Item {
         root.version++;
     }
 
-    // HISTORY: every track that is loaded into a deck.
+    // HISTORY: every track that is loaded into a deck. The player objects are kept in
+    // properties: getPlayer() gives a new object each time, which the garbage collector
+    // removes when nothing holds it (then no load was reported any more).
+    readonly property var players: [1, 2, 3, 4].map(n => Mixxx.PlayerManager.getPlayer("[Channel" + n + "]"))
+
+    function addLoaded(deck) {
+        const player = root.players[deck];
+        if (player)
+            root.addHistory(player.loadedTrackInfo());
+    }
+
     Connections {
         function onTrackLoaded() {
-            root.addHistory(Mixxx.PlayerManager.getPlayer("[Channel1]").loadedTrackInfo());
+            root.addLoaded(0);
         }
 
-        target: Mixxx.PlayerManager.getPlayer("[Channel1]")
+        target: root.players[0]
     }
     Connections {
         function onTrackLoaded() {
-            root.addHistory(Mixxx.PlayerManager.getPlayer("[Channel2]").loadedTrackInfo());
+            root.addLoaded(1);
         }
 
-        target: Mixxx.PlayerManager.getPlayer("[Channel2]")
+        target: root.players[1]
+    }
+    Connections {
+        function onTrackLoaded() {
+            root.addLoaded(2);
+        }
+
+        target: root.players[2]
+    }
+    Connections {
+        function onTrackLoaded() {
+            root.addLoaded(3);
+        }
+
+        target: root.players[3]
     }
 }

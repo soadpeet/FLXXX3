@@ -244,11 +244,16 @@ Item {
     property var playedCounter: ({})
     property var playedLastUrl: ({})
 
+    // One form for the same file: the list of a stick has "F://Contents/..." (drive root
+    // plus path), the deck "F:/Contents/...".
+    function playedKey(url) {
+        return String(url).replace(/^file:\/*/, "").replace(/\/{2,}/g, "/");
+    }
     function isPlayed(url) {
-        return root.playedMap[String(url)] === true;
+        return root.playedMap[root.playedKey(url)] === true;
     }
     function markPlayed(url) {
-        const key = String(url);
+        const key = root.playedKey(url);
         if (key === "" || root.playedMap[key] === true)
             return;
         root.playedMap[key] = true;
@@ -400,7 +405,7 @@ Item {
             const played = JSON.parse(Mixxx.Config.androidSetting("played_tracks", "[]"));
             const map = {};
             if (Array.isArray(played))
-                played.forEach(u => map[u] = true);
+                played.forEach(u => map[root.playedKey(u)] = true);
             root.playedMap = map;
         } catch (e) {
         }

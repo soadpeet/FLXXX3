@@ -455,6 +455,38 @@ Rectangle {
     function treeKey(label) {
         return root.treeStack.map(e => e.label).join("/") + "/" + label;
     }
+    // ALL TRACKS / IN PLAYLIST: after a playlist was opened, BROWSE and SEARCH work on it; the
+    // switch in the header goes to all tracks of the source and back.
+    property var openedList: null // { idx, label, sourceTitle }
+    property bool allTracks: false
+    function showScope(all) {
+        const sb = root.library.sidebar;
+        if (!sb || !root.openedList || root.allTracks === all)
+            return;
+        root.allTracks = all;
+        if (all) {
+            // The top entry above the playlist is its source: activating it shows all tracks.
+            let top = root.openedList.idx;
+            while (top.parent && top.parent.valid)
+                top = top.parent;
+            sb.activate(top);
+            root.library.sourceTitle = root.openedList.sourceTitle;
+        } else {
+            sb.activate(root.openedList.idx);
+            root.library.sourceTitle = root.openedList.label;
+        }
+        if (root.mode === "BROWSE")
+            root.selectCategory(root.category);
+        else if (root.mode === "SEARCH")
+            root.applySearch();
+    }
+    // Another source: no playlist any more (the main window activates the source itself).
+    function forgetOpenedList() {
+        root.openedList = null;
+        root.allTracks = false;
+        root.treeSelected = "";
+    }
+
     function treeTap(item) {
         const sb = root.library.sidebar;
         if (item.kind === "mylists") {
@@ -466,8 +498,11 @@ Rectangle {
         } else if (sb) {
             root.myListShown = -1;
             root.treeSelected = root.treeKey(item.label);
+            const sourceTitle = root.openedList ? root.openedList.sourceTitle : root.library.sourceTitle;
             sb.activate(item.idx);
             root.library.sourceTitle = item.label;
+            root.openedList = { idx: item.idx, label: item.label, sourceTitle: sourceTitle };
+            root.allTracks = false;
             if (sb.rowCount(item.idx) > 0) {
                 const stack = root.treeStack.slice();
                 stack.push({ idx: item.idx, label: item.label });
@@ -559,11 +594,12 @@ Rectangle {
     Connections {
         function onFolderFilterChanged() {
             if (root.mode === "BROWSE")
-                root.selectCategory("TRACK");
+                root.selectCategory(root.category);
             else if (root.mode === "SEARCH" && root.tracklist)
                 root.runSearch("");
         }
         function onStickFilterChanged() {
+            root.forgetOpenedList();
             if (root.mode === "PLAYLIST") {
                 root.treeStack = [];
                 root.treeBuild();
@@ -576,7 +612,7 @@ Rectangle {
     Connections {
         function onTracklistChanged() {
             if (root.mode === "BROWSE")
-                root.selectCategory("TRACK");
+                root.selectCategory(root.category);
         }
 
         target: root
@@ -641,9 +677,50 @@ Rectangle {
             anchors {
                 left: sourceText.right
                 leftMargin: 8
-                right: filterButton.left
+                right: scopeSwitch.visible ? scopeSwitch.left : filterButton.left
                 rightMargin: 12
                 verticalCenter: parent.verticalCenter
+            }
+        }
+        Row {
+            id: scopeSwitch
+
+            spacing: 2
+            visible: root.openedList !== null && (root.mode === "SEARCH" || (root.mode === "BROWSE" && !root.historyView))
+
+            anchors {
+                right: filterButton.visible ? filterButton.left : sortButton.left
+                rightMargin: 10
+                verticalCenter: parent.verticalCenter
+            }
+
+            Repeater {
+                model: ["ALL TRACKS", "IN PLAYLIST"]
+
+                Rectangle {
+                    id: scopeButton
+
+                    required property int index
+                    required property string modelData
+                    readonly property bool chosen: root.allTracks === (scopeButton.index === 0)
+
+                    border.color: scopeButton.chosen ? "#27a8e0" : "#5a5a5a"
+                    border.width: 2
+                    color: scopeButton.chosen ? Qt.alpha("#27a8e0", 0.18) : "#202020"
+                    height: Math.round(34 * root.s)
+                    width: Math.round(116 * root.s)
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: scopeButton.chosen ? "#27a8e0" : "#ffffff"
+                        font.bold: true
+                        font.pixelSize: Math.round(15 * root.s)
+                        text: scopeButton.modelData
+                    }
+                    TapHandler {
+                        onTapped: root.showScope(scopeButton.index === 0)
+                    }
+                }
             }
         }
         Rectangle {

@@ -363,6 +363,9 @@ Item {
         root.browserMode = "BROWSE";
         const lib = browser.item ? browser.item.library : null;
         if (lib) {
+            // A playlist on the screen: activate the source again, also when it is the same.
+            if (lib.playlistOpen)
+                root.activeSourceRow = -1;
             root.applySource();
             lib.mode = "BROWSE";
             lib.sourceTitle = title;
@@ -832,6 +835,13 @@ Item {
             return true;
         return root.browserOpen && (root.browserSide === 0 || root.browserSide === root.deckSide(deckIndex + 1));
     }
+    // Nothing under the library, SOURCE, UTILITY or ADVANCED SETTINGS reacts to touches (the
+    // tap handlers below got them through the screen in front). side: 1 = left half, 2 = right
+    // half; the library of the CDJ view may cover only one half.
+    function sideCovered(side) {
+        return root.utilityOpen || root.advancedOpen
+                || (root.browserOpen && (root.browserSide === 0 || root.browserSide === side));
+    }
     // Waveforms of both decks stacked on the left, FX panel on the right.
     Item {
         id: waveArea
@@ -957,15 +967,18 @@ Item {
             property int deck: 0
             property real startZoom: 3
 
-            enabled: !root.advancedOpen && !root.utilityOpen
+            enabled: !root.sideCovered(1) || !root.sideCovered(2)
             maximumPointCount: 2
             minimumPointCount: 2
             target: null
+
+            property bool blocked: false
 
             onActiveChanged: {
                 if (!active)
                     return;
                 const p = centroid.position;
+                blocked = root.browserOpen && root.browserSide === (p.x < waveArea.width / 2 ? 1 : 2);
                 if (root.cdjView)
                     deck = (p.x < waveArea.width / 2 ? 0 : 1) + (root.fourDecks && p.y >= root.cdjPanelHeight + 2 ? 2 : 0);
                 else
@@ -973,7 +986,7 @@ Item {
                 startZoom = [pinchZoom1, pinchZoom2, pinchZoom3, pinchZoom4][deck].value;
             }
             onActiveScaleChanged: {
-                if (!active)
+                if (!active || blocked)
                     return;
                 // Smaller zoom value = more detail (like the zoom buttons).
                 const zoom = Math.max(AdvSettings.values.zoomMin, Math.min(AdvSettings.values.zoomMax, startZoom / activeScale));
@@ -990,6 +1003,7 @@ Item {
     DJ.ColorFxButton {
         id: colorFxButton
 
+        enabled: !root.sideCovered(1)
         height: root.sideButtonHeight
         width: Math.max(28, Math.round(root.width * 0.034))
         z: 20
@@ -1007,7 +1021,7 @@ Item {
         color: jogwheelMenu.opened ? "#3a2016" : (jogTap.pressed ? "#3a3a3a" : "#202020")
         height: root.sideButtonHeight
         // solid: the waveform behind must not shine through
-        enabled: !root.advancedOpen && !root.utilityOpen
+        enabled: !root.sideCovered(1)
         opacity: 1.0
         width: Math.max(28, Math.round(root.width * 0.034))
         z: 20
@@ -1054,7 +1068,7 @@ Item {
         color: brightnessMenu.opened ? "#3a2016" : (brightnessTap.pressed ? "#3a3a3a" : "#202020")
         height: root.sideButtonHeight
         // solid: the waveform behind must not shine through
-        enabled: !root.advancedOpen && !root.utilityOpen
+        enabled: !root.sideCovered(2)
         opacity: 1.0
         width: Math.max(28, Math.round(root.width * 0.034))
         z: 20
@@ -1093,6 +1107,7 @@ Item {
         y: waveArea.y + (root.sideButtonPerDeck ? root.waveY(3) : root.waveformHeight)
     }
     DJ.FxPresetBand {
+        enabled: !root.sideCovered(1) && !root.sideCovered(2)
         height: root.hotcueHeight
         visible: root.fxPresetMode
 
@@ -1109,6 +1124,7 @@ Item {
     DJ.BeatFxButton {
         id: beatFxButton
 
+        enabled: !root.sideCovered(2)
         height: root.sideButtonHeight
         panelHeight: root.waveformHeight * 2
         panelWidth: Math.round(root.width * 0.2)
@@ -1146,6 +1162,8 @@ Item {
 
                 required property int index
 
+                // By its place on the screen (4 decks: 1 2 left, 3 4 right).
+                enabled: !root.sideCovered(deckHotcues.x + deckHotcues.width / 2 < root.width / 2 ? 1 : 2)
                 height: parent.height
                 spacing: 2
                 width: (parent.width - 2 * (root.deckCount - 1)) / root.deckCount
@@ -1192,6 +1210,7 @@ Item {
         DJ.DeckPanel {
             id: deckPanel1
 
+            enabled: !root.waveCovered(0)
             accent: "#27a8e0"
             cdjGap: root.cdjView ? root.cdjGap : 0
             cdjLowerHeight: root.cdjLowerHeight
@@ -1216,6 +1235,7 @@ Item {
         DJ.DeckPanel {
             id: deckPanel2
 
+            enabled: !root.waveCovered(1)
             accent: "#e0a027"
             cdjGap: root.cdjView ? root.cdjGap : 0
             cdjLowerHeight: root.cdjLowerHeight
@@ -1240,6 +1260,7 @@ Item {
         DJ.DeckPanel {
             id: deckPanel3
 
+            enabled: !root.waveCovered(2)
             accent: "#3ccf6e"
             cdjGap: root.cdjView ? root.cdjGap : 0
             cdjLowerHeight: root.cdjLowerHeight
@@ -1265,6 +1286,7 @@ Item {
         DJ.DeckPanel {
             id: deckPanel4
 
+            enabled: !root.waveCovered(3)
             accent: "#e0506e"
             cdjGap: root.cdjView ? root.cdjGap : 0
             cdjLowerHeight: root.cdjLowerHeight
@@ -1297,6 +1319,7 @@ Item {
 
             required property int index
 
+            enabled: !root.waveCovered(deckHotcueRow.index)
             height: root.xdjFourHotcueHeight
             spacing: 2
             width: (deckRow.width - 2) / 2

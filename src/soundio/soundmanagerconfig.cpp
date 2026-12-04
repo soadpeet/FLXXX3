@@ -591,6 +591,14 @@ void SoundManagerConfig::loadDefaults(SoundManager* soundManager, unsigned int f
             } else {
                 m_api = SoundManagerConfig::kAPIDirectSound;
             }
+#ifdef FLXXX3
+            // Not just any ASIO driver (onboard "Realtek ASIO" and the like often do not
+            // open): WASAPI. The ASIO driver of a supported controller is still chosen by
+            // applyPreferredRouting().
+            m_api = !soundManager->getDeviceList(kAPIWasapi, true, false).isEmpty()
+                    ? kAPIWasapi
+                    : kAPIDirectSound;
+#endif
 #endif
 #ifdef __ANDROID__
             // Android only offers the Oboe host API. Prefer an entry that

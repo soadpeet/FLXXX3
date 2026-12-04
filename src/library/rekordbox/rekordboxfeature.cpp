@@ -132,6 +132,9 @@ bool createLibraryTable(QSqlDatabase& database, const QString& tableName) {
             "    id INTEGER PRIMARY KEY AUTOINCREMENT,"
             "    rb_id INTEGER,"
             "    artist TEXT,"
+            // Not in the Rekordbox data; the search "artist:" looks here too and fails
+            // without the column.
+            "    album_artist TEXT,"
             "    title TEXT,"
             "    album TEXT,"
             "    year INTEGER,"
@@ -2501,10 +2504,8 @@ void RekordboxFeature::activate() {
 #ifdef FLXXX3
     // BROWSE screen (QML): show the tracks of the stick read so far.
     m_shown = true;
-    if (!m_devicePlaylist.isEmpty()) {
-        m_pRekordboxPlaylistModel->setPlaylist(m_devicePlaylist);
-        emit showTrackModel(m_pRekordboxPlaylistModel);
-    }
+    m_userPlaylist.clear();
+    showCurrentList();
 #endif
 }
 
@@ -2541,6 +2542,9 @@ void RekordboxFeature::activateChild(const QModelIndex& index) {
             return;
         }
         // Let a worker thread do the XML parsing
+#ifdef FLXXX3
+        m_userPlaylist.clear();
+#endif
         startDeviceParse(item);
 
         // This device is now a playlist element, future activations should treat is
@@ -2549,10 +2553,33 @@ void RekordboxFeature::activateChild(const QModelIndex& index) {
         item->setData(QVariant(data));
     } else {
         qDebug() << "Activate Rekordbox Playlist: " << playlist;
+#ifdef FLXXX3
+        m_userPlaylist = playlist;
+#endif
         m_pRekordboxPlaylistModel->setPlaylist(playlist);
         emit showTrackModel(m_pRekordboxPlaylistModel);
     }
 }
+
+#ifdef FLXXX3
+// The list on the screen after a rescan: the playlist the user opened, as long as it exists
+// (its stick may have been pulled), else all tracks of the sticks.
+void RekordboxFeature::showCurrentList() {
+    if (!m_userPlaylist.isEmpty()) {
+        QSqlQuery query(m_pTrackCollection->database());
+        query.prepare("SELECT id FROM " + kRekordboxPlaylistsTable + " WHERE name=:name");
+        query.bindValue(":name", m_userPlaylist);
+        if (!query.exec() || !query.next()) {
+            m_userPlaylist.clear();
+        }
+    }
+    const QString playlist = m_userPlaylist.isEmpty() ? m_devicePlaylist : m_userPlaylist;
+    if (m_shown && !playlist.isEmpty()) {
+        m_pRekordboxPlaylistModel->setPlaylist(playlist);
+        emit showTrackModel(m_pRekordboxPlaylistModel);
+    }
+}
+#endif
 
 void RekordboxFeature::onRekordboxDevicesFound() {
     const QList<TreeItem*> result = m_devicesFuture.result();
@@ -2637,10 +2664,7 @@ void RekordboxFeature::onRekordboxDevicesFound() {
 #ifdef FLXXX3
     // A stick may have been pulled: refresh the combined list.
     rebuildAllSticksList();
-    if (m_shown && !m_devicePlaylist.isEmpty()) {
-        m_pRekordboxPlaylistModel->setPlaylist(m_devicePlaylist);
-        emit showTrackModel(m_pRekordboxPlaylistModel);
-    }
+    showCurrentList();
 #endif
 }
 
@@ -2713,10 +2737,7 @@ void RekordboxFeature::onTracksFound() {
             m_devicePlaylists.append(devicePlaylist);
         }
         rebuildAllSticksList();
-        if (m_shown) {
-            m_pRekordboxPlaylistModel->setPlaylist(m_devicePlaylist);
-            emit showTrackModel(m_pRekordboxPlaylistModel);
-        }
+        showCurrentList();
         parseNextDevice();
         return;
     }
