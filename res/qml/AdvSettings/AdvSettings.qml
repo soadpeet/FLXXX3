@@ -17,6 +17,11 @@ Item {
     // controller and the trackLoading signal of the deck did not always reach the window.)
     signal trackLoadRequested(string group)
 
+    // PLAYER mode (UTILITY > PLAYER MODE): a music player instead of the DJ screens (PlayerView).
+    // Kept for the next start.
+    property bool playerMode: Mixxx.Config.androidSetting("player_mode", "0") === "1"
+    onPlayerModeChanged: Mixxx.Config.setAndroidSetting("player_mode", playerMode ? "1" : "0")
+
     readonly property var areas: ["AUDIO", "WAVEFORM", "WINDOW", "BEAT FX", "JOGWHEEL", "START", "INFO", "ABOUT"]
 
     // kind: "number" (min, max, step, fine, decimals, unit) or "choice" (choices: [{t, v}])

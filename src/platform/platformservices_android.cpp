@@ -213,6 +213,13 @@ int ejectRemovableVolume(const QString& id) {
     return 2;
 }
 
+void setPortrait(bool portrait) {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/MainActivity",
+            "setPortrait",
+            "(Z)V",
+            static_cast<jboolean>(portrait));
+}
+
 void setStartMonitor(int index) {
     QJniObject::callStaticMethod<void>("de/biggo/flxxx3/MainActivity",
             "setStartMonitor",

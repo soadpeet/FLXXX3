@@ -1,6 +1,7 @@
 package de.biggo.flxxx3;
 
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import java.io.File;
@@ -16,7 +17,8 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import org.qtproject.qt.android.QtActivityBase;
 
 public class MainActivity extends QtActivityBase {
-    private static MainActivity sInstance;
+    // The running activity (also read by LauncherActivity: a running app is brought to the front).
+    static MainActivity sInstance;
 
     // ADVANCED SETTINGS > INFO > SHARE LOG: offers the log files to other apps (mail,
     // messenger, cloud) with the Android share menu. The files lie in the app's folder on the
@@ -86,10 +88,40 @@ public class MainActivity extends QtActivityBase {
         }
     }
 
+    // PLAYER mode: upright on the phone (DJ mode: landscape). Kept for the next start, so that
+    // the app starts in the right orientation and does not turn after the start.
+    static final String PREFS_PLAYER = "flxxx3_player";
+    static final String KEY_PORTRAIT = "portrait";
+
+    private static int orientationFor(boolean portrait) {
+        return portrait ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+    }
+
+    public static void setPortrait(final boolean portrait) {
+        final MainActivity activity = sInstance;
+        if (activity == null) {
+            return;
+        }
+        activity.getSharedPreferences(PREFS_PLAYER, MODE_PRIVATE)
+                .edit().putBoolean(KEY_PORTRAIT, portrait).apply();
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                int wanted = orientationFor(portrait);
+                if (activity.getRequestedOrientation() != wanted) {
+                    activity.setRequestedOrientation(wanted);
+                }
+            }
+        });
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sInstance = this;
+        setRequestedOrientation(orientationFor(
+                getSharedPreferences(PREFS_PLAYER, MODE_PRIVATE).getBoolean(KEY_PORTRAIT, false)));
 
         // Disable drawing over cutout - isn't working
         WindowManager.LayoutParams lp = this.getWindow().getAttributes();

@@ -34,6 +34,8 @@ Item {
     // main window) and the lists that the app keeps (tag list, history, my lists).
     property string mode: "BROWSE"
     readonly property var store: listStore
+    // The BROWSE screen with its state and functions (PLAYER mode drives it with its own look).
+    readonly property var browse: browseLoader.item
 
     LibraryComponent.ListStore {
         id: listStore

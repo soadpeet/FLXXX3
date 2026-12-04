@@ -33,6 +33,7 @@ Rectangle {
     }
 
     signal advancedRequested
+    signal playerModeRequested(bool on)
     signal showRemainSelected(bool remain)
     signal keyCamelotSelected(bool camelot)
     signal matchKeysSelected(bool on)
@@ -108,6 +109,36 @@ Rectangle {
             id: advancedTap
 
             onTapped: root.advancedRequested()
+        }
+    }
+    // PLAYER MODE / DJ MODE: left of ADVANCED SETTINGS.
+    Rectangle {
+        id: playerModeButton
+
+        border.color: playerModeTap.pressed ? "#1f8fe0" : "#27a8e0"
+        color: playerModeTap.pressed ? "#3a3a3a" : "#13283a"
+        height: root.u * 2.4
+        // Within the right column (it must not reach the taller left column on phones).
+        width: root.u * 11
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: root.u * 0.8
+            right: parent.right
+            rightMargin: root.u * 19
+        }
+
+        Text {
+            anchors.centerIn: parent
+            color: "#ffffff"
+            font.bold: true
+            font.pixelSize: root.u * 1.0
+            text: AdvSettings.playerMode ? "DJ MODE" : "PLAYER MODE"
+        }
+        TapHandler {
+            id: playerModeTap
+
+            onTapped: root.playerModeRequested(!AdvSettings.playerMode)
         }
     }
     Text {

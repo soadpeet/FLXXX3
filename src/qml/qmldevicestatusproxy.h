@@ -96,6 +96,7 @@ class QmlDeviceStatusProxy : public QObject {
     Q_INVOKABLE int ejectStick(int slot);
     // START > SCREEN on Android: the monitor the app starts on next time.
     Q_INVOKABLE void setStartMonitor(int index);
+    Q_INVOKABLE void setPortrait(bool portrait);
 
   signals:
     void changed();

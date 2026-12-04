@@ -44,6 +44,18 @@ Item {
     property int browserSide: 0
     // Top button that opened the library ("BROWSE", "SOURCE", ...).
     property string browserMode: "BROWSE"
+
+    // ---- PLAYER mode (UTILITY > PLAYER MODE): a music player over the whole window
+    // (PlayerView); upright on Android. ----
+    readonly property bool playerMode: AdvSettings.playerMode
+    onPlayerModeChanged: {
+        Mixxx.DeviceStatus.setPortrait(root.playerMode);
+        // Back in the DJ mode: the library of the DJ screens closed, as before.
+        if (!root.playerMode) {
+            browserIdle.stop();
+            root.browserOpen = false;
+        }
+    }
     // Utility ("SHORTCUT") screen open.
     property bool utilityOpen: false
     property bool advancedOpen: false
@@ -277,6 +289,8 @@ Item {
         target: brightnessProxy
     }
     Component.onCompleted: {
+        // PLAYER mode: upright on Android (the activity already starts so, see MainActivity).
+        Mixxx.DeviceStatus.setPortrait(root.playerMode);
         masterGainProxy.value = Math.pow(10, -(AdvSettings.values.headroom || 0) / 20);
         // Each deck zooms on its own (without this both waveforms use the zoom of deck 1).
         Mixxx.Config.waveformZoomSynchronization = false;
@@ -476,7 +490,8 @@ Item {
         browserIdle.restart();
     }
 
-    readonly property real topHeight: Math.max(28, Math.round(height * 0.095))
+    // Upright (PLAYER mode on Android): from the width, not the height of the screen.
+    readonly property real topHeight: Math.max(28, Math.round(Math.min(height, width) * 0.095))
     // Space below the top bar.
     readonly property real contentHeight: height - topHeight
     // CDJ view (like the CDJ-3000 screen): per deck one tall panel with the title on top,
@@ -831,7 +846,8 @@ Item {
     // A deck whose waveform lies behind the library or a menu is not drawn at all: hidden
     // waveforms still cost GUI time (scene graph sync), which made the library lag.
     function waveCovered(deckIndex) {
-        if (root.utilityOpen || root.advancedOpen)
+        // PLAYER mode: the player covers everything.
+        if (root.playerMode || root.utilityOpen || root.advancedOpen)
             return true;
         return root.browserOpen && (root.browserSide === 0 || root.browserSide === root.deckSide(deckIndex + 1));
     }
@@ -839,7 +855,7 @@ Item {
     // tap handlers below got them through the screen in front). side: 1 = left half, 2 = right
     // half; the library of the CDJ view may cover only one half.
     function sideCovered(side) {
-        return root.utilityOpen || root.advancedOpen
+        return root.playerMode || root.utilityOpen || root.advancedOpen
                 || (root.browserOpen && (root.browserSide === 0 || root.browserSide === side));
     }
     // Waveforms of both decks stacked on the left, FX panel on the right.
@@ -1364,6 +1380,10 @@ Item {
         onQuantizeBeatSelected: beat => root.quantizeBeat = beat
         onShowRemainSelected: remain => root.showRemain = remain
         onAdvancedRequested: root.advancedOpen = true
+        onPlayerModeRequested: on => {
+            root.utilityOpen = false;
+            AdvSettings.playerMode = on;
+        }
 
         anchors {
             bottom: parent.bottom
@@ -1391,7 +1411,7 @@ Item {
     DJ.SourceScreen {
         id: sourceScreen
 
-        visible: root.browserOpen && root.browserMode === "SOURCE"
+        visible: root.browserOpen && root.browserMode === "SOURCE" && !root.playerMode
         // Above the side buttons (z 20) of the waveforms.
         z: 30
 
@@ -1413,7 +1433,7 @@ Item {
         // controller's BROWSE knob does not wait for the library to be built.
         active: true
         asynchronous: true
-        visible: root.browserOpen && root.browserMode !== "SOURCE"
+        visible: root.browserOpen && root.browserMode !== "SOURCE" && !root.playerMode
         // Above the side buttons (z 20) of the waveforms.
         z: 30
 
@@ -1447,6 +1467,17 @@ Item {
                 scrollEnabled: root.browserOpen
             }
         }
+    }
+
+    // PLAYER mode: the music player over everything (also over the top bar).
+    DJ.PlayerView {
+        id: playerView
+
+        anchors.fill: parent
+        host: root
+        lib: browser.item ? browser.item.library : null
+        visible: root.playerMode && !!browser.item
+        z: 500
     }
 
     // ---- Start screen: shown until the app is really ready ----
@@ -1529,7 +1560,11 @@ Item {
     focus: true
     Keys.onBackPressed: event => {
         event.accepted = true;
-        quitDialog.open();
+        // PLAYER mode: one step back in the player (its own question before closing).
+        if (root.playerMode)
+            playerView.backPressed();
+        else
+            quitDialog.open();
     }
     // NIGHT: the system brightness (never brighter than NORMAL, even when the system is
     // already at its dimmest in the dark) with a dark layer and a warm orange tint over everything

@@ -76,6 +76,11 @@ QStringList removableVolumeIds() {
     return ids;
 }
 
+void setPortrait(bool portrait) {
+    // Desktop: the window keeps its shape.
+    Q_UNUSED(portrait);
+}
+
 void setStartMonitor(int index) {
     Q_UNUSED(index);
 }

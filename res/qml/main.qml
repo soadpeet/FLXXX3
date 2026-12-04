@@ -17,13 +17,16 @@ ApplicationWindow {
     readonly property int designHeight: 1008
 
     color: Theme.backgroundColor
-    height: isMobile ? Screen.height : designHeight
+    // Android / iOS: no size here, the system lays the window over the whole screen and gives it
+    // the new size when the screen turns (PLAYER mode is upright). A size set here kept the old
+    // landscape size after the turn (only a part of the window was on the screen).
     menuBar: content.item ? content.item.menuBar : null
     // The FLXXX3 interface on the desktop needs room for two decks side by side.
     minimumHeight: isMobile ? 0 : (Mixxx.Product.ui ? 560 : 300)
     minimumWidth: isMobile ? 0 : (Mixxx.Product.ui ? 960 : 680)
     visible: true
-    width: isMobile ? Screen.width : designWidth
+    onWidthChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
+    onHeightChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
 
     function updateVisibility() {
         if (!Mixxx.Core.ready) {
@@ -69,7 +72,14 @@ ApplicationWindow {
         }
     }
 
-    Component.onCompleted: root.updateVisibility()
+    Component.onCompleted: {
+        // Desktop: the start size of the window (on phones and tablets the system sets it).
+        if (!isMobile) {
+            root.width = designWidth;
+            root.height = designHeight;
+        }
+        root.updateVisibility();
+    }
 
     Loader {
         id: content

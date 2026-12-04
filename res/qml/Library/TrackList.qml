@@ -961,7 +961,13 @@ Rectangle {
                 font.pixelSize: Math.round((liteCell.isTitle ? 18 : 16) * root.uiScale)
                 text: {
                     if (liteCell.isStars) {
-                        const n = parseInt(liteCell.display);
+                        let n = parseInt(liteCell.display);
+                        // Stars given in FLXXX3 (PLAYER mode) come before those of the list.
+                        if (Mixxx.TrackNotes.revision >= 0 && view.model) {
+                            const note = Mixxx.TrackNotes.note(String(view.model.getUrl(liteCell.row)));
+                            if (note && note.rating !== undefined)
+                                n = note.rating;
+                        }
                         return isNaN(n) || n <= 0 ? "" : "\u2605".repeat(Math.min(5, n)) + "\u2606".repeat(Math.max(0, 5 - n));
                     }
                     return liteCell.isKey ? root.formatKey(liteCell.display ?? "") : (liteCell.display ?? "");

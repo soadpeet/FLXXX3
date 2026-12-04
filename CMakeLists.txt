@@ -4162,6 +4162,8 @@ if(QML)
   )
   # Status of controller, sticks and storage for the FLXXX3 interface (every platform).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmldevicestatusproxy.cpp)
+  # FLXXX3 PLAYER mode: stars and comments given in FLXXX3.
+  target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
   # The FLXXX3 product switch for QML (Mixxx.Product.ui).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlproductproxy.cpp)
 

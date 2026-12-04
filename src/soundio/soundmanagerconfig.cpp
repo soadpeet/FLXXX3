@@ -623,8 +623,22 @@ void SoundManagerConfig::loadDefaults(SoundManager* soundManager, unsigned int f
     if (flags & SoundManagerConfig::DEVICES) {
         clearOutputs();
         clearInputs();
-        const QList<SoundDevicePointer> outputDevices =
+        QList<SoundDevicePointer> outputDevices =
                 soundManager->getDeviceList(m_api, true, false);
+#if defined(FLXXX3) && defined(__ANDROID__)
+        // Without controller: headphones (wired, Bluetooth, USB) before the
+        // built-in speaker and earpiece.
+        std::stable_sort(outputDevices.begin(),
+                outputDevices.end(),
+                [](const SoundDevicePointer& a, const SoundDevicePointer& b) {
+                    const auto builtIn = [](const SoundDevicePointer& pDevice) {
+                        const QString& name = pDevice->getDeviceId().name;
+                        return name.endsWith(QStringLiteral(": Speaker")) ||
+                                name.endsWith(QStringLiteral(": Earpiece"));
+                    };
+                    return !builtIn(a) && builtIn(b);
+                });
+#endif
 #ifdef FLXXX3
         const bool flx4Routed = applyPreferredRouting(soundManager);
 #else

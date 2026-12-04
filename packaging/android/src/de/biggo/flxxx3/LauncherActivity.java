@@ -30,7 +30,15 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Intent main = new Intent(this, MainActivity.class);
+        // Upright when the app was left in PLAYER mode (MainActivityPortrait); a running app is
+        // brought to the front as it is (never a second copy of the app in the process).
+        Class<?> target = getSharedPreferences(MainActivity.PREFS_PLAYER, MODE_PRIVATE)
+                .getBoolean(MainActivity.KEY_PORTRAIT, false)
+                ? MainActivityPortrait.class : MainActivity.class;
+        if (MainActivity.sInstance != null) {
+            target = MainActivity.sInstance.getClass();
+        }
+        Intent main = new Intent(this, target);
         main.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Bundle options = null;
         try {
@@ -45,12 +53,12 @@ public class LauncherActivity extends Activity {
             }
             Collections.sort(ids);
             ids.add(0, Display.DEFAULT_DISPLAY);
-            int target = ids.get(Math.max(1, Math.min(index, ids.size())) - 1);
+            int targetDisplay = ids.get(Math.max(1, Math.min(index, ids.size())) - 1);
             int current = getWindowManager().getDefaultDisplay().getDisplayId();
-            android.util.Log.i("mixxx-qml", "monitor wanted " + index + " -> display " + target
+            android.util.Log.i("mixxx-qml", "monitor wanted " + index + " -> display " + targetDisplay
                     + ", started from " + current);
-            if (target != current) {
-                options = ActivityOptions.makeBasic().setLaunchDisplayId(target).toBundle();
+            if (targetDisplay != current) {
+                options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplay).toBundle();
             }
         } catch (Exception e) {
             android.util.Log.w("mixxx-qml", "monitor choice failed: " + e);

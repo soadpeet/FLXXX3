@@ -78,6 +78,36 @@
                 android:value="--new-ui" />
         </activity>
 
+        <!-- The same app upright: started by LauncherActivity when the app was left in PLAYER
+             mode (see MainActivityPortrait.java). -->
+        <activity
+            android:name="de.biggo.flxxx3.MainActivityPortrait"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorPortrait"
+            android:exported="false">
+          <!-- Samsung DeX: open maximized and not as a small window (ignored elsewhere). -->
+          <meta-data
+                android:name="com.samsung.android.dex.launchwindowtype"
+                android:value="maximized" />
+
+          <meta-data
+                android:name="android.app.lib_name"
+                android:value="mixxx" />
+
+          <meta-data
+                android:name="android.app.background_running"
+                android:value="true" />
+
+          <meta-data
+                android:name="android.app.splash_screen_drawable"
+                android:value="@drawable/ic_launcher_foreground" />
+
+          <meta-data
+                android:name="android.app.arguments"
+                android:value="--new-ui" />
+        </activity>
+
         <activity
             android:name="de.biggo.flxxx3.RestartActivity"
             android:process=":restart"

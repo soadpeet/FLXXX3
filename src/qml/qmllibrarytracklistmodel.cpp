@@ -307,6 +307,22 @@ QVariantMap QmlLibraryTrackListModel::rowInfo(int row) const {
     info.insert(QStringLiteral("duration"), seconds);
     info.insert(QStringLiteral("year"), text(QStringLiteral("year")));
     info.insert(QStringLiteral("comment"), text(QStringLiteral("comment")));
+    // FLXXX3 PLAYER mode: the stars (0..5) and the file of the row.
+    {
+        // The display value of the rating column is a star object: the raw number is the
+        // tool tip (as in distinctField).
+        const int column = pTrackModel->fieldIndex(QStringLiteral("rating"));
+        info.insert(QStringLiteral("rating"),
+                column < 0 ? 0
+                           : sourceModel()
+                                     ->data(sourceModel()->index(row, column), Qt::ToolTipRole)
+                                     .toString()
+                                     .trimmed()
+                                     .toInt());
+    }
+    info.insert(QStringLiteral("url"), getUrl(row).toString());
+    // The cover (an image URL of the cover provider, empty without a cover).
+    info.insert(QStringLiteral("cover"), data(index(row, 0), CoverArt).toString());
     return info;
 }
 

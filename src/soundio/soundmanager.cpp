@@ -783,6 +783,15 @@ void SoundManager::devicesEnumerated() {
         qDebug() << "!m_config.validateDevices()";
         m_config.loadDefaults(this, SoundManagerConfig::DEVICES);
     }
+#ifdef FLXXX3
+    // validateDevices() also succeeds when none of the saved devices exists (the
+    // controller is not connected): then there is no output at all. Take the
+    // default device instead (player mode without controller).
+    if (m_config.getOutputs().isEmpty() && !isPipewireSelected()) {
+        qWarning() << "FLXXX3: saved sound devices not found, using the default output";
+        m_config.loadDefaults(this, SoundManagerConfig::DEVICES);
+    }
+#endif
 }
 
 void SoundManager::invalidateConfig() {
