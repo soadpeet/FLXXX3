@@ -19,6 +19,7 @@
 #include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTime>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QUrl>
@@ -54,8 +55,9 @@ constexpr int kPairingSeconds = 5 * 60;
 constexpr int kMaxWrongCodes = 5;
 constexpr int kMaxRequestBytes = 64 * 1024;
 constexpr double kLengthTolerance = 2.0; // seconds
-constexpr int kPingSeconds = 30;          // the phone says hello this often
-constexpr int kConnectedSeconds = 75;     // the computer counts a phone as connected so long
+constexpr int kPingSeconds = 3;           // the connected phone says hello this often
+constexpr int kConnectedSeconds = 10;     // the computer counts a phone as connected so long
+constexpr int kSearchSeconds = 8;         // the phone looks for its computer so long
 
 QJsonObject readJsonFile(const QString& path) {
     QFile file(path);
@@ -136,11 +138,18 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
     loadClient();
     loadLibrary();
     if (!serverAvailable()) {
-        // The phone asks the computer only while the sync page is open (setWatching), it is
-        // not connected all the time.
+        // The phone talks to the computer only while it is connected ("Connect to PC"), not
+        // all the time.
         m_pPingTimer = new QTimer(this);
         m_pPingTimer->setInterval(kPingSeconds * 1000);
         connect(m_pPingTimer, &QTimer::timeout, this, &QmlPcSyncProxy::ping);
+        m_pConnectTimer = new QTimer(this);
+        m_pConnectTimer->setSingleShot(true);
+        connect(m_pConnectTimer, &QTimer::timeout, this, [this]() {
+            if (m_connectState == QLatin1String("searching")) {
+                setConnectState(QStringLiteral("failed"));
+            }
+        });
         // Files may have been added or moved since the last sync: find the tracks again
         // once the library is up.
         QTimer::singleShot(15000, this, &QmlPcSyncProxy::rematch);
@@ -148,10 +157,17 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
     if (serverAvailable()) {
         // The list of connected phones goes out of date without a request.
         m_pConnectedTimer = new QTimer(this);
-        m_pConnectedTimer->setInterval(5000);
+        m_pConnectedTimer->setInterval(2000);
         connect(m_pConnectedTimer, &QTimer::timeout, this, [this]() {
-            if (connectedDevices() != m_connected) {
+            if (connectedDevices() != m_connected || sessionPhone() != m_lastSessionPhone) {
                 m_connected = connectedDevices();
+                if (sessionPhone().isEmpty() && !m_lastSessionPhone.isEmpty()) {
+                    // The phone went away: waiting for it (or another one) again.
+                    m_sessionDevice.clear();
+                    m_sessionSyncRequested = false;
+                    m_sessionSyncing = false;
+                }
+                m_lastSessionPhone = sessionPhone();
                 emit serverChanged();
             }
         });
@@ -400,6 +416,54 @@ QStringList QmlPcSyncProxy::connectedDevices() const {
         }
     }
     return names;
+}
+
+QString QmlPcSyncProxy::sessionPhone() const {
+    if (m_sessionDevice.isEmpty()) {
+        return QString();
+    }
+    const QDateTime last = m_lastContact.value(m_sessionDevice);
+    if (!last.isValid() || last.secsTo(QDateTime::currentDateTimeUtc()) > kConnectedSeconds) {
+        return QString();
+    }
+    for (const QVariant& value : m_devices) {
+        const QVariantMap device = value.toMap();
+        if (device.value(QStringLiteral("id")).toString() == m_sessionDevice) {
+            const QString name = device.value(QStringLiteral("name")).toString();
+            return name.isEmpty() ? QStringLiteral("Phone") : name;
+        }
+    }
+    return QString();
+}
+
+void QmlPcSyncProxy::startWaiting() {
+    setServerEnabled(true);
+    m_waiting = true;
+    m_sessionDevice.clear();
+    m_lastSessionPhone.clear();
+    m_sessionSyncRequested = false;
+    m_sessionSyncing = false;
+    m_sessionResult.clear();
+    emit serverChanged();
+}
+
+void QmlPcSyncProxy::stopWaiting() {
+    m_waiting = false;
+    m_sessionDevice.clear();
+    m_lastSessionPhone.clear();
+    m_sessionSyncRequested = false;
+    m_sessionSyncing = false;
+    emit serverChanged();
+}
+
+void QmlPcSyncProxy::requestSync() {
+    if (sessionPhone().isEmpty()) {
+        return;
+    }
+    m_sessionSyncRequested = true;
+    m_sessionSyncing = true;
+    m_sessionResult.clear();
+    emit serverChanged();
 }
 
 QString QmlPcSyncProxy::deviceForToken(const QByteArray& token) const {
@@ -725,13 +789,39 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
                 QJsonObject{{QStringLiteral("error"), QStringLiteral("not paired")}});
         return;
     }
-    m_lastContact.insert(deviceId, QDateTime::currentDateTimeUtc());
-    if (connectedDevices() != m_connected) {
+    if (method == "GET" && path == "/flxxx3/bye") {
+        // The phone closed its "Connect to PC".
+        m_lastContact.remove(deviceId);
+        if (deviceId == m_sessionDevice) {
+            m_sessionDevice.clear();
+            m_sessionSyncRequested = false;
+            m_sessionSyncing = false;
+        }
         m_connected = connectedDevices();
+        m_lastSessionPhone = sessionPhone();
+        emit serverChanged();
+        reply(pSocket, 200, QJsonObject{});
+        return;
+    }
+    m_lastContact.insert(deviceId, QDateTime::currentDateTimeUtc());
+    // "Connect phone" on the computer: the first phone that comes is the one of this session.
+    if (m_waiting && sessionPhone().isEmpty()) {
+        m_sessionDevice = deviceId;
+        m_sessionResult.clear();
+    }
+    if (connectedDevices() != m_connected || sessionPhone() != m_lastSessionPhone) {
+        m_connected = connectedDevices();
+        m_lastSessionPhone = sessionPhone();
         emit serverChanged();
     }
     if (method == "GET" && path == "/flxxx3/ping") {
-        reply(pSocket, 200, QJsonObject{{QStringLiteral("pc"), computerName()}});
+        QJsonObject answer{{QStringLiteral("pc"), computerName()}};
+        if (m_sessionSyncRequested && deviceId == m_sessionDevice) {
+            // "Sync now" on the computer: the phone fetches the collection.
+            answer.insert(QStringLiteral("sync"), true);
+            m_sessionSyncRequested = false;
+        }
+        reply(pSocket, 200, answer);
         return;
     }
     if (method == "GET" && path == "/flxxx3/library") {
@@ -748,6 +838,15 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         emit serverChanged();
         QString error;
         const QJsonObject library = readXml(&error);
+        if (deviceId == m_sessionDevice) {
+            m_sessionSyncing = false;
+            m_sessionResult = error.isEmpty()
+                    ? QStringLiteral("%1 tracks sent at %2")
+                              .arg(library.value(QStringLiteral("tracks")).toArray().size())
+                              .arg(QTime::currentTime().toString(QStringLiteral("HH:mm")))
+                    : error;
+            emit serverChanged();
+        }
         if (!error.isEmpty()) {
             reply(pSocket, 500, QJsonObject{{QStringLiteral("error"), error}});
             return;
@@ -925,6 +1024,11 @@ void QmlPcSyncProxy::onDiscoveryAnswer() {
                 QString::fromUtf8(parts.mid(3).join(' ')));
         m_found.append(computer);
         emit clientChanged();
+        // "Connect to PC": the paired computer may have a new address.
+        if (m_connectState == QLatin1String("searching") && paired()) {
+            const int port = parts.value(2).toInt();
+            tryHost(host, port > 0 ? static_cast<quint16>(port) : kTcpPort);
+        }
     }
 }
 
@@ -960,6 +1064,9 @@ void QmlPcSyncProxy::pair(const QString& host, const QString& code, const QStrin
             m_pcName = answer.value(QStringLiteral("pc")).toString();
             saveClient();
             m_pcOnline = true;
+            m_failedPings = 0;
+            m_pPingTimer->start();
+            setConnectState(QStringLiteral("connected"));
             setStatus(QStringLiteral("Paired with ") + m_pcName, false);
             sync();
             return;
@@ -1037,13 +1144,101 @@ void QmlPcSyncProxy::sync() {
     });
 }
 
-// Phone: a short hello to the paired computer (shows there as "connected").
+void QmlPcSyncProxy::setConnectState(const QString& state) {
+    if (state == m_connectState) {
+        return;
+    }
+    m_connectState = state;
+    emit clientChanged();
+}
+
+// Phone: the paired computer at `host`? It answers the hello with our token.
+void QmlPcSyncProxy::tryHost(const QString& host, quint16 port) {
+    if (host.isEmpty() || m_token.isEmpty()) {
+        return;
+    }
+    if (!m_pNetwork) {
+        m_pNetwork = new QNetworkAccessManager(this);
+    }
+    QNetworkRequest request(QUrl(QStringLiteral("http://%1:%2/flxxx3/ping").arg(host).arg(port)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+    request.setTransferTimeout(4000);
+    const int attempt = m_connectAttempt;
+    QNetworkReply* pReply = m_pNetwork->get(request);
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply, host, port, attempt]() {
+        pReply->deleteLater();
+        if (attempt != m_connectAttempt || m_connectState != QLatin1String("searching")) {
+            return; // an old try, or already connected
+        }
+        const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (code == 401) {
+            setStatus(QStringLiteral("The PC no longer knows this device: pair again"), false);
+            m_pConnectTimer->stop();
+            setConnectState(QStringLiteral("failed"));
+            return;
+        }
+        if (code != 200) {
+            return; // another computer or none: the search goes on
+        }
+        const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
+        if (m_host != host || m_port != port) {
+            m_host = host;
+            m_port = port;
+            saveClient();
+        }
+        if (!answer.value(QStringLiteral("pc")).toString().isEmpty()) {
+            m_pcName = answer.value(QStringLiteral("pc")).toString();
+        }
+        m_pConnectTimer->stop();
+        m_pcOnline = true;
+        m_failedPings = 0;
+        m_pPingTimer->start();
+        setStatus(QString(), false);
+        setConnectState(QStringLiteral("connected"));
+    });
+}
+
+void QmlPcSyncProxy::connectToPc() {
+    if (!m_pPingTimer || !paired()) {
+        return;
+    }
+    ++m_connectAttempt;
+    m_pPingTimer->stop();
+    setStatus(QString(), false);
+    setConnectState(QStringLiteral("searching"));
+    // The last address first (quick), the home network at the same time (new address).
+    tryHost(m_host, m_port);
+    discover();
+    m_pConnectTimer->start(kSearchSeconds * 1000);
+}
+
+void QmlPcSyncProxy::disconnectFromPc() {
+    if (!m_pPingTimer) {
+        return;
+    }
+    ++m_connectAttempt;
+    m_pPingTimer->stop();
+    m_pConnectTimer->stop();
+    if (m_connectState == QLatin1String("connected") && m_pNetwork) {
+        // The computer shows at once that the phone left.
+        QNetworkRequest request(
+                QUrl(QStringLiteral("http://%1:%2/flxxx3/bye").arg(m_host).arg(m_port)));
+        request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+        request.setTransferTimeout(3000);
+        QNetworkReply* pReply = m_pNetwork->get(request);
+        connect(pReply, &QNetworkReply::finished, pReply, &QObject::deleteLater);
+    }
+    if (m_pcOnline) {
+        m_pcOnline = false;
+        emit clientChanged();
+    }
+    setConnectState(QStringLiteral("idle"));
+}
+
+// Phone, connected: a short hello every few seconds (the computer shows the phone as
+// connected and may ask for a sync).
 void QmlPcSyncProxy::ping() {
     if (m_token.isEmpty() || m_host.isEmpty()) {
-        if (m_pcOnline) {
-            m_pcOnline = false;
-            emit clientChanged();
-        }
         return;
     }
     if (!m_pNetwork) {
@@ -1051,36 +1246,36 @@ void QmlPcSyncProxy::ping() {
     }
     QNetworkRequest request(QUrl(QStringLiteral("http://%1:%2/flxxx3/ping").arg(m_host).arg(m_port)));
     request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
-    request.setTransferTimeout(5000);
+    request.setTransferTimeout(4000);
+    const int attempt = m_connectAttempt;
     QNetworkReply* pReply = m_pNetwork->get(request);
-    connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply, attempt]() {
         pReply->deleteLater();
+        if (attempt != m_connectAttempt || m_connectState != QLatin1String("connected")) {
+            return;
+        }
         const bool online =
                 pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
-        if (online != m_pcOnline) {
-            m_pcOnline = online;
-            emit clientChanged();
+        if (!online) {
+            // Two misses in a row: the connection is gone.
+            if (++m_failedPings >= 2) {
+                m_pPingTimer->stop();
+                m_pcOnline = false;
+                setStatus(QStringLiteral("Connection to the PC lost"), false);
+                setConnectState(QStringLiteral("failed"));
+            }
+            return;
+        }
+        m_failedPings = 0;
+        const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
+        if (answer.value(QStringLiteral("sync")).toBool() && !m_busy) {
+            sync(); // "Sync now" on the computer
         }
     });
 }
 
-void QmlPcSyncProxy::setWatching(bool watching) {
-    if (!m_pPingTimer) {
-        return;
-    }
-    if (watching) {
-        ping();
-        m_pPingTimer->start();
-    } else {
-        m_pPingTimer->stop();
-        if (m_pcOnline) {
-            m_pcOnline = false;
-            emit clientChanged();
-        }
-    }
-}
-
 void QmlPcSyncProxy::unpair() {
+    disconnectFromPc();
     m_token.clear();
     m_host.clear();
     m_pcName.clear();

@@ -16,8 +16,9 @@ Popup {
 
     // The PlayerView (colours, units, settings).
     required property var player
-    readonly property real u: player.u
-    readonly property real f: player.f
+    // Computer: smaller, all options on one screen (two columns).
+    readonly property real u: player.u * (player.desktop ? 0.72 : 1)
+    readonly property real f: player.f * (player.desktop ? 0.78 : 1)
 
     function toggle(list, id) {
         const i = list.indexOf(id);
@@ -335,287 +336,396 @@ Popup {
             right: parent.right
             top: head.bottom
         }
-        Column {
+        Flow {
             id: content
 
-            spacing: Math.round(dialog.u * 0.2)
+            // Computer: two columns side by side; phone: one below the other.
+            readonly property real gap: Math.round(dialog.u * 3)
+            readonly property real colWidth: dialog.player.desktop ? Math.floor((width - gap) / 2) : width
+
+            spacing: dialog.player.desktop ? gap : Math.round(dialog.u * 0.2)
             x: Math.round(dialog.u * 1.4)
             width: flick.width - Math.round(dialog.u * 2.8)
 
-            // ---- mode: DJ view, music player, preparation (comes later) ----
-            SectionTitle {
-                text: "Mode"
-            }
-            Row {
-                id: modeRow
+            Column {
+                spacing: Math.round(dialog.u * 0.2)
+                width: content.colWidth
 
-                readonly property real tileWidth: (width - 2 * spacing) / 3
-
-                spacing: Math.round(dialog.u * 0.7)
-                width: parent.width
-
-                Repeater {
-                    model: [
-                        { id: "dj", t: "DJ", icon: "◉◉" },
-                        { id: "player", t: "Player", icon: "♫" },
-                        { id: "prep", t: "Prepare", icon: "☰" }]
-
-                    Rectangle {
-                        id: modeTile
-
-                        required property var modelData
-                        readonly property bool active: modelData.id === "player"
-                        readonly property bool available: modelData.id !== "prep"
-
-                        border.color: active ? dialog.player.accent : "#2a2a32"
-                        border.width: active ? Math.max(2, Math.round(dialog.u * 0.15)) : 1
-                        color: active ? Qt.rgba(dialog.player.accent.r, dialog.player.accent.g, dialog.player.accent.b, 0.16)
-                             : modeArea.pressed ? "#1e1e25" : "#111115"
-                        height: Math.round(dialog.u * 5.4)
-                        opacity: available ? 1 : 0.45
-                        radius: Math.round(dialog.u * 0.7)
-                        width: modeRow.tileWidth
-
-                        Column {
-                            anchors.centerIn: parent
-                            spacing: Math.round(dialog.u * 0.2)
-
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                color: modeTile.active ? dialog.player.accent : "#d4d4dc"
-                                font.pixelSize: Math.round(dialog.f * 1.5)
-                                text: modeTile.modelData.icon
-                            }
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                color: modeTile.active ? "#ffffff" : "#b4b4be"
-                                font.pixelSize: Math.round(dialog.f * 0.78)
-                                font.weight: modeTile.active ? Font.DemiBold : Font.Normal
-                                text: modeTile.modelData.t
-                            }
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                color: "#8a8a96"
-                                font.pixelSize: Math.round(dialog.f * 0.6)
-                                text: "coming soon"
-                                visible: !modeTile.available
-                            }
-                        }
-                        MouseArea {
-                            id: modeArea
-
-                            anchors.fill: parent
-                            enabled: modeTile.available && !modeTile.active
-                            onClicked: dialog.player.menuAction(modeTile.modelData.id)
-                        }
-                    }
+                // ---- mode: DJ view, music player, preparation (comes later) ----
+                SectionTitle {
+                    text: "Mode"
                 }
-            }
-
-            // ---- start: which mode, with and without a DJ controller (MainWindow.qml) ----
-            SectionTitle {
-                text: "Start"
-            }
-            StartRow {
-                fallback: "dj"
-                settingKey: "start_mode_mixer"
-                text: "With DJ mixer connected"
-            }
-            StartRow {
-                fallback: "last"
-                settingKey: "start_mode_nomixer"
-                text: "Without DJ mixer"
-            }
-
-            // ---- library ----
-            SectionTitle {
-                text: "Library"
-            }
-            ActionRow {
-                action: "source"
-                hint: dialog.player.sourceName() || "No source"
-                text: "Choose source"
-            }
-            ActionRow {
-                action: "sync"
-                hint: Mixxx.PcSync.serverAvailable ? "Pair phones with this PC (WLAN SYNC)"
-                    : Mixxx.PcSync.paired ? "Paired with " + (Mixxx.PcSync.pcName || "PC") : "Get the rekordbox collection from the PC"
-                text: Mixxx.PcSync.serverAvailable ? "Connect phone" : (Mixxx.PcSync.paired ? "PC-Sync" : "Connect to PC")
-            }
-            ActionRow {
-                action: "folders"
-                hint: "Add or remove folders"
-                text: "Music folders"
-            }
-            ActionRow {
-                action: "rescan"
-                hint: "New, changed and moved files"
-                text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan"
-            }
-
-            // ---- infos shown ----
-            SectionTitle {
-                text: "Shown info"
-            }
-            SwitchRow {
-                checked: dialog.player.showSame
-                hint: "Otherwise set separately for library and song view"
-                text: "Same for library and song view"
-                onClicked: {
-                    dialog.player.showSame = !dialog.player.showSame;
-                    dialog.player.saveSettings();
-                }
-            }
-            // Column titles
-            Item {
-                height: Math.round(dialog.u * 2.0)
-                width: parent.width
-
                 Row {
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Math.round(dialog.u * 0.6)
+                    id: modeRow
 
-                    Repeater {
-                        model: dialog.player.showSame ? ["Show"] : ["Library", "Song"]
+                    readonly property real tileWidth: (width - 2 * spacing) / 3
 
-                        Text {
-                            required property string modelData
-
-                            color: "#8a8a96"
-                            font.pixelSize: Math.round(dialog.f * 0.7)
-                            horizontalAlignment: Text.AlignHCenter
-                            text: modelData
-                            width: Math.round(dialog.u * 4.6)
-                        }
-                    }
-                }
-            }
-            Repeater {
-                model: dialog.player.infoFields
-
-                Item {
-                    id: infoRow
-
-                    required property var modelData
-
-                    height: Math.round(dialog.u * 2.8)
+                    spacing: Math.round(dialog.u * 0.7)
                     width: parent.width
 
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        color: "#1c1c22"
-                        height: 1
-                        width: parent.width
+                    Repeater {
+                        model: [
+                            { id: "dj", t: "DJ", icon: "◉◉" },
+                            { id: "player", t: "Player", icon: "♫" },
+                            { id: "prep", t: "Prepare", icon: "☰" }]
+
+                        Rectangle {
+                            id: modeTile
+
+                            required property var modelData
+                            readonly property bool active: modelData.id === "player"
+                            readonly property bool available: modelData.id !== "prep"
+
+                            border.color: active ? dialog.player.accent : "#2a2a32"
+                            border.width: active ? Math.max(2, Math.round(dialog.u * 0.15)) : 1
+                            color: active ? Qt.rgba(dialog.player.accent.r, dialog.player.accent.g, dialog.player.accent.b, 0.16)
+                                 : modeArea.pressed ? "#1e1e25" : "#111115"
+                            height: Math.round(dialog.u * 5.4)
+                            opacity: available ? 1 : 0.45
+                            radius: Math.round(dialog.u * 0.7)
+                            width: modeRow.tileWidth
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: Math.round(dialog.u * 0.2)
+
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: modeTile.active ? dialog.player.accent : "#d4d4dc"
+                                    font.pixelSize: Math.round(dialog.f * 1.5)
+                                    text: modeTile.modelData.icon
+                                }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: modeTile.active ? "#ffffff" : "#b4b4be"
+                                    font.pixelSize: Math.round(dialog.f * 0.78)
+                                    font.weight: modeTile.active ? Font.DemiBold : Font.Normal
+                                    text: modeTile.modelData.t
+                                }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: "#8a8a96"
+                                    font.pixelSize: Math.round(dialog.f * 0.6)
+                                    text: "coming soon"
+                                    visible: !modeTile.available
+                                }
+                            }
+                            MouseArea {
+                                id: modeArea
+
+                                anchors.fill: parent
+                                enabled: modeTile.available && !modeTile.active
+                                onClicked: dialog.player.menuAction(modeTile.modelData.id)
+                            }
+                        }
                     }
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: "#ececf1"
-                        font.pixelSize: Math.round(dialog.f * 0.92)
-                        text: infoRow.modelData.t
+                }
+
+                // ---- start: which mode, with and without a DJ controller (MainWindow.qml) ----
+                SectionTitle {
+                    text: "Start"
+                }
+                StartRow {
+                    fallback: "dj"
+                    settingKey: "start_mode_mixer"
+                    text: "With DJ mixer connected"
+                }
+                StartRow {
+                    fallback: "last"
+                    settingKey: "start_mode_nomixer"
+                    text: "Without DJ mixer"
+                }
+            }
+            Column {
+                spacing: Math.round(dialog.u * 0.2)
+                width: content.colWidth
+
+                // ---- library ----
+                SectionTitle {
+                    text: "Library"
+                }
+                ActionRow {
+                    action: "source"
+                    hint: dialog.player.sourceName() || "No source"
+                    text: "Choose source"
+                }
+                ActionRow {
+                    action: "sync"
+                    hint: Mixxx.PcSync.serverAvailable ? "Connect a phone and sync the rekordbox collection (WLAN)"
+                        : Mixxx.PcSync.paired ? "Paired with " + (Mixxx.PcSync.pcName || "PC") : "Pair once with FLXXX3 on the PC (WLAN)"
+                    text: Mixxx.PcSync.serverAvailable ? "Connect phone" : "Connect to PC"
+                }
+                ActionRow {
+                    action: "folders"
+                    hint: "Add or remove folders"
+                    text: "Music folders"
+                }
+                ActionRow {
+                    action: "rescan"
+                    hint: "New, changed and moved files"
+                    text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan"
+                }
+
+                // ---- infos shown ----
+                SectionTitle {
+                    visible: !dialog.player.desktop
+                    text: "Shown info"
+                }
+                SwitchRow {
+                    visible: !dialog.player.desktop
+                    checked: dialog.player.showSame
+                    hint: "Otherwise set separately for library and song view"
+                    text: "Same for library and song view"
+                    onClicked: {
+                        dialog.player.showSame = !dialog.player.showSame;
+                        dialog.player.saveSettings();
                     }
+                }
+                // Column titles
+                Item {
+                    visible: !dialog.player.desktop
+                    height: Math.round(dialog.u * 2.0)
+                    width: parent.width
+
                     Row {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Math.round(dialog.u * 0.6)
 
-                        // Library (or both when the same)
-                        Item {
-                            height: Math.round(dialog.u * 2.0)
-                            width: Math.round(dialog.u * 4.6)
+                        Repeater {
+                            model: dialog.player.showSame ? ["Show"] : ["Library", "Song"]
 
-                            CheckBox {
-                                anchors.centerIn: parent
-                                checked: dialog.player.showLib.indexOf(infoRow.modelData.id) >= 0
-                                onClicked: {
-                                    dialog.player.showLib = dialog.toggle(dialog.player.showLib, infoRow.modelData.id);
-                                    dialog.player.saveSettings();
-                                }
+                            Text {
+                                required property string modelData
+
+                                color: "#8a8a96"
+                                font.pixelSize: Math.round(dialog.f * 0.7)
+                                horizontalAlignment: Text.AlignHCenter
+                                text: modelData
+                                width: Math.round(dialog.u * 4.6)
                             }
                         }
-                        // Song screen
-                        Item {
-                            height: Math.round(dialog.u * 2.0)
-                            visible: !dialog.player.showSame
-                            width: Math.round(dialog.u * 4.6)
+                    }
+                }
+                Repeater {
+                    model: dialog.player.desktop ? [] : dialog.player.infoFields
 
-                            CheckBox {
-                                anchors.centerIn: parent
-                                checked: dialog.player.showSongOwn.indexOf(infoRow.modelData.id) >= 0
-                                onClicked: {
-                                    dialog.player.showSongOwn = dialog.toggle(dialog.player.showSongOwn, infoRow.modelData.id);
-                                    dialog.player.saveSettings();
+                    Item {
+                        id: infoRow
+
+                        required property var modelData
+
+                        height: Math.round(dialog.u * 2.8)
+                        width: parent.width
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            color: "#1c1c22"
+                            height: 1
+                            width: parent.width
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#ececf1"
+                            font.pixelSize: Math.round(dialog.f * 0.92)
+                            text: infoRow.modelData.t
+                        }
+                        Row {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Math.round(dialog.u * 0.6)
+
+                            // Library (or both when the same)
+                            Item {
+                                height: Math.round(dialog.u * 2.0)
+                                width: Math.round(dialog.u * 4.6)
+
+                                CheckBox {
+                                    anchors.centerIn: parent
+                                    checked: dialog.player.showLib.indexOf(infoRow.modelData.id) >= 0
+                                    onClicked: {
+                                        dialog.player.showLib = dialog.toggle(dialog.player.showLib, infoRow.modelData.id);
+                                        dialog.player.saveSettings();
+                                    }
+                                }
+                            }
+                            // Song screen
+                            Item {
+                                height: Math.round(dialog.u * 2.0)
+                                visible: !dialog.player.showSame
+                                width: Math.round(dialog.u * 4.6)
+
+                                CheckBox {
+                                    anchors.centerIn: parent
+                                    checked: dialog.player.showSongOwn.indexOf(infoRow.modelData.id) >= 0
+                                    onClicked: {
+                                        dialog.player.showSongOwn = dialog.toggle(dialog.player.showSongOwn, infoRow.modelData.id);
+                                        dialog.player.saveSettings();
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // ---- quick fields ----
-            SectionTitle {
-                text: "Quick edit in song view (max. 3)"
-            }
-            Repeater {
-                model: dialog.player.editFields
+                // ---- quick fields ----
+                SectionTitle {
+                    visible: !dialog.player.desktop
+                    text: "Quick edit in song view (max. 3)"
+                }
+                Repeater {
+                    model: dialog.player.desktop ? [] : dialog.player.editFields
 
-                Item {
-                    id: quickRow
+                    Item {
+                        id: quickRow
 
-                    required property var modelData
-                    readonly property bool on: dialog.player.quickFields.indexOf(modelData.id) >= 0
+                        required property var modelData
+                        readonly property bool on: dialog.player.quickFields.indexOf(modelData.id) >= 0
 
-                    height: Math.round(dialog.u * 2.8)
-                    width: parent.width
-
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        color: "#1c1c22"
-                        height: 1
+                        height: Math.round(dialog.u * 2.8)
                         width: parent.width
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            color: "#1c1c22"
+                            height: 1
+                            width: parent.width
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#ececf1"
+                            font.pixelSize: Math.round(dialog.f * 0.92)
+                            text: quickRow.modelData.t
+                        }
+                        CheckBox {
+                            active: quickRow.on || dialog.player.quickFields.length < 3
+                            anchors.right: parent.right
+                            anchors.rightMargin: Math.round(dialog.u * 1.45)
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: quickRow.on
+                            onClicked: {
+                                dialog.player.quickFields = dialog.toggle(dialog.player.quickFields, quickRow.modelData.id);
+                                dialog.player.saveSettings();
+                            }
+                        }
                     }
+                }
+
+                // ---- playback ----
+                SectionTitle {
+                    text: "Playback"
+                }
+                SwitchRow {
+                    checked: dialog.player.automix
+                    hint: "Transitions between tracks (coming soon)"
+                    text: "Automix"
+                    onClicked: {
+                        dialog.player.automix = !dialog.player.automix;
+                        dialog.player.saveSettings();
+                    }
+                }
+                SwitchRow {
+                    checked: dialog.player.showKeys
+                    hint: "Highlights keys in the library that match the playing track (Camelot). The key must be shown in the library."
+                    text: "Show matching keys"
+                    onClicked: {
+                        dialog.player.showKeys = !dialog.player.showKeys;
+                        dialog.player.saveSettings();
+                    }
+                }
+
+                // ---- window (computer only) ----
+                SectionTitle {
+                    text: "Window"
+                    visible: dialog.player.desktop
+                }
+                // Transparency of the window: a thin bar like the volume in the player bar.
+                Item {
+                    height: Math.round(dialog.u * 3.0)
+                    visible: dialog.player.desktop
+                    width: parent ? parent.width : 0
+
+                    readonly property real amount: 1 - dialog.player.windowOpacity
+                    readonly property real maxAmount: 1.0
+
                     Text {
+                        id: opacityTitle
+
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         color: "#ececf1"
                         font.pixelSize: Math.round(dialog.f * 0.92)
-                        text: quickRow.modelData.t
+                        text: "Transparency"
                     }
-                    CheckBox {
-                        active: quickRow.on || dialog.player.quickFields.length < 3
+                    Text {
+                        id: opacityValue
+
                         anchors.right: parent.right
-                        anchors.rightMargin: Math.round(dialog.u * 1.45)
                         anchors.verticalCenter: parent.verticalCenter
-                        checked: quickRow.on
-                        onClicked: {
-                            dialog.player.quickFields = dialog.toggle(dialog.player.quickFields, quickRow.modelData.id);
-                            dialog.player.saveSettings();
+                        color: "#a6a6b0"
+                        font.pixelSize: Math.round(dialog.f * 0.85)
+                        horizontalAlignment: Text.AlignRight
+                        text: Math.round(parent.amount * 100) + " %"
+                        width: Math.round(dialog.u * 3.2)
+                    }
+                    Item {
+                        id: opacityBar
+
+                        anchors.right: opacityValue.left
+                        anchors.rightMargin: Math.round(dialog.u * 0.8)
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: Math.round(dialog.u * 1.4)
+                        width: Math.round(dialog.u * 14)
+
+                        readonly property real share: Math.max(0, Math.min(1, parent.amount / parent.maxAmount))
+
+                        function setFrom(x) {
+                            const share = Math.max(0, Math.min(1, x / width));
+                            const amount = Math.round(share * parent.maxAmount * 20) / 20;
+                            dialog.player.setWindowOpacity(1 - amount);
+                        }
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Qt.rgba(1, 1, 1, 0.14)
+                            height: opacityHover.hovered ? 5 : 3
+                            radius: height / 2
+                            width: parent.width
+
+                            Rectangle {
+                                color: dialog.player.accent
+                                height: parent.height
+                                radius: height / 2
+                                width: parent.width * opacityBar.share
+                            }
+                        }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#ffffff"
+                            height: Math.round(dialog.u * 0.8)
+                            radius: height / 2
+                            width: height
+                            x: parent.width * opacityBar.share - width / 2
+                        }
+                        HoverHandler {
+                            id: opacityHover
+
+                            cursorShape: Qt.PointingHandCursor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            preventStealing: true
+
+                            onPositionChanged: mouse => {
+                                if (pressed)
+                                    opacityBar.setFrom(mouse.x);
+                            }
+                            onPressed: mouse => opacityBar.setFrom(mouse.x)
+                            onWheel: wheel => dialog.player.setWindowOpacity(dialog.player.windowOpacity + (wheel.angleDelta.y > 0 ? -0.05 : 0.05))
                         }
                     }
-                }
-            }
-
-            // ---- playback ----
-            SectionTitle {
-                text: "Playback"
-            }
-            SwitchRow {
-                checked: dialog.player.automix
-                hint: "Transitions between tracks (coming soon)"
-                text: "Automix"
-                onClicked: {
-                    dialog.player.automix = !dialog.player.automix;
-                    dialog.player.saveSettings();
-                }
-            }
-            SwitchRow {
-                checked: dialog.player.showKeys
-                hint: "Highlights keys in the library that match the playing track (Camelot). The key must be shown in the library."
-                text: "Show matching keys"
-                onClicked: {
-                    dialog.player.showKeys = !dialog.player.showKeys;
-                    dialog.player.saveSettings();
                 }
             }
         }

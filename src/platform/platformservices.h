@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 
+class QWindow;
+
 /// FLXXX3: the services of the operating system that the product needs, behind one interface.
 /// The product code (QML, library, status) is the same on every platform; only the
 /// implementations differ: platformservices_android.cpp (JNI) and platformservices_desktop.cpp
@@ -42,6 +44,11 @@ void setPortrait(bool portrait);
 /// Android: the app goes to the background (BACK in the music player), it keeps running.
 /// Elsewhere: nothing.
 void moveToBackground();
+
+/// Windows 11: the system blurs what is behind the window (acrylic) and shows it through the
+/// transparent parts of the window (PLAYER mode). The window needs an alpha channel (main.qml).
+/// Result: false where the system cannot do it (older Windows, other platforms).
+bool setWindowBlur(QWindow* pWindow, bool on);
 
 /// Android: the music player as a media app of the system (note in the status bar, small
 /// player in the notifications, keeps the app alive in the background). updateMediaPlayer

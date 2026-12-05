@@ -35,10 +35,84 @@ Rectangle {
     // Height of the Android status bar (time, battery) at the top; the app draws behind it.
     readonly property real topInset: Qt.platform.os === "android" ? root.SafeArea.margins.top : 0
 
+    // ---- computer: a desktop player (side bar, track table, bar at the bottom) ----
+    readonly property bool desktop: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
+    readonly property real sideWidth: desktop ? Math.round(u * 13) : 0
+    readonly property real barHeight: desktop ? Math.round(u * 6.2) : 0
+    // The columns of the track table for a row `w` wide: widths and x of each.
+    // Computer: the columns of the table (a right click on the column names chooses them).
+    readonly property var tableColumnChoices: [
+        { id: "artist", t: "Artist" }, { id: "album", t: "Album" }, { id: "genre", t: "Genre" },
+        { id: "year", t: "Year" }, { id: "bpm", t: "BPM" }, { id: "key", t: "Key" },
+        { id: "time", t: "Time" }, { id: "rating", t: "Rating" }, { id: "comment", t: "Comment" }]
+    property var tableCols: listSetting("player_table_cols", "artist,album,genre,bpm,key,time,rating")
+    function toggleTableColumn(id) {
+        const cols = root.tableCols.slice();
+        const i = cols.indexOf(id);
+        if (i >= 0)
+            cols.splice(i, 1);
+        else
+            cols.push(id);
+        root.tableCols = cols;
+        Mixxx.Config.setAndroidSetting("player_table_cols", cols.join(","));
+    }
+    // Size of the rows in the library (the three "A" next to the search): their height and text.
+    property string rowSize: Mixxx.Config.androidSetting("player_row_size", "m")
+    function setRowSize(size) {
+        root.rowSize = size;
+        Mixxx.Config.setAndroidSetting("player_row_size", size);
+    }
+    // The phone a step larger than the computer.
+    readonly property real rowScale: root.desktop ? (rowSize === "s" ? 0.68 : (rowSize === "l" ? 1 : 0.82))
+                                                  : (rowSize === "s" ? 0.82 : (rowSize === "l" ? 1.22 : 1))
+    readonly property real lu: u * rowScale
+    readonly property real lf: f * rowScale
+    function columns(w) {
+        const u = root.lu;
+        const on = id => root.tableCols.indexOf(id) >= 0;
+        const c = { num: Math.round(u * 2.6) };
+        const fixed = { year: 3.6, bpm: 3.4, key: 3.4, time: 3.8, rating: 5.0 };
+        let used = c.num;
+        for (const k in fixed) {
+            c[k] = on(k) ? Math.round(u * fixed[k]) : 0;
+            used += c[k];
+        }
+        const rest = Math.max(0, w - used);
+        // Every chosen column is always there; in a small window the text columns get
+        // narrower (the texts are cut with "…").
+        const weights = { title: 0.34, artist: 0.25, album: 0.22, genre: 0.17, comment: 0.3 };
+        let sum = 0;
+        for (const k in weights) {
+            weights[k] = k === "title" || on(k) ? weights[k] : 0;
+            sum += weights[k];
+        }
+        for (const k in weights)
+            c[k] = Math.floor(rest * weights[k] / sum);
+        let x = 0;
+        for (const k of ["num", "title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "comment"]) {
+            c[k + "X"] = x;
+            x += c[k];
+        }
+        return c;
+    }
+    // The big title of the desktop header ("tracks", "playlists", a playlist name).
+    function desktopTitle() {
+        const t = root.headerTitle();
+        if (t === "Library") {
+            const tab = root.tabs.find(x => x.id === root.tab);
+            return tab ? tab.t : "Library";
+        }
+        return t;
+    }
+    function tabIcon(id) {
+        return { tracks: "note", playlists: "list", artists: "person", albums: "disc", folders: "folder", history: "clock" }[id] || "note";
+    }
+
     // ---- colours ----
     // Black background (test), soft colours, the letter tiles only tinted.
     readonly property color bg: "#000000"
-    readonly property color card: "#1a1a20"
+    // Computer: cards a little transparent (the background shows through).
+    readonly property color card: Qt.rgba(1, 1, 1, 0.07)
     readonly property color textMain: "#ececf1"
     readonly property color textDim: "#a6a6b0"
     readonly property var palette: ["#f0915a", "#e8697f", "#ad8cf0", "#6f9ff0", "#4cbfb0", "#6cc58b", "#dcbb5a", "#e07fb5"]
@@ -53,7 +127,8 @@ Rectangle {
             h = (h * 31 + text.charCodeAt(i)) >>> 0;
         return root.palette[h % root.palette.length];
     }
-    readonly property color accent: current ? colorFor(current) : root.palette[0]
+    // White, orange, black and greys (computer and phone alike).
+    readonly property color accent: "#ff7a1a"
 
     function timeText(seconds) {
         if (!(seconds > 0))
@@ -62,7 +137,19 @@ Rectangle {
         return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
     }
 
-    color: bg
+    color: root.desktop ? "transparent" : bg
+
+    // The blurred cover / orange glow behind the slightly transparent panels (the phone
+    // without the Qt5Compat effects).
+    Loader {
+        anchors.fill: parent
+        // Computer: see-through after Utility > Window > Transparency (the system blurs what
+        // is behind the window).
+        opacity: root.desktop ? root.windowOpacity : 1
+        source: root.desktop ? "PlayerBackdrop.qml" : "PlayerGlow.qml"
+
+        onLoaded: item.player = root
+    }
 
     // Nothing below reacts to touches.
     MouseArea {
@@ -137,10 +224,23 @@ Rectangle {
         if (!root.pcSource)
             return [];
         if (root.tab === "playlists") {
-            const nodes = root.pcStack.length > 0 ? root.pcStack[root.pcStack.length - 1].children : Mixxx.PcSync.playlistTree();
-            // Folders first (in the order of rekordbox), then the playlists.
-            const mapped = nodes.map(n => ({ label: n.name, path: n.path, folder: n.folder, children: n.children || [], count: n.count }));
-            return mapped.filter(n => n.folder).concat(mapped.filter(n => !n.folder));
+            // A tree: an open folder shows its folders and playlists right below it, the
+            // others stay in view. Folders first (in the order of rekordbox), then playlists.
+            root.openFolders;
+            const out = [];
+            const add = (nodes, depth) => {
+                const mapped = nodes.map(n => ({ label: n.name, path: n.path, folder: n.folder, children: n.children || [], count: n.count, depth: depth }));
+                for (const n of mapped.filter(n => n.folder).concat(mapped.filter(n => !n.folder))) {
+                    n.isFolder = !!n.folder;
+                    n.key = "pc:" + n.path;
+                    n.open = n.isFolder && !!root.openFolders[n.key];
+                    out.push(n);
+                    if (n.open)
+                        add(n.children, depth + 1);
+                }
+            };
+            add(Mixxx.PcSync.playlistTree(), 0);
+            return out;
         }
         // Artists or albums of the tracks that are on this device.
         const key = root.tab === "albums" ? "album" : "artist";
@@ -213,8 +313,87 @@ Rectangle {
         if (!root.browse)
             return [];
         if (root.tab === "playlists")
-            return root.browse.treeItems.filter(item => item.kind === "node");
+            return root.localPlaylistTree();
+        if (root.tab === "folders")
+            return root.localFolderTree();
         return root.browse.values || [];
+    }
+    // ---- folders and playlist folders open as a tree (the other entries stay in view) ----
+    // Keys of the open folders.
+    property var openFolders: ({})
+    function toggleFolder(key) {
+        const open = Object.assign({}, root.openFolders);
+        if (open[key])
+            delete open[key];
+        else
+            open[key] = true;
+        root.openFolders = open;
+    }
+    // The sub-folders of a folder of the source (with the number of tracks in them) and, when
+    // it has tracks of its own as well, an entry for these.
+    function folderChildren(path) {
+        const children = {};
+        let own = 0;
+        const prefix = path + "/";
+        root.browse.folderDirs.forEach(d => {
+            const dir = String(d.value);
+            if (dir === path) {
+                own += d.count;
+            } else if (dir.startsWith(prefix)) {
+                const child = prefix + dir.substring(prefix.length).split("/")[0];
+                children[child] = (children[child] || 0) + d.count;
+            }
+        });
+        const names = Object.keys(children);
+        names.sort((a, b) => root.browse.folderName(a).localeCompare(root.browse.folderName(b), undefined, { numeric: true, sensitivity: "base" }));
+        const list = names.map(n => ({ value: n, count: children[n], tracksHere: false }));
+        if (own > 0 && names.length > 0)
+            list.push({ value: path, count: own, tracksHere: true });
+        return list;
+    }
+    function localFolderTree() {
+        root.openFolders;
+        if (!root.browse.folderDirs || root.browse.folderDirs.length === 0)
+            return root.browse.values || [];
+        const out = [];
+        const add = (path, depth) => {
+            for (const e of root.folderChildren(path)) {
+                e.depth = depth;
+                e.isFolder = !e.tracksHere && root.browse.folderHasChildren(e.value);
+                e.key = "dir:" + e.value;
+                e.open = e.isFolder && !!root.openFolders[e.key];
+                out.push(e);
+                if (e.open)
+                    add(e.value, depth + 1);
+            }
+        };
+        add(root.browse.folderRoot, 0);
+        return out;
+    }
+    function localPlaylistTree() {
+        root.openFolders;
+        const sb = root.browse.library ? root.browse.library.sidebar : null;
+        const out = [];
+        const add = (items, depth, prefix) => {
+            for (const item of items) {
+                const e = Object.assign({}, item);
+                e.depth = depth;
+                e.key = "pl:" + prefix + "/" + e.label;
+                e.isFolder = !!sb && !!e.idx && sb.rowCount(e.idx) > 0;
+                e.open = e.isFolder && !!root.openFolders[e.key];
+                out.push(e);
+                if (e.open) {
+                    const kids = [];
+                    for (let r = 0; r < sb.rowCount(e.idx); ++r) {
+                        const idx = sb.index(r, 0, e.idx);
+                        kids.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, kind: "node" });
+                    }
+                    add(kids, depth + 1, prefix + "/" + e.label);
+                }
+            }
+        };
+        add(root.browse.treeItems.filter(item => item.kind === "node"), 0, "");
+        return out;
     }
     function entryText(entry) {
         if (root.pcSource)
@@ -319,7 +498,8 @@ Rectangle {
         if (root.pcSource) {
             if (root.tab === "playlists") {
                 if (entry.folder) {
-                    root.pcStack = root.pcStack.concat([{ name: entry.label, path: entry.path, children: entry.children }]);
+                    root.toggleFolder(entry.key);
+                    return;
                 } else {
                     root.pcPlaylist = entry.path;
                     root.detail = entry.label;
@@ -334,17 +514,31 @@ Rectangle {
             return;
         }
         if (root.tab === "playlists") {
-            const depth = root.browse.treeStack.length;
+            const sb = root.browse.library ? root.browse.library.sidebar : null;
+            if (entry.isFolder || entry.open) {
+                root.toggleFolder(entry.key);
+                return;
+            }
+            // Not known yet whether it is a folder: its children are read when it is opened.
+            if (sb && entry.idx) {
+                sb.activate(entry.idx);
+                if (sb.rowCount(entry.idx) > 0) {
+                    root.toggleFolder(entry.key);
+                    return;
+                }
+            }
+            // A playlist: its tracks (the tree stays as it is for BACK).
+            const stack = root.browse.treeStack;
             root.browse.treeTap(entry);
-            // A folder of playlists opens one level deeper, a playlist shows its tracks.
-            if (root.browse.treeStack.length === depth)
-                root.detail = entry.label;
+            root.browse.treeStack = stack;
+            root.detail = entry.label;
         } else if (root.tab === "folders") {
-            if (entry.tracksHere || !root.browse.folderHasChildren(entry.value))
-                root.browse.showFolderTracks(entry.value);
-            else
-                root.browse.openFolder(entry.value);
-            root.detail = root.browse.folderName(entry.value);
+            if (entry.isFolder) {
+                root.toggleFolder(entry.key);
+                return;
+            }
+            root.browse.showFolderTracks(entry.value);
+            root.detail = entry.tracksHere ? root.browse.folderName(entry.value) : root.browse.folderName(entry.value);
         } else {
             root.browse.drill(String(entry.value));
             root.detail = String(entry.value);
@@ -365,7 +559,7 @@ Rectangle {
         && (root.pcStack.length > 0 || root.pcPlaylist !== "")
     readonly property bool canGoBack: root.searchOpen || root.detail !== "" || (root.pcSource && root.tab === "playlists" && root.pcStack.length > 0)
         || (!root.pcSource && root.tab === "playlists" && root.browse && root.browse.treeStack.length > 0)
-        || (!root.pcSource && root.tab === "folders" && root.browse && root.browse.folderPath !== root.browse.folderRoot)
+        || (!root.pcSource && root.tab === "folders" && root.browse && root.browse.drillValue !== "")
     function goBack() {
         if (root.searchOpen) {
             root.closeSearch();
@@ -388,8 +582,12 @@ Rectangle {
             else
                 root.browse.treeBack();
         } else if (root.tab === "folders") {
-            root.browse.back();
-            root.detail = root.browse.drillValue !== "" ? root.browse.folderName(root.browse.folderPath) : "";
+            // From the tracks of a folder back to the tree.
+            root.browse.drillValue = "";
+            root.browse.baseSearch = "";
+            root.browse.folderPath = root.browse.folderRoot;
+            root.browse.runSearch("");
+            root.detail = "";
         } else {
             root.browse.back();
             root.detail = "";
@@ -631,7 +829,9 @@ Rectangle {
         const firstInfo = root.tracklist.rowInfo(row);
         firstInfo.url = String(root.tracklist.getUrl(row));
         root.queue = [{ url: firstInfo.url, info: firstInfo, row: row }];
-        root.nowPlayingOpen = true;
+        // Computer: the track shows in the bar, the library stays.
+        if (!root.desktop)
+            root.nowPlayingOpen = true;
         root.playIndex(0);
         Qt.callLater(root.buildQueue, row, firstInfo.url);
     }
@@ -654,10 +854,20 @@ Rectangle {
             tab: root.tab, stack: root.pcStack, playlist: root.pcPlaylist, value: root.pcValue,
             detail: root.detail
         };
-        root.nowPlayingOpen = true;
+        if (!root.desktop)
+            root.nowPlayingOpen = true;
         root.playIndex(start);
     }
     property var pcOrigin: null
+    // Computer: the song screen is open over the whole library (the library is hidden then,
+    // the see-through song screen would show it).
+    readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
+    // Computer: ESC closes the song screen.
+    Shortcut {
+        enabled: root.desktop && root.nowPlayingOpen
+        sequence: "Esc"
+        onActivated: root.nowPlayingOpen = false
+    }
     Timer {
         id: prepareNext
 
@@ -806,6 +1016,22 @@ Rectangle {
     property var quickFields: listSetting("player_quick", "comment")
     property bool automix: Mixxx.Config.androidSetting("player_automix", "0") === "1"
     property bool showKeys: Mixxx.Config.androidSetting("player_keys", "1") === "1"
+    // Computer: the opacity of the window in PLAYER mode (Utility > Window).
+    property real windowOpacity: {
+        // Default: half see-through.
+        const v = parseFloat(Mixxx.Config.androidSetting("player_window_opacity", "0.5"));
+        return isNaN(v) ? 0.5 : Math.max(0, Math.min(1, v));
+    }
+    function setWindowOpacity(value) {
+        root.windowOpacity = Math.max(0, Math.min(1, value));
+        Mixxx.Config.setAndroidSetting("player_window_opacity", String(root.windowOpacity.toFixed(2)));
+    }
+    onWindowOpacityChanged: applyWindowOpacity()
+    function applyWindowOpacity() {
+        if (root.desktop && Window.window && Window.window.setPlayerOpacity)
+            Window.window.setPlayerOpacity(root.windowOpacity);
+    }
+    Component.onCompleted: applyWindowOpacity()
     function saveSettings() {
         Mixxx.Config.setAndroidSetting("player_show_lib", root.showLib.join(","));
         Mixxx.Config.setAndroidSetting("player_show_song", root.showSongOwn.join(","));
@@ -906,11 +1132,14 @@ Rectangle {
     // ================= library screen =================
     Item {
         id: header
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
-        height: Math.round(root.u * 3.4)
+        height: Math.round(root.u * (root.desktop ? 5.2 : 4.0))
 
         anchors {
             left: parent.left
+            leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.6) : 0)
             right: parent.right
             top: parent.top
             topMargin: root.topInset
@@ -938,9 +1167,9 @@ Rectangle {
         Text {
             color: root.textMain
             elide: Text.ElideRight
-            font.pixelSize: Math.round(root.f * 1.35)
-            font.weight: Font.DemiBold
-            text: root.headerTitle()
+            font.pixelSize: Math.round(root.f * (root.desktop ? 2.3 : 1.8))
+            font.weight: Font.Light
+            text: root.desktopTitle()
             visible: !root.searchOpen
 
             anchors {
@@ -1014,6 +1243,54 @@ Rectangle {
                 verticalCenter: parent.verticalCenter
             }
 
+            // WLAN SYNC: "Connect phone" on the computer, "Connect to PC" on the phone.
+            DJ.PlayerIcon {
+                color: root.textMain
+                height: Math.round(root.u * 2.1)
+                name: "sync"
+                visible: !root.searchOpen && !root.desktop
+                width: height
+
+                TapHandler {
+                    margin: root.u * 0.5
+                    onTapped: syncDialog.open()
+                }
+            }
+            // Size of the rows (and their text) in the library: small, medium, large.
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Math.round(root.u * 0.15)
+                visible: !root.searchOpen
+
+                Repeater {
+                    model: [{ id: "s", size: 0.62 }, { id: "m", size: 0.82 }, { id: "l", size: 1.05 }]
+
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool chosen: root.rowSize === modelData.id
+
+                        anchors.bottom: parent.bottom
+                        color: chosen ? Qt.rgba(1, 0.48, 0.1, 0.16) : (sizeHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+                        height: Math.round(root.u * 1.9)
+                        radius: Math.round(root.u * 0.3)
+                        width: Math.round(root.u * 1.7)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: parent.chosen ? root.accent : root.textDim
+                            font.pixelSize: Math.round(root.f * parent.modelData.size)
+                            font.weight: Font.DemiBold
+                            text: "A"
+                        }
+                        HoverHandler {
+                            id: sizeHover
+                        }
+                        TapHandler {
+                            onTapped: root.setRowSize(parent.modelData.id)
+                        }
+                    }
+                }
+            }
             DJ.PlayerIcon {
                 color: root.textMain
                 height: Math.round(root.u * 2.1)
@@ -1029,6 +1306,7 @@ Rectangle {
                 color: root.textMain
                 height: Math.round(root.u * 2.1)
                 name: "more"
+                visible: !root.desktop
                 width: height
 
                 TapHandler {
@@ -1041,13 +1319,15 @@ Rectangle {
     // ---- tabs (chips) ----
     ListView {
         id: tabRow
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
         clip: true
         height: Math.round(root.u * 2.3)
         model: root.tabs
         orientation: ListView.Horizontal
         spacing: Math.round(root.u * 0.45)
-        visible: !root.searchOpen
+        visible: !root.searchOpen && !root.desktop
 
         anchors {
             left: parent.left
@@ -1082,14 +1362,16 @@ Rectangle {
     // Source line: which stick / the device, a tap chooses another one.
     Row {
         id: sourceLine
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
         spacing: Math.round(root.u * 0.4)
 
         anchors {
             left: parent.left
-            leftMargin: Math.round(root.u * 1.0)
-            top: root.searchOpen ? header.bottom : tabRow.bottom
-            topMargin: Math.round(root.u * 0.6)
+            leftMargin: root.sideWidth + Math.round(root.u * (root.desktop ? 1.6 : 1.0))
+            top: root.searchOpen || root.desktop ? header.bottom : tabRow.bottom
+            topMargin: Math.round(root.u * (root.desktop ? 0 : 0.6))
         }
 
         DJ.PlayerIcon {
@@ -1114,6 +1396,8 @@ Rectangle {
     // jumps back there.
     Flickable {
         id: crumbBar
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
         clip: true
         contentWidth: crumbRow.width
@@ -1123,7 +1407,7 @@ Rectangle {
 
         anchors {
             left: parent.left
-            leftMargin: Math.round(root.u * 0.6)
+            leftMargin: root.sideWidth + Math.round(root.u * (root.desktop ? 1.2 : 0.6))
             right: parent.right
             rightMargin: Math.round(root.u * 0.6)
             top: sourceLine.bottom
@@ -1187,19 +1471,127 @@ Rectangle {
     }
 
 
+    // ---- computer: the names of the table columns ----
+    DJ.PlayerTableRow {
+        id: tableHeader
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
+
+        extra: root.historyTab ? "played" : ""
+        header: true
+        height: root.desktop && (root.showTracks || root.historyTab) ? Math.round(root.lu * 2.2) : 0
+        player: root
+        visible: height > 0
+
+        anchors {
+            left: parent.left
+            leftMargin: root.sideWidth + Math.round(root.u * 0.8)
+            right: parent.right
+            rightMargin: Math.round(root.u * 0.8)
+            top: crumbBar.bottom
+            topMargin: Math.round(root.u * 0.6)
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            color: Qt.rgba(1, 1, 1, 0.08)
+            height: 1
+            width: parent.width
+        }
+        // A right click on the column names: choose the columns.
+        MouseArea {
+            acceptedButtons: Qt.RightButton
+            anchors.fill: parent
+            onClicked: mouse => {
+                columnMenu.x = Math.min(mouse.x, tableHeader.width - columnMenu.width);
+                columnMenu.y = mouse.y;
+                columnMenu.open();
+            }
+        }
+        Popup {
+            id: columnMenu
+
+            padding: Math.round(root.u * 0.4)
+            width: Math.round(root.u * 11)
+
+            background: Rectangle {
+                border.color: Qt.rgba(1, 1, 1, 0.1)
+                border.width: 1
+                color: "#18181c"
+                radius: Math.round(root.u * 0.4)
+            }
+            contentItem: Column {
+                Text {
+                    bottomPadding: Math.round(root.u * 0.3)
+                    color: "#7a7a84"
+                    font.letterSpacing: 0.8
+                    font.pixelSize: Math.round(root.f * 0.6)
+                    leftPadding: Math.round(root.u * 0.6)
+                    text: "COLUMNS"
+                    topPadding: Math.round(root.u * 0.3)
+                }
+                Repeater {
+                    model: root.tableColumnChoices
+
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool on: root.tableCols.indexOf(modelData.id) >= 0
+
+                        color: choiceHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                        height: Math.round(root.u * 2.0)
+                        radius: Math.round(root.u * 0.25)
+                        width: parent.width
+
+                        DJ.PlayerIcon {
+                            id: choiceCheck
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Math.round(root.u * 0.5)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: root.accent
+                            height: Math.round(root.u * 0.9)
+                            name: "check"
+                            opacity: parent.on ? 1 : 0
+                            width: height
+                        }
+                        Text {
+                            anchors.left: choiceCheck.right
+                            anchors.leftMargin: Math.round(root.u * 0.6)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: parent.on ? "#ffffff" : "#a6a6b0"
+                            font.pixelSize: Math.round(root.f * 0.78)
+                            text: parent.modelData.t
+                        }
+                        HoverHandler {
+                            id: choiceHover
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.toggleTableColumn(parent.modelData.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- list of entries (playlists, artists, albums, folders) ----
     ListView {
         id: entryView
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
-        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
         model: root.entries
         visible: !root.showTracks
 
         anchors {
             bottom: parent.bottom
+            bottomMargin: root.barHeight
             left: parent.left
+            leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
+            rightMargin: root.desktop ? Math.round(root.u * 0.8) : 0
             top: crumbBar.bottom
             topMargin: Math.round(root.u * 0.5)
         }
@@ -1209,24 +1601,29 @@ Rectangle {
 
             required property var modelData
             // Source PC, playlists: folders and playlists look different.
-            readonly property bool pcList: root.pcSource && root.tab === "playlists"
-            readonly property bool pcFolder: pcList && !!modelData.folder
+            readonly property bool pcList: root.tab === "playlists" || root.tab === "folders"
+            // A folder that opens below itself (tree).
+            readonly property bool pcFolder: !!modelData.isFolder
+            readonly property bool folderLike: pcFolder || (root.tab === "folders" && !modelData.tracksHere)
+            readonly property bool listLike: !folderLike && pcList
+            // Inside an open folder: further right.
+            readonly property real indent: (modelData.depth || 0) * Math.round(root.lu * 1.6)
 
-            color: entryTap.pressed ? "#24242c" : (pcFolder ? "#17171d" : "transparent")
-            height: Math.round(root.u * 3.4)
+            color: entryTap.pressed ? "#24242c" : (pcFolder ? Qt.rgba(1, 1, 1, 0.035) : "transparent")
+            height: Math.round(root.lu * 3.4)
             width: ListView.view.width
 
             // Folder: a drawn folder in amber, with an arrow at the right.
             Item {
                 id: folderIcon
 
-                height: Math.round(root.u * 2.4)
-                visible: entryRow.pcFolder
+                height: Math.round(root.lu * 2.4)
+                visible: entryRow.folderLike
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 1.0)
+                    leftMargin: Math.round(root.lu * 1.0) + entryRow.indent
                     verticalCenter: parent.verticalCenter
                 }
 
@@ -1239,7 +1636,7 @@ Rectangle {
                     y: parent.height * 0.14
                 }
                 Rectangle {
-                    color: "#f5b942"
+                    color: root.accent
                     height: parent.height * 0.62
                     radius: parent.height * 0.08
                     width: parent.width * 0.92
@@ -1251,34 +1648,41 @@ Rectangle {
                 id: folderArrow
 
                 color: root.textDim
-                font.pixelSize: Math.round(root.f * 1.5)
+                font.pixelSize: Math.round(root.lf * 1.5)
+                rotation: entryRow.modelData.open ? 90 : 0
                 text: "›"
                 visible: entryRow.pcFolder
 
+                Behavior on rotation {
+                    NumberAnimation {
+                        duration: 120
+                    }
+                }
+
                 anchors {
                     right: parent.right
-                    rightMargin: Math.round(root.u * 1.2)
+                    rightMargin: Math.round(root.lu * 1.2)
                     verticalCenter: parent.verticalCenter
                 }
             }
             // Playlist of the computer: a list symbol.
             Rectangle {
-                height: Math.round(root.u * 2.4)
-                radius: Math.round(root.u * 0.35)
+                height: Math.round(root.lu * 2.4)
+                radius: Math.round(root.lu * 0.35)
                 color: "#2a2233"
-                visible: entryRow.pcList && !entryRow.pcFolder
+                visible: entryRow.listLike
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 1.0)
+                    leftMargin: Math.round(root.lu * 1.0) + entryRow.indent
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     anchors.centerIn: parent
                     color: root.accent
-                    font.pixelSize: Math.round(root.f * 1.1)
+                    font.pixelSize: Math.round(root.lf * 1.1)
                     text: "♪"
                 }
             }
@@ -1289,21 +1693,21 @@ Rectangle {
                 readonly property color tint: root.colorFor({ artist: parent.modelData.label || parent.modelData.value, title: "" })
 
                 color: root.tileColor(tint)
-                height: Math.round(root.u * 2.4)
+                height: Math.round(root.lu * 2.4)
                 opacity: entryRow.pcList ? 0 : 1
-                radius: root.tab === "artists" ? height / 2 : Math.round(root.u * 0.35)
+                radius: root.tab === "artists" ? height / 2 : Math.round(root.lu * 0.35)
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 1.0)
+                    leftMargin: Math.round(root.lu * 1.0) + entryRow.indent
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     anchors.centerIn: parent
                     color: entryIcon.tint
-                    font.pixelSize: Math.round(root.f * 1.0)
+                    font.pixelSize: Math.round(root.lf * 1.0)
                     font.weight: Font.DemiBold
                     text: String(root.entryText(parent.parent.modelData)).trim().charAt(0).toUpperCase()
                 }
@@ -1311,23 +1715,23 @@ Rectangle {
             Column {
                 anchors {
                     left: entryIcon.right
-                    leftMargin: Math.round(root.u * 0.8)
+                    leftMargin: Math.round(root.lu * 0.8)
                     right: parent.right
-                    rightMargin: entryRow.pcFolder ? Math.round(root.u * 3) : root.u
+                    rightMargin: entryRow.pcFolder ? Math.round(root.lu * 3) : root.lu
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     color: root.textMain
                     elide: Text.ElideRight
-                    font.pixelSize: Math.round(root.f * 0.95)
+                    font.pixelSize: Math.round(root.lf * 0.95)
                     font.weight: entryRow.pcFolder ? Font.DemiBold : Font.Normal
                     text: root.entryText(parent.parent.modelData)
                     width: parent.width
                 }
                 Text {
                     color: root.textDim
-                    font.pixelSize: Math.round(root.f * 0.75)
+                    font.pixelSize: Math.round(root.lf * 0.75)
                     text: root.entryCount(parent.parent.modelData)
                     visible: text !== ""
                 }
@@ -1343,8 +1747,10 @@ Rectangle {
     // ---- list of tracks ----
     ListView {
         id: trackView
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
-        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
         model: root.showTracks && !root.pcSource && !root.historyTab ? root.tracklist : null
@@ -1352,10 +1758,13 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
+            bottomMargin: root.barHeight
             left: parent.left
+            leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
-            top: crumbBar.bottom
-            topMargin: Math.round(root.u * 0.5)
+            rightMargin: root.desktop ? Math.round(root.u * 0.8) : 0
+            top: root.desktop ? tableHeader.bottom : crumbBar.bottom
+            topMargin: Math.round(root.u * (root.desktop ? 0.2 : 0.5))
         }
 
         delegate: Rectangle {
@@ -1367,8 +1776,16 @@ Rectangle {
             readonly property bool isCurrent: root.current && root.tracklist && String(root.tracklist.getUrl(index)) === root.current.url
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(info, "") : ["", ""]
 
-            color: rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
-            height: Math.round(root.u * 3.4)
+            color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index)
+                                : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            radius: root.desktop ? Math.round(root.lu * 0.3) : 0
+
+            HoverHandler {
+                id: rowHover
+
+                cursorShape: Qt.PointingHandCursor
+            }
             width: ListView.view.width
 
             Rectangle {
@@ -1376,22 +1793,23 @@ Rectangle {
 
                 readonly property color tint: root.colorFor(trackRow.info)
 
+                visible: !root.desktop
                 clip: true
                 color: root.tileColor(tint)
-                height: Math.round(root.u * 2.5)
-                radius: Math.round(root.u * 0.35)
+                height: Math.round(root.lu * 2.5)
+                radius: Math.round(root.lu * 0.35)
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 1.0)
+                    leftMargin: Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     anchors.centerIn: parent
                     color: cover.tint
-                    font.pixelSize: Math.round(root.f * 1.0)
+                    font.pixelSize: Math.round(root.lf * 1.0)
                     font.weight: Font.DemiBold
                     text: String(trackRow.info ? trackRow.info.title || "" : "").trim().charAt(0).toUpperCase()
                 }
@@ -1404,20 +1822,21 @@ Rectangle {
                 }
             }
             Column {
-                spacing: Math.round(root.u * 0.1)
+                spacing: Math.round(root.lu * 0.1)
+                visible: !root.desktop
 
                 anchors {
                     left: cover.right
-                    leftMargin: Math.round(root.u * 0.8)
+                    leftMargin: Math.round(root.lu * 0.8)
                     right: stars.left
-                    rightMargin: Math.round(root.u * 0.6)
+                    rightMargin: Math.round(root.lu * 0.6)
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     color: trackRow.isCurrent ? root.accent : root.textMain
                     elide: Text.ElideRight
-                    font.pixelSize: Math.round(root.f * 0.95)
+                    font.pixelSize: Math.round(root.lf * 0.95)
                     font.weight: Font.DemiBold
                     text: trackRow.texts[0]
                     width: parent.width
@@ -1425,7 +1844,7 @@ Rectangle {
                 Text {
                     color: root.textDim
                     elide: Text.ElideRight
-                    font.pixelSize: Math.round(root.f * 0.78)
+                    font.pixelSize: Math.round(root.lf * 0.78)
                     text: trackRow.texts[1]
                     visible: text !== ""
                     width: parent.width
@@ -1440,14 +1859,14 @@ Rectangle {
                 readonly property bool match: root.showKeys && root.currentKey !== "" && !trackRow.isCurrent && root.keysMatch(key, root.currentKey)
 
                 color: match ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
-                height: keyBadgeText.implicitHeight + Math.round(root.u * 0.3)
-                radius: Math.round(root.u * 0.3)
-                visible: root.showLib.indexOf("key") >= 0 && key !== ""
-                width: visible ? Math.max(Math.round(root.u * 2.6), keyBadgeText.implicitWidth + Math.round(root.u * 0.7)) : 0
+                height: keyBadgeText.implicitHeight + Math.round(root.lu * 0.3)
+                radius: Math.round(root.lu * 0.3)
+                visible: root.showLib.indexOf("key") >= 0 && key !== "" && !root.desktop
+                width: visible ? Math.max(Math.round(root.lu * 2.6), keyBadgeText.implicitWidth + Math.round(root.lu * 0.7)) : 0
 
                 anchors {
                     right: parent.right
-                    rightMargin: Math.round(root.u * 0.8)
+                    rightMargin: Math.round(root.lu * 0.8)
                     verticalCenter: parent.verticalCenter
                 }
                 Text {
@@ -1455,7 +1874,7 @@ Rectangle {
 
                     anchors.centerIn: parent
                     color: parent.match ? "#6ee59c" : root.textDim
-                    font.pixelSize: Math.round(root.f * 0.72)
+                    font.pixelSize: Math.round(root.lf * 0.72)
                     font.weight: parent.match ? Font.Bold : Font.Normal
                     text: parent.key
                 }
@@ -1463,17 +1882,26 @@ Rectangle {
             Text {
                 id: stars
 
+                visible: !root.desktop
                 readonly property int n: root.showLib.indexOf("rating") >= 0 && Mixxx.TrackNotes.revision >= 0 && trackRow.info.url ? root.ratingOf(trackRow.info) : 0
 
-                color: "#f5b942"
-                font.pixelSize: Math.round(root.f * 0.52)
+                color: root.accent
+                font.pixelSize: Math.round(root.lf * 0.52)
                 text: n > 0 ? "★".repeat(n) : ""
 
                 anchors {
                     right: keyBadge.visible ? keyBadge.left : parent.right
-                    rightMargin: keyBadge.visible ? Math.round(root.u * 0.5) : Math.round(root.u * 1.0)
+                    rightMargin: keyBadge.visible ? Math.round(root.lu * 0.5) : Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
+            }
+            DJ.PlayerTableRow {
+                anchors.fill: parent
+                info: trackRow.info
+                isCurrent: trackRow.isCurrent
+                number: trackRow.index + 1
+                player: root
+                visible: root.desktop
             }
             TapHandler {
                 id: rowTap
@@ -1485,29 +1913,29 @@ Rectangle {
         // Empty list: a hint, on the device without music folders the button to add one.
         Column {
             anchors.centerIn: parent
-            spacing: Math.round(root.u * 0.8)
+            spacing: Math.round(root.lu * 0.8)
             visible: root.listRevision >= 0 && root.tracklist && root.tracklist.rowCount() === 0
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: root.textDim
-                font.pixelSize: Math.round(root.f * 0.9)
+                font.pixelSize: Math.round(root.lf * 0.9)
                 text: root.searchOpen ? "Nothing found" : (Mixxx.Library.libraryScanActive ? "Scanning music …" : "No tracks")
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: addFolderTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent
-                height: Math.round(root.u * 2.4)
+                height: Math.round(root.lu * 2.4)
                 radius: height / 2
                 visible: !root.searchOpen && root.host && root.host.chosenSource === "TABLET"
-                width: addFolderText.implicitWidth + Math.round(root.u * 2)
+                width: addFolderText.implicitWidth + Math.round(root.lu * 2)
 
                 Text {
                     id: addFolderText
 
                     anchors.centerIn: parent
                     color: "#111111"
-                    font.pixelSize: Math.round(root.f * 0.9)
+                    font.pixelSize: Math.round(root.lf * 0.9)
                     font.weight: Font.DemiBold
                     text: "Add music folder"
                 }
@@ -1523,8 +1951,10 @@ Rectangle {
     // ---- source PC: tracks of the computer's collection ----
     ListView {
         id: pcTrackView
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
-        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
         model: root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? root.pcTracks : [])
@@ -1532,10 +1962,13 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
+            bottomMargin: root.barHeight
             left: parent.left
+            leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
-            top: crumbBar.bottom
-            topMargin: Math.round(root.u * 0.5)
+            rightMargin: root.desktop ? Math.round(root.u * 0.8) : 0
+            top: root.desktop ? tableHeader.bottom : crumbBar.bottom
+            topMargin: Math.round(root.u * (root.desktop ? 0.2 : 0.5))
         }
 
         // History: "Clear history" above the list (a second tap confirms).
@@ -1600,8 +2033,16 @@ Rectangle {
                 [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
                  here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
 
-            color: pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
-            height: Math.round(root.u * 3.4)
+            color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index)
+                                : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            radius: root.desktop ? Math.round(root.lu * 0.3) : 0
+
+            HoverHandler {
+                id: pcHover
+
+                cursorShape: pcRow.here ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
             opacity: here ? 1 : 0.38
             width: ListView.view.width
 
@@ -1610,40 +2051,42 @@ Rectangle {
 
                 readonly property color tint: root.colorFor(pcRow.modelData)
 
+                visible: !root.desktop
                 color: root.tileColor(tint)
-                height: Math.round(root.u * 2.5)
-                radius: Math.round(root.u * 0.35)
+                height: Math.round(root.lu * 2.5)
+                radius: Math.round(root.lu * 0.35)
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 1.0)
+                    leftMargin: Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     anchors.centerIn: parent
                     color: pcCover.tint
-                    font.pixelSize: Math.round(root.f * 1.0)
+                    font.pixelSize: Math.round(root.lf * 1.0)
                     font.weight: Font.DemiBold
                     text: pcRow.here ? (pcRow.modelData.title || "?").charAt(0).toUpperCase() : "–"
                 }
             }
             Column {
-                spacing: Math.round(root.u * 0.1)
+                spacing: Math.round(root.lu * 0.1)
+                visible: !root.desktop
 
                 anchors {
                     left: pcCover.right
-                    leftMargin: Math.round(root.u * 0.8)
+                    leftMargin: Math.round(root.lu * 0.8)
                     right: pcStars.left
-                    rightMargin: Math.round(root.u * 0.6)
+                    rightMargin: Math.round(root.lu * 0.6)
                     verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     color: pcRow.isCurrent ? root.accent : root.textMain
                     elide: Text.ElideRight
-                    font.pixelSize: Math.round(root.f * 0.95)
+                    font.pixelSize: Math.round(root.lf * 0.95)
                     font.weight: Font.DemiBold
                     text: pcRow.texts[0]
                     width: parent.width
@@ -1651,7 +2094,7 @@ Rectangle {
                 Text {
                     color: root.textDim
                     elide: Text.ElideRight
-                    font.pixelSize: Math.round(root.f * 0.78)
+                    font.pixelSize: Math.round(root.lf * 0.78)
                     text: pcRow.texts[1]
                     visible: text !== ""
                     width: parent.width
@@ -1666,14 +2109,14 @@ Rectangle {
                 readonly property bool match: root.showKeys && root.currentKey !== "" && !pcRow.isCurrent && root.keysMatch(key, root.currentKey)
 
                 color: match ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
-                height: pcKeyBadgeText.implicitHeight + Math.round(root.u * 0.3)
-                radius: Math.round(root.u * 0.3)
-                visible: root.showLib.indexOf("key") >= 0 && key !== ""
-                width: visible ? Math.max(Math.round(root.u * 2.6), pcKeyBadgeText.implicitWidth + Math.round(root.u * 0.7)) : 0
+                height: pcKeyBadgeText.implicitHeight + Math.round(root.lu * 0.3)
+                radius: Math.round(root.lu * 0.3)
+                visible: root.showLib.indexOf("key") >= 0 && key !== "" && !root.desktop
+                width: visible ? Math.max(Math.round(root.lu * 2.6), pcKeyBadgeText.implicitWidth + Math.round(root.lu * 0.7)) : 0
 
                 anchors {
                     right: parent.right
-                    rightMargin: Math.round(root.u * 0.8)
+                    rightMargin: Math.round(root.lu * 0.8)
                     verticalCenter: parent.verticalCenter
                 }
                 Text {
@@ -1681,7 +2124,7 @@ Rectangle {
 
                     anchors.centerIn: parent
                     color: parent.match ? "#6ee59c" : root.textDim
-                    font.pixelSize: Math.round(root.f * 0.72)
+                    font.pixelSize: Math.round(root.lf * 0.72)
                     font.weight: parent.match ? Font.Bold : Font.Normal
                     text: parent.key
                 }
@@ -1689,17 +2132,28 @@ Rectangle {
             Text {
                 id: pcStars
 
+                visible: !root.desktop
                 readonly property int n: root.showLib.indexOf("rating") < 0 ? 0 : Mixxx.TrackNotes.revision >= 0 && pcRow.here ? root.ratingOf(pcRow.modelData) : (pcRow.modelData.rating || 0)
 
-                color: "#f5b942"
-                font.pixelSize: Math.round(root.f * 0.52)
+                color: root.accent
+                font.pixelSize: Math.round(root.lf * 0.52)
                 text: n > 0 ? "★".repeat(n) : ""
 
                 anchors {
                     right: pcKeyBadge.visible ? pcKeyBadge.left : parent.right
-                    rightMargin: pcKeyBadge.visible ? Math.round(root.u * 0.5) : Math.round(root.u * 1.0)
+                    rightMargin: pcKeyBadge.visible ? Math.round(root.lu * 0.5) : Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
+            }
+            DJ.PlayerTableRow {
+                anchors.fill: parent
+                extra: pcRow.modelData.playedAt ? root.playedText(pcRow.modelData.playedAt) : ""
+                here: pcRow.here
+                info: pcRow.modelData
+                isCurrent: pcRow.isCurrent
+                number: pcRow.index + 1
+                player: root
+                visible: root.desktop
             }
             TapHandler {
                 id: pcTap
@@ -1712,7 +2166,7 @@ Rectangle {
         Text {
             anchors.centerIn: parent
             color: root.textDim
-            font.pixelSize: Math.round(root.f * 0.9)
+            font.pixelSize: Math.round(root.lf * 0.9)
             text: root.searchOpen ? "Nothing found" : root.historyTab ? "Nothing played yet" : "No tracks on this device"
             visible: pcTrackView.count === 0
         }
@@ -1723,6 +2177,8 @@ Rectangle {
     // tracks read so far and the current file.
     Rectangle {
         id: scanCard
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
 
         property int count: 0
         property string file: ""
@@ -1734,10 +2190,10 @@ Rectangle {
         z: 5
 
         anchors {
-            bottom: miniPlayer.visible ? miniPlayer.top : parent.bottom
+            bottom: root.desktop ? desktopBar.top : (miniPlayer.visible ? miniPlayer.top : parent.bottom)
             bottomMargin: Math.round(root.u * 0.6)
             left: parent.left
-            leftMargin: Math.round(root.u * 0.5)
+            leftMargin: root.sideWidth + Math.round(root.u * 0.5)
             right: parent.right
             rightMargin: Math.round(root.u * 0.5)
         }
@@ -1900,11 +2356,13 @@ Rectangle {
             to: 0
         }
 
+        border.color: Qt.rgba(1, 1, 1, 0.08)
+        border.width: 1
         clip: true
-        color: "#202028"
-        height: Math.round(root.u * 4.0)
+        color: Qt.rgba(0.06, 0.06, 0.07, 0.88)
+        height: Math.round(root.u * 4.6)
         radius: Math.round(root.u * 0.7)
-        visible: root.current !== null && !root.nowPlayingOpen
+        visible: root.current !== null && !root.nowPlayingOpen && !root.desktop
 
         anchors {
             bottom: parent.bottom
@@ -1915,16 +2373,22 @@ Rectangle {
             rightMargin: Math.round(root.u * 0.5)
         }
 
-        // progress
-        Rectangle {
-            color: "#2e2e38"
-            height: Math.max(2, Math.round(root.u * 0.12))
-            width: parent.width
+        // The waveform of the track as the progress (taps open the song screen).
+        DJ.PlayerWaveform {
+            interactive: false
+            height: Math.round(root.u * 0.7)
+            levels: nowPlaying.sketchLevels
+            player: root
+            position: positionProxy.value
+            restColor: "#3a3a42"
 
-            Rectangle {
-                color: root.accent
-                height: parent.height
-                width: parent.width * Math.max(0, Math.min(1, positionProxy.value))
+            anchors {
+                bottom: parent.bottom
+                bottomMargin: Math.round(root.u * 0.25)
+                left: parent.left
+                leftMargin: Math.round(root.u * 0.6)
+                right: parent.right
+                rightMargin: Math.round(root.u * 0.6)
             }
         }
         Rectangle {
@@ -1944,6 +2408,7 @@ Rectangle {
                 left: parent.left
                 leftMargin: Math.round(root.u * 0.6)
                 verticalCenter: parent.verticalCenter
+                verticalCenterOffset: -Math.round(root.u * 0.35)
             }
 
             Image {
@@ -1966,6 +2431,7 @@ Rectangle {
                 right: miniButtons.left
                 rightMargin: Math.round(root.u * 0.6)
                 verticalCenter: parent.verticalCenter
+                verticalCenterOffset: -Math.round(root.u * 0.35)
             }
 
             Text {
@@ -2028,6 +2494,7 @@ Rectangle {
                 right: parent.right
                 rightMargin: Math.round(root.u * 1.1)
                 verticalCenter: parent.verticalCenter
+                verticalCenterOffset: -Math.round(root.u * 0.35)
             }
 
             // The key of the track.
@@ -2054,11 +2521,513 @@ Rectangle {
         }
     }
 
+    // ================= computer: side bar and bar at the bottom =================
+    // A row of the track table: the current track orange, the one under the mouse lighter,
+    // every second row a touch lighter.
+    function rowColor(isCurrent, hovered, index) {
+        if (isCurrent)
+            return Qt.rgba(1, 0.48, 0.1, hovered ? 0.2 : 0.14);
+        if (hovered)
+            return Qt.rgba(1, 1, 1, 0.07);
+        return index % 2 ? Qt.rgba(1, 1, 1, 0.025) : "transparent";
+    }
+    Mixxx.ControlProxy {
+        id: volumeProxy
+
+        group: "[Channel1]"
+        key: "volume"
+    }
+
+    // An entry of the side bar: icon and name, the chosen one orange.
+    component SideItem: Rectangle {
+        id: sideItem
+
+        property string icon: ""
+        property alias text: sideText.text
+        property bool active: false
+        signal clicked
+
+        color: active ? Qt.rgba(1, 0.48, 0.1, 0.14) : (sideHover.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+        height: Math.round(root.u * (sideBar.height < root.u * 38 ? 2.0 : 2.3))
+        radius: Math.round(root.u * 0.35)
+        width: parent ? parent.width : 100
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            color: root.accent
+            height: parent.height * 0.5
+            radius: width / 2
+            visible: sideItem.active
+            width: Math.max(2, Math.round(root.u * 0.15))
+        }
+        DJ.PlayerIcon {
+            id: sideIcon
+
+            anchors.left: parent.left
+            anchors.leftMargin: Math.round(root.u * 0.7)
+            anchors.verticalCenter: parent.verticalCenter
+            color: sideItem.active ? root.accent : "#a6a6b0"
+            height: Math.round(root.u * 1.1)
+            name: sideItem.icon
+            width: height
+        }
+        Text {
+            id: sideText
+
+            anchors.left: sideIcon.right
+            anchors.leftMargin: Math.round(root.u * 0.7)
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            color: sideItem.active ? "#ffffff" : "#c8c8d0"
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(root.f * 0.8)
+            font.weight: sideItem.active ? Font.DemiBold : Font.Normal
+        }
+        HoverHandler {
+            id: sideHover
+
+            cursorShape: Qt.PointingHandCursor
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: sideItem.clicked()
+        }
+    }
+    component SideTitle: Text {
+        bottomPadding: Math.round(root.u * 0.3)
+        color: "#6e6e78"
+        font.letterSpacing: 1
+        font.pixelSize: Math.round(root.f * 0.6)
+        leftPadding: Math.round(root.u * 0.7)
+        topPadding: Math.round(root.u * (sideBar.height < root.u * 38 ? 0.5 : 0.9))
+    }
+    // A round button of the bar (icon only).
+    component BarButton: Item {
+        id: barButton
+
+        property string icon: ""
+        property bool on: false
+        property bool main: false
+        signal clicked
+
+        height: Math.round(root.u * (main ? 2.6 : 1.9))
+        width: height
+
+        Rectangle {
+            anchors.fill: parent
+            color: barButton.main ? (barArea.pressed ? Qt.darker(root.accent, 1.2) : barHover.hovered ? Qt.lighter(root.accent, 1.1) : root.accent)
+                                  : (barHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+            radius: width / 2
+        }
+        DJ.PlayerIcon {
+            anchors.centerIn: parent
+            color: barButton.main ? "#111111" : (barButton.on ? root.accent : (barHover.hovered ? "#ffffff" : "#c8c8d0"))
+            height: Math.round(parent.height * (barButton.main ? 0.42 : 0.56))
+            name: barButton.icon
+            width: height
+        }
+        HoverHandler {
+            id: barHover
+
+            cursorShape: Qt.PointingHandCursor
+        }
+        MouseArea {
+            id: barArea
+
+            anchors.fill: parent
+            onClicked: barButton.clicked()
+        }
+    }
+
+    Rectangle {
+        id: sideBar
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
+
+        color: Qt.rgba(0.05, 0.05, 0.06, 0.6 * root.windowOpacity)
+        visible: root.desktop
+        width: root.sideWidth
+
+        anchors {
+            bottom: desktopBar.top
+            left: parent.left
+            top: parent.top
+        }
+        Rectangle {
+            anchors.right: parent.right
+            color: Qt.rgba(1, 1, 1, 0.06)
+            height: parent.height
+            width: 1
+        }
+        // A small window: the entries scroll.
+        Flickable {
+            anchors.fill: parent
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            contentHeight: sideColumn.height + Math.round(root.u * 2.5)
+            interactive: contentHeight > height
+
+        Column {
+            id: sideColumn
+
+            spacing: Math.round(root.u * 0.12)
+            width: parent.width - Math.round(root.u * 1.4)
+            x: Math.round(root.u * 0.7)
+            y: Math.round(root.u * 1.5)
+
+            // FLXXX3
+            Row {
+                bottomPadding: Math.round(root.u * 1.0)
+                leftPadding: Math.round(root.u * 0.7)
+
+                Repeater {
+                    model: [{ t: "FL", c: "#ffffff" }, { t: "XXX", c: root.accent }, { t: "3", c: "#ffffff" }]
+
+                    Text {
+                        required property var modelData
+
+                        color: modelData.c
+                        font.letterSpacing: 1.5
+                        font.pixelSize: Math.round(root.f * 1.5)
+                        font.weight: Font.Bold
+                        text: modelData.t
+                    }
+                }
+            }
+            SideTitle {
+                text: "LIBRARY"
+            }
+            Repeater {
+                model: root.tabs
+
+                SideItem {
+                    required property var modelData
+
+                    active: root.tab === modelData.id && !root.searchOpen
+                    icon: root.tabIcon(modelData.id)
+                    text: modelData.t
+                    onClicked: {
+                        if (root.searchOpen)
+                            root.closeSearch();
+                        root.nowPlayingOpen = false;
+                        root.selectTab(modelData.id);
+                    }
+                }
+            }
+            SideTitle {
+                text: "DEVICE"
+            }
+            SideItem {
+                icon: "sync"
+                text: Mixxx.PcSync.serverAvailable ? "Connect phone" : "Connect to PC"
+                onClicked: syncDialog.open()
+            }
+            SideItem {
+                icon: "source"
+                text: "Source"
+                onClicked: sourceMenu.open()
+            }
+            SideItem {
+                icon: "sliders"
+                text: "Utility"
+                onClicked: settingsDialog.open()
+            }
+        }
+        }
+    }
+
+    Rectangle {
+        id: desktopBar
+
+        // Seconds of the current track (for the times at the seek bar).
+        readonly property real length: durationProxy.value
+
+        color: Qt.rgba(0.03, 0.03, 0.04, 0.2 + 0.58 * root.windowOpacity)
+        height: root.barHeight
+        visible: root.desktop
+        z: 20
+
+        anchors {
+            bottom: parent.bottom
+            left: parent.left
+            right: parent.right
+        }
+        Rectangle {
+            color: Qt.rgba(1, 1, 1, 0.07)
+            height: 1
+            width: parent.width
+        }
+        // A click anywhere on the free space of the bar opens / closes the song screen.
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: root.current ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: {
+                if (root.current)
+                    root.nowPlayingOpen = !root.nowPlayingOpen;
+            }
+        }
+
+        // ---- left: the current track (a click opens the song screen) ----
+        Item {
+            id: barNow
+
+            anchors {
+                bottom: parent.bottom
+                left: parent.left
+                leftMargin: Math.round(root.u * 1.0)
+                top: parent.top
+            }
+            width: parent.width * 0.28
+
+            Rectangle {
+                id: barCover
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                border.color: Qt.rgba(1, 1, 1, 0.1)
+                border.width: 1
+                clip: true
+                color: "#16161b"
+                height: Math.round(root.barHeight - root.u * 1.4)
+                radius: Math.round(root.u * 0.3)
+                width: height
+
+                Row {
+                    anchors.centerIn: parent
+                    visible: barCoverImage.status !== Image.Ready
+
+                    Repeater {
+                        model: [{ t: "FL", c: "#ffffff" }, { t: "XXX", c: root.accent }, { t: "3", c: "#ffffff" }]
+
+                        Text {
+                            required property var modelData
+
+                            color: modelData.c
+                            font.pixelSize: Math.round(root.f * 0.5)
+                            font.weight: Font.Bold
+                            opacity: 0.4
+                            text: modelData.t
+                        }
+                    }
+                }
+                Image {
+                    id: barCoverImage
+
+                    anchors.fill: parent
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                    source: root.current ? root.current.cover || "" : ""
+                    sourceSize: Qt.size(128, 128)
+                }
+            }
+            Column {
+                spacing: Math.round(root.u * 0.1)
+
+                anchors {
+                    left: barCover.right
+                    leftMargin: Math.round(root.u * 0.8)
+                    right: parent.right
+                    verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    color: "#ffffff"
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.f * 0.85)
+                    font.weight: Font.DemiBold
+                    text: root.current ? root.fieldOf(root.current, "title") : "Nothing playing"
+                    width: parent.width
+                }
+                Text {
+                    color: "#a6a6b0"
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.f * 0.72)
+                    text: root.current ? root.fieldOf(root.current, "artist") : "Choose a track"
+                    width: parent.width
+                }
+            }
+            HoverHandler {
+                cursorShape: root.current ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    if (root.current)
+                        root.nowPlayingOpen = !root.nowPlayingOpen;
+                }
+            }
+        }
+
+        // ---- middle: the buttons and the seek bar ----
+        Column {
+            spacing: Math.round(root.u * 0.35)
+            width: Math.min(parent.width * 0.4, root.u * 34)
+
+            anchors {
+                horizontalCenter: parent.horizontalCenter
+                verticalCenter: parent.verticalCenter
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Math.round(root.u * 1.0)
+
+                BarButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "shuffle"
+                    on: root.shuffle
+                    onClicked: root.shuffle = !root.shuffle
+                }
+                BarButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "prev"
+                    onClicked: root.previous()
+                }
+                BarButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: root.playing ? "pause" : "play"
+                    main: true
+                    onClicked: root.togglePlay()
+                }
+                BarButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "next"
+                    onClicked: root.next(false)
+                }
+                BarButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "repeat"
+                    on: root.repeat
+                    onClicked: root.repeat = !root.repeat
+                }
+            }
+            Item {
+                height: Math.round(root.u * 1.9)
+                width: parent.width
+
+                Text {
+                    id: barTime
+
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#8a8a94"
+                    font.pixelSize: Math.round(root.f * 0.6)
+                    horizontalAlignment: Text.AlignRight
+                    text: root.current ? root.timeText(positionProxy.value * desktopBar.length) : "0:00"
+                    width: Math.round(root.u * 2.6)
+                }
+                Text {
+                    id: barLength
+
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#8a8a94"
+                    font.pixelSize: Math.round(root.f * 0.6)
+                    text: root.timeText(desktopBar.length)
+                    width: Math.round(root.u * 2.6)
+                }
+                DJ.PlayerWaveform {
+                    id: seekBar
+
+                    active: root.current !== null
+                    anchors.left: barTime.right
+                    anchors.leftMargin: Math.round(root.u * 0.6)
+                    anchors.right: barLength.left
+                    anchors.rightMargin: Math.round(root.u * 0.6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: parent.height
+                    levels: root.current ? nowPlaying.sketchLevels : []
+                    player: root
+                    position: positionProxy.value
+
+                    onSeek: position => positionProxy.value = position
+                }
+            }
+        }
+
+        // ---- right: key, BPM and the volume ----
+        Row {
+            spacing: Math.round(root.u * 0.9)
+
+            anchors {
+                right: parent.right
+                rightMargin: Math.round(root.u * 1.4)
+                verticalCenter: parent.verticalCenter
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 0.95)
+                font.weight: Font.Bold
+                text: root.currentKey
+                visible: text !== ""
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#a6a6b0"
+                font.pixelSize: Math.round(root.f * 0.75)
+                text: bpmProxy.value > 0 ? Math.round(bpmProxy.value) + " BPM" : ""
+                visible: text !== ""
+            }
+            DJ.PlayerIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#c8c8d0"
+                height: Math.round(root.u * 1.2)
+                name: "volume"
+                width: height
+            }
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                height: Math.round(root.u * 1.0)
+                width: Math.round(root.u * 6)
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Qt.rgba(1, 1, 1, 0.14)
+                    height: 3
+                    radius: 1.5
+                    width: parent.width
+
+                    Rectangle {
+                        color: "#e6e6ea"
+                        height: parent.height
+                        radius: height / 2
+                        width: parent.width * Math.max(0, Math.min(1, volumeProxy.value))
+                    }
+                }
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#ffffff"
+                    height: Math.round(root.u * 0.7)
+                    radius: height / 2
+                    visible: volumeHover.hovered
+                    width: height
+                    x: parent.width * Math.max(0, Math.min(1, volumeProxy.value)) - width / 2
+                }
+                HoverHandler {
+                    id: volumeHover
+
+                    cursorShape: Qt.PointingHandCursor
+                }
+                MouseArea {
+                    anchors.fill: parent
+
+                    onPositionChanged: mouse => {
+                        if (pressed)
+                            volumeProxy.value = Math.max(0, Math.min(1, mouse.x / width));
+                    }
+                    onPressed: mouse => volumeProxy.value = Math.max(0, Math.min(1, mouse.x / width))
+                    onWheel: wheel => volumeProxy.value = Math.max(0, Math.min(1, volumeProxy.value + (wheel.angleDelta.y > 0 ? 0.05 : -0.05)))
+                }
+            }
+        }
+    }
+
     // ================= NOW PLAYING =================
     DJ.PlayerNowPlaying {
         id: nowPlaying
 
-        height: parent.height
+        // Computer: above the bar at the bottom (it stays).
+        height: parent.height - root.barHeight
         player: root
         width: parent.width
         y: root.nowPlayingOpen ? nowPlaying.dragOffset : parent.height

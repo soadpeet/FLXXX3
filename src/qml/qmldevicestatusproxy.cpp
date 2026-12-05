@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStorageInfo>
+#include <QWindow>
 #include <QtConcurrent>
 
 #include "controllers/controller.h"
@@ -173,6 +174,10 @@ int QmlDeviceStatusProxy::ejectStick(int slot) {
 
 void QmlDeviceStatusProxy::setPortrait(bool portrait) {
     platform::setPortrait(portrait);
+}
+
+bool QmlDeviceStatusProxy::setWindowBlur(QObject* window, bool on) {
+    return platform::setWindowBlur(qobject_cast<QWindow*>(window), on);
 }
 
 void QmlDeviceStatusProxy::moveToBackground() {

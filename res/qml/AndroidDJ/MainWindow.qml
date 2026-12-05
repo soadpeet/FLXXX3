@@ -48,6 +48,9 @@ Item {
     // ---- PLAYER mode (UTILITY > PLAYER MODE): a music player over the whole window
     // (PlayerView); upright on Android. ----
     readonly property bool playerMode: AdvSettings.playerMode
+    // Computer: the DJ view is not drawn under the music player (the player can be
+    // see-through there, Utility > Window > Transparency).
+    readonly property bool djCovered: root.playerMode && playerView.visible && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
     onPlayerModeChanged: {
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
         if (Window.window && Window.window.setPlayerMode)
@@ -577,6 +580,7 @@ Item {
     }
 
     Rectangle {
+        opacity: root.djCovered ? 0 : 1
         anchors.fill: parent
         color: "#000000"
     }
@@ -781,6 +785,7 @@ Item {
         }
     }
     DJ.TopBar {
+        opacity: root.djCovered ? 0 : 1
         id: topBar
 
         // PLAYER mode lies above: taps must not reach the DJ view (Qt hands taps to the
@@ -875,6 +880,7 @@ Item {
     }
     // Waveforms of both decks stacked on the left, FX panel on the right.
     Item {
+        opacity: root.djCovered ? 0 : 1
         id: waveArea
 
         enabled: !root.playerMode
@@ -1034,6 +1040,7 @@ Item {
     // Color FX: the name of the selected one stands vertically at the left edge
     // of the upper waveform; tapping it opens the list.
     DJ.ColorFxButton {
+        opacity: root.djCovered ? 0 : 1
         id: colorFxButton
 
         enabled: !root.sideCovered(1)
@@ -1055,7 +1062,7 @@ Item {
         height: root.sideButtonHeight
         // solid: the waveform behind must not shine through
         enabled: !root.sideCovered(1)
-        opacity: 1.0
+        opacity: root.djCovered ? 0 : 1.0
         width: Math.max(28, Math.round(root.width * 0.034))
         z: 20
 
@@ -1086,6 +1093,7 @@ Item {
     // The window lies next to the JOGWHEEL button (left edge of the lower waveform), as high
     // as the waveform (it must not cover the hotcues).
     DJ.JogwheelMenu {
+        opacity: root.djCovered ? 0 : 1
         id: jogwheelMenu
 
         height: root.waveformHeight
@@ -1102,7 +1110,7 @@ Item {
         height: root.sideButtonHeight
         // solid: the waveform behind must not shine through
         enabled: !root.sideCovered(2)
-        opacity: 1.0
+        opacity: root.djCovered ? 0 : 1.0
         width: Math.max(28, Math.round(root.width * 0.034))
         z: 20
 
@@ -1132,6 +1140,7 @@ Item {
     }
     // The window lies next to the BRIGHTNESS button.
     DJ.BrightnessMenu {
+        opacity: root.djCovered ? 0 : 1
         id: brightnessMenu
 
         height: root.waveformHeight
@@ -1140,6 +1149,7 @@ Item {
         y: waveArea.y + (root.sideButtonPerDeck ? root.waveY(3) : root.waveformHeight)
     }
     DJ.FxPresetBand {
+        opacity: root.djCovered ? 0 : 1
         enabled: !root.sideCovered(1) && !root.sideCovered(2)
         height: root.hotcueHeight
         visible: root.fxPresetMode
@@ -1155,6 +1165,7 @@ Item {
     // Beat FX: the name of the selected one stands vertically at the right edge
     // of the upper waveform; the window with the settings lies over the button.
     DJ.BeatFxButton {
+        opacity: root.djCovered ? 0 : 1
         id: beatFxButton
 
         enabled: !root.sideCovered(2)
@@ -1174,6 +1185,7 @@ Item {
     }
     // Hotcues of both decks in one row each (A..H side by side).
     Row {
+        opacity: root.djCovered ? 0 : 1
         id: hotcueBand
 
         enabled: !root.playerMode
@@ -1219,6 +1231,7 @@ Item {
         }
     }
     Grid {
+        opacity: root.djCovered ? 0 : 1
         id: deckRow
 
         enabled: !root.playerMode
@@ -1353,6 +1366,7 @@ Item {
 
         Row {
             id: deckHotcueRow
+            opacity: root.djCovered ? 0 : 1
 
             required property int index
 
@@ -1378,6 +1392,7 @@ Item {
         }
     }
     DJ.UtilityMenu {
+        opacity: root.djCovered ? 0 : 1
         id: utilityMenu
 
         autoCue: root.autoCue
@@ -1415,6 +1430,7 @@ Item {
     }
     // ADVANCED SETTINGS (from UTILITY): over the utility menu.
     DJ.AdvancedSettings {
+        opacity: root.djCovered ? 0 : 1
         visible: root.advancedOpen
         z: 35
 
@@ -1430,6 +1446,7 @@ Item {
     // Library overlay, created only while it is open.
     // SOURCE screen: devices and own music folders.
     DJ.SourceScreen {
+        opacity: root.djCovered ? 0 : 1
         id: sourceScreen
 
         visible: root.browserOpen && root.browserMode === "SOURCE" && !root.playerMode
@@ -1448,6 +1465,7 @@ Item {
         onOpenRequested: (kind, title) => root.chooseSource(kind, title)
     }
     Loader {
+        opacity: root.djCovered ? 0 : 1
         id: browser
 
         // Created right away (asynchronously) so that the first turn of the

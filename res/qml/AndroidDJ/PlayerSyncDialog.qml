@@ -6,10 +6,11 @@ import "." as DJ
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
 // PLAYER mode: WLAN SYNC between FLXXX3 on the computer and on the phone.
-// Computer: switch the sync on, show the pairing code, see and remove the paired phones.
-// Phone, not paired: the computer is found in the home network (or its address is typed),
-// then the code it shows is entered. Phone, paired: fetch the Rekordbox collection again and
-// see how many tracks were found on this device.
+//
+// Pairing happens once (a 6-digit code shown on the computer). After that:
+//   computer: "Connect phone" -> waits for the phone (animation)
+//   phone:    "Connect to PC" -> looks for the computer (animation)
+//   both:     a check when connected, then "Sync now" (on either side).
 Popup {
     id: dialog
 
@@ -18,14 +19,21 @@ Popup {
     readonly property real u: player.u
     readonly property real f: player.f
     readonly property var sync: Mixxx.PcSync
-    // The computer is the server: it shows the code, the phone enters it.
     readonly property bool isServer: sync.serverAvailable
+    readonly property color accent: player.accent
+    readonly property color good: "#33d17a"
     property var xmlInfo: ({})
     property int secondsLeft: 0
-    readonly property bool codeShown: isServer && sync.serverRunning && secondsLeft > 0 && sync.pairingCode !== ""
-    // Phone: the address field only when no computer was found or the user wants to type it.
+    // Computer: the pairing page (code for a new phone) instead of the connect page.
+    property bool pairingPage: false
+    // Phone, not paired: the address field when no computer was found or the user wants it.
     property bool manualAddress: false
     property string chosenHost: ""
+
+    // "waiting" / "searching", "connected", "failed" (the big picture in the middle).
+    readonly property string phase: isServer
+        ? (sync.sessionPhone !== "" ? "connected" : "waiting")
+        : (sync.connectState === "connected" ? "connected" : sync.connectState === "failed" ? "failed" : "searching")
 
     // A wide button (MouseArea: the tap must not reach the list below the dialog).
     component WideButton: Rectangle {
@@ -36,7 +44,7 @@ Popup {
         property alias text: wideText.text
         signal clicked
 
-        color: main ? (wideArea.pressed ? Qt.darker(dialog.player.accent, 1.2) : dialog.player.accent) : (wideArea.pressed ? "#3a3a44" : "#2e2e37")
+        color: main ? (wideArea.pressed ? Qt.darker(dialog.accent, 1.2) : dialog.accent) : (wideArea.pressed ? "#3a3a44" : "#2a2a32")
         height: Math.round(dialog.u * 2.8)
         opacity: active ? 1 : 0.4
         radius: height / 2
@@ -58,6 +66,24 @@ Popup {
             onClicked: wide.clicked()
         }
     }
+    // A small text button (links at the bottom).
+    component LinkText: Text {
+        id: link
+
+        property bool danger: false
+        signal clicked
+
+        color: linkArea.pressed ? "#ffffff" : (danger ? "#e05050" : "#b4b4be")
+        font.pixelSize: Math.round(dialog.f * 0.85)
+
+        MouseArea {
+            id: linkArea
+
+            anchors.fill: parent
+            anchors.margins: -Math.round(dialog.u * 0.5)
+            onClicked: link.clicked()
+        }
+    }
     component Field: TextField {
         id: field
 
@@ -66,7 +92,7 @@ Popup {
         placeholderTextColor: "#6a6a73"
 
         background: Rectangle {
-            border.color: field.activeFocus ? dialog.player.accent : "#3a3a44"
+            border.color: field.activeFocus ? dialog.accent : "#3a3a44"
             border.width: 1
             color: "#15151a"
             implicitHeight: Math.round(dialog.u * 2.8)
@@ -76,6 +102,7 @@ Popup {
     component Hint: Text {
         color: "#9a9aa3"
         font.pixelSize: Math.round(dialog.f * 0.85)
+        horizontalAlignment: Text.AlignHCenter
         width: parent ? parent.width : 100
         wrapMode: Text.Wrap
     }
@@ -90,6 +117,14 @@ Popup {
         Qt.inputMethod.hide();
         dialog.sync.pair(dialog.host(), codeField.text, "FLXXX3 " + dialog.player.deviceName());
     }
+    function startPhonePairing() {
+        dialog.manualAddress = false;
+        dialog.chosenHost = "";
+        codeField.text = "";
+        if (hostField.text === "")
+            hostField.text = dialog.sync.pcHost;
+        dialog.sync.discover();
+    }
 
     modal: true
     padding: Math.round(u * 1.4)
@@ -97,10 +132,12 @@ Popup {
     width: Math.min(parent ? parent.width - 2 * u : 600, u * 26)
     x: parent ? Math.round((parent.width - width) / 2) : 0
     // At the top: the keyboard of the system fits below.
-    y: Math.round(u * 3)
+    y: Math.round(u * 3) + player.topInset
 
     background: Rectangle {
-        color: "#22222a"
+        border.color: "#26262e"
+        border.width: 1
+        color: "#121216"
         radius: Math.round(dialog.u * 1.0)
 
         // Taps on free space of the dialog stay in the dialog.
@@ -110,24 +147,31 @@ Popup {
         }
     }
     Overlay.modal: Rectangle {
-        color: "#b0000000"
+        color: "#c0000000"
     }
 
-    // The phone talks to the computer only while this page is open.
-    onClosed: Mixxx.PcSync.setWatching(false)
     onOpened: {
-        Mixxx.PcSync.setWatching(true);
-        codeField.text = "";
+        dialog.pairingPage = false;
         if (dialog.isServer) {
             dialog.xmlInfo = dialog.sync.checkXml();
+            dialog.sync.startWaiting();
+            // No phone paired yet: straight to the code.
+            if (dialog.sync.pairedDevices.length === 0) {
+                dialog.pairingPage = true;
+                dialog.sync.newPairingCode();
+            }
             dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
-        } else if (!dialog.sync.paired) {
-            dialog.manualAddress = false;
-            dialog.chosenHost = "";
-            if (hostField.text === "")
-                hostField.text = dialog.sync.pcHost;
-            dialog.sync.discover();
+        } else if (dialog.sync.paired) {
+            dialog.sync.connectToPc();
+        } else {
+            dialog.startPhonePairing();
         }
+    }
+    onClosed: {
+        if (dialog.isServer)
+            dialog.sync.stopWaiting();
+        else
+            dialog.sync.disconnectFromPc();
     }
 
     Timer {
@@ -136,12 +180,17 @@ Popup {
         running: dialog.opened && dialog.isServer
         onTriggered: dialog.secondsLeft = dialog.sync.pairingSecondsLeft()
     }
-    // Phone: the first computer that answers is chosen.
     Connections {
         function onClientChanged() {
+            // Phone: the first computer that answers is chosen.
             const found = dialog.sync.foundComputers;
             if (dialog.chosenHost === "" && found.length > 0)
                 dialog.chosenHost = found[0].host;
+        }
+        function onServerChanged() {
+            // Computer: a phone was paired: back to the connect page (it connects at once).
+            if (dialog.pairingPage && dialog.sync.sessionPhone !== "")
+                dialog.pairingPage = false;
         }
 
         target: dialog.sync
@@ -161,7 +210,8 @@ Popup {
                 color: "#ffffff"
                 font.pixelSize: Math.round(dialog.f * 1.25)
                 font.weight: Font.DemiBold
-                text: dialog.isServer ? "Connect phone" : (dialog.sync.paired ? dialog.sync.pcName : "Connect to PC")
+                text: dialog.isServer ? (dialog.pairingPage ? "Pair new phone" : "Connect phone")
+                                      : (dialog.sync.paired ? "Connect to PC" : "Pair with PC")
             }
             DJ.PlayerIcon {
                 anchors.right: parent.right
@@ -181,119 +231,297 @@ Popup {
             }
         }
 
-        // ================= computer =================
+        // ================= the connection (computer and paired phone) =================
         Column {
             spacing: Math.round(dialog.u * 0.9)
-            visible: dialog.isServer
+            visible: dialog.isServer ? !dialog.pairingPage : dialog.sync.paired
             width: parent.width
 
-            // State: switch, name and address.
-            Rectangle {
-                color: "#2a2a33"
-                height: Math.round(dialog.u * 3.6)
-                radius: Math.round(dialog.u * 0.7)
+            // The big picture: rings while waiting / searching, a check when connected.
+            Item {
+                id: stage
+
+                readonly property real size: Math.round(dialog.u * 9)
+
+                height: size
                 width: parent.width
 
-                Rectangle {
-                    id: stateDot
-
-                    anchors.left: parent.left
-                    anchors.leftMargin: Math.round(dialog.u * 0.9)
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: dialog.sync.serverRunning ? "#33d17a" : (dialog.sync.serverEnabled ? "#e05050" : "#6a6a73")
-                    height: Math.round(dialog.u * 0.6)
-                    radius: height / 2
-                    width: height
-                }
-                Column {
-                    anchors.left: stateDot.right
-                    anchors.leftMargin: Math.round(dialog.u * 0.7)
-                    anchors.right: syncSwitch.left
-                    anchors.rightMargin: Math.round(dialog.u * 0.5)
-                    anchors.verticalCenter: parent.verticalCenter
-
-                    Text {
-                        color: "#ffffff"
-                        font.pixelSize: Math.round(dialog.f * 0.95)
-                        font.weight: Font.DemiBold
-                        text: dialog.sync.serverRunning ? "Sync on" : (dialog.sync.serverEnabled ? "Sync does not start" : "Sync off")
-                    }
-                    Text {
-                        color: "#9a9aa3"
-                        elide: Text.ElideRight
-                        font.pixelSize: Math.round(dialog.f * 0.8)
-                        text: dialog.sync.serverRunning ? dialog.sync.computerName + "  ·  " + dialog.sync.addresses.join(", ") : (dialog.sync.serverEnabled ? dialog.sync.serverError : "No phone can reach this PC")
-                        width: parent.width
-                    }
-                }
-                // On / off switch.
-                Rectangle {
-                    id: syncSwitch
-
-                    anchors.right: parent.right
-                    anchors.rightMargin: Math.round(dialog.u * 0.9)
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: dialog.sync.serverEnabled ? dialog.player.accent : "#4a4a55"
-                    height: Math.round(dialog.u * 1.5)
-                    radius: height / 2
-                    width: Math.round(dialog.u * 2.8)
+                // Waiting / searching: rings go out from the middle.
+                Repeater {
+                    model: 3
 
                     Rectangle {
-                        color: "#ffffff"
-                        height: parent.height - 6
-                        radius: height / 2
-                        width: height
-                        x: dialog.sync.serverEnabled ? parent.width - width - 3 : 3
-                        y: 3
+                        id: ring
 
-                        Behavior on x {
-                            NumberAnimation {
-                                duration: 120
+                        required property int index
+
+                        anchors.centerIn: parent
+                        border.color: dialog.accent
+                        border.width: Math.max(2, Math.round(dialog.u * 0.12))
+                        color: "transparent"
+                        height: stage.size
+                        opacity: 0
+                        radius: width / 2
+                        scale: 0.3
+                        visible: dialog.phase !== "connected" && dialog.phase !== "failed"
+                        width: stage.size
+
+                        SequentialAnimation {
+                            loops: Animation.Infinite
+                            running: dialog.opened && ring.visible
+
+                            PauseAnimation {
+                                duration: ring.index * 600
+                            }
+                            ParallelAnimation {
+                                NumberAnimation {
+                                    duration: 1800
+                                    from: 0.3
+                                    property: "scale"
+                                    target: ring
+                                    to: 1.0
+                                }
+                                NumberAnimation {
+                                    duration: 1800
+                                    from: 0.8
+                                    property: "opacity"
+                                    target: ring
+                                    to: 0
+                                }
+                            }
+                            PauseAnimation {
+                                duration: (2 - ring.index) * 600
                             }
                         }
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        anchors.margins: -Math.round(dialog.u * 0.5)
-                        onClicked: dialog.sync.serverEnabled = !dialog.sync.serverEnabled
+                }
+                // The middle: the other device, a check or "!".
+                Rectangle {
+                    id: badge
+
+                    anchors.centerIn: parent
+                    color: dialog.phase === "connected" ? dialog.good : dialog.phase === "failed" ? "#3a2a1a" : "#1e1e24"
+                    border.color: dialog.phase === "failed" ? "#e0a040" : (dialog.phase === "connected" ? dialog.good : dialog.accent)
+                    border.width: Math.max(2, Math.round(dialog.u * 0.12))
+                    height: Math.round(stage.size * 0.42)
+                    radius: width / 2
+                    width: height
+
+                    DJ.PlayerIcon {
+                        anchors.centerIn: parent
+                        color: dialog.phase === "connected" ? "#0b1a10" : "#ffffff"
+                        height: Math.round(parent.height * 0.5)
+                        lineWidth: Math.max(2, width * 0.1)
+                        name: dialog.phase === "connected" ? "check" : (dialog.isServer ? "phone" : "pc")
+                        visible: dialog.phase !== "failed"
+                        width: height
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        color: "#e0a040"
+                        font.pixelSize: Math.round(parent.height * 0.5)
+                        font.weight: Font.Bold
+                        text: "!"
+                        visible: dialog.phase === "failed"
+                    }
+                    // A small jump when the connection is there.
+                    SequentialAnimation {
+                        id: popIn
+
+                        NumberAnimation {
+                            duration: 140
+                            property: "scale"
+                            target: badge
+                            to: 1.25
+                        }
+                        NumberAnimation {
+                            duration: 260
+                            easing.type: Easing.OutBack
+                            property: "scale"
+                            target: badge
+                            to: 1.0
+                        }
                     }
                 }
+                Connections {
+                    function onPhaseChanged() {
+                        if (dialog.phase === "connected")
+                            popIn.restart();
+                    }
+
+                    target: dialog
+                }
             }
-            // Phones connected now (they say hello every 30 seconds).
+            // What is going on.
             Text {
-                color: dialog.sync.connectedDevices.length > 0 ? "#33d17a" : "#9a9aa3"
-                font.pixelSize: Math.round(dialog.f * 0.9)
-                text: dialog.sync.connectedDevices.length > 0 ? "● Connected: " + dialog.sync.connectedDevices.join(", ") : "No phone connected right now"
-                visible: dialog.sync.serverRunning && dialog.sync.pairedDevices.length > 0
+                color: dialog.phase === "connected" ? "#ffffff" : (dialog.phase === "failed" ? "#e0a040" : "#e0e0e6")
+                font.pixelSize: Math.round(dialog.f * 1.1)
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                text: dialog.isServer
+                    ? (dialog.phase === "connected" ? "Connected with " + dialog.sync.sessionPhone : "Waiting for phone …")
+                    : (dialog.phase === "connected" ? "Connected with " + (dialog.sync.pcName || "PC")
+                       : dialog.phase === "failed" ? "PC not found"
+                       : "Searching for " + (dialog.sync.pcName || "PC") + " …")
                 width: parent.width
                 wrapMode: Text.Wrap
             }
-            // What the phone gets.
+            Hint {
+                text: dialog.isServer
+                    ? (dialog.phase === "connected"
+                       ? (dialog.sync.sessionSyncing ? "Syncing …" : dialog.sync.sessionResult)
+                       : (dialog.sync.serverRunning ? "On the phone: tap ⇄ (Connect to PC) at the top of the library" : (dialog.sync.serverError || "Sync does not start")))
+                    : (dialog.phase === "failed"
+                       ? (dialog.sync.status !== "" ? dialog.sync.status + "\n" : "") + "On the PC: tap ⇄ (Connect phone). PC and phone in the same WLAN."
+                       : dialog.phase === "connected" ? dialog.sync.status : "")
+                visible: text !== ""
+            }
+
+            // Phone: what came with the last sync.
+            Rectangle {
+                color: "#1c1c22"
+                height: syncInfo.height + Math.round(dialog.u * 1.4)
+                radius: Math.round(dialog.u * 0.7)
+                visible: !dialog.isServer && dialog.phase === "connected" && dialog.sync.trackCount > 0
+                width: parent.width
+
+                Column {
+                    id: syncInfo
+
+                    anchors.centerIn: parent
+                    spacing: Math.round(dialog.u * 0.2)
+                    width: parent.width - Math.round(dialog.u * 1.6)
+
+                    Text {
+                        color: "#ffffff"
+                        font.pixelSize: Math.round(dialog.f * 0.92)
+                        font.weight: Font.DemiBold
+                        text: dialog.sync.trackCount + " tracks  ·  " + dialog.sync.playlistCount + " playlists"
+                    }
+                    Text {
+                        color: "#c8c8d0"
+                        font.pixelSize: Math.round(dialog.f * 0.82)
+                        text: dialog.sync.matchedCount + " found on this device  ·  " + dialog.sync.ambiguousCount + " ambiguous  ·  " + dialog.sync.missingCount + " missing"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        color: "#9a9aa3"
+                        font.pixelSize: Math.round(dialog.f * 0.78)
+                        text: "Last sync " + dialog.sync.lastSync
+                        visible: dialog.sync.lastSync !== ""
+                    }
+                }
+            }
+            // Computer: what the phone gets.
+            Text {
+                color: dialog.xmlInfo.ok ? "#9a9aa3" : "#e05050"
+                font.pixelSize: Math.round(dialog.f * 0.8)
+                horizontalAlignment: Text.AlignHCenter
+                text: dialog.xmlInfo.ok ? "rekordbox.xml: " + dialog.xmlInfo.tracks + " tracks, " + dialog.xmlInfo.playlists + " playlists" : (dialog.xmlInfo.error || "")
+                visible: dialog.isServer && text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+
+            WideButton {
+                active: dialog.isServer ? !dialog.sync.sessionSyncing : !dialog.sync.busy
+                main: true
+                text: (dialog.isServer ? dialog.sync.sessionSyncing : dialog.sync.busy) ? "Syncing …" : "Sync now"
+                visible: dialog.phase === "connected"
+                onClicked: dialog.isServer ? dialog.sync.requestSync() : dialog.sync.sync()
+            }
+            WideButton {
+                main: true
+                text: "Try again"
+                visible: !dialog.isServer && dialog.phase === "failed"
+                onClicked: dialog.sync.connectToPc()
+            }
+
+            // Computer: the paired phones (small) and a new pairing.
             Column {
-                spacing: Math.round(dialog.u * 0.15)
+                spacing: Math.round(dialog.u * 0.3)
+                visible: dialog.isServer && dialog.sync.pairedDevices.length > 0
                 width: parent.width
 
                 Text {
-                    color: dialog.xmlInfo.ok ? "#e0e0e6" : "#e05050"
-                    font.pixelSize: Math.round(dialog.f * 0.9)
-                    text: dialog.xmlInfo.ok ? "rekordbox.xml:  " + dialog.xmlInfo.tracks + " tracks,  " + dialog.xmlInfo.playlists + " Playlists" : (dialog.xmlInfo.error || "")
-                    width: parent.width
-                    wrapMode: Text.Wrap
+                    color: "#7a7a84"
+                    font.pixelSize: Math.round(dialog.f * 0.72)
+                    font.letterSpacing: 1
+                    text: "PAIRED PHONES"
                 }
-                Text {
-                    color: "#6a6a73"
-                    elide: Text.ElideMiddle
-                    font.pixelSize: Math.round(dialog.f * 0.75)
-                    text: dialog.sync.xmlPath
-                    width: parent.width
+                Repeater {
+                    model: dialog.sync.pairedDevices
+
+                    Item {
+                        required property var modelData
+                        readonly property bool here: dialog.sync.connectedDevices.indexOf(modelData.name) >= 0
+
+                        height: Math.round(dialog.u * 2.0)
+                        width: parent.width
+
+                        Rectangle {
+                            id: phoneDot
+
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: parent.here ? dialog.good : "#4a4a55"
+                            height: Math.round(dialog.u * 0.45)
+                            radius: height / 2
+                            width: height
+                        }
+                        Text {
+                            anchors.left: phoneDot.right
+                            anchors.leftMargin: Math.round(dialog.u * 0.5)
+                            anchors.right: removeLink.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#d4d4dc"
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(dialog.f * 0.85)
+                            text: (modelData.name || "Phone") + (modelData.lastSeen ? "   ·   last sync " + String(modelData.lastSeen).replace("T", " ").substring(0, 16) : "")
+                        }
+                        LinkText {
+                            id: removeLink
+
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            danger: true
+                            text: "Remove"
+                            onClicked: dialog.sync.removeDevice(modelData.id)
+                        }
+                    }
                 }
             }
-            // The code: valid for 5 minutes and for one phone.
+            LinkText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: dialog.isServer ? "Pair new phone" : "Unpair"
+                danger: !dialog.isServer
+                onClicked: {
+                    if (dialog.isServer) {
+                        dialog.pairingPage = true;
+                        dialog.sync.newPairingCode();
+                        dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
+                    } else {
+                        dialog.sync.unpair();
+                        dialog.startPhonePairing();
+                    }
+                }
+            }
+        }
+
+        // ================= computer: pair a new phone (once per phone) =================
+        Column {
+            spacing: Math.round(dialog.u * 0.9)
+            visible: dialog.isServer && dialog.pairingPage
+            width: parent.width
+
+            Hint {
+                text: "Once per phone. On the phone: tap ⇄ (Connect to PC), then enter this code."
+            }
             Rectangle {
-                color: "#15151a"
+                color: "#1c1c22"
                 height: codeColumn.height + Math.round(dialog.u * 1.6)
                 radius: Math.round(dialog.u * 0.7)
-                visible: dialog.codeShown
                 width: parent.width
 
                 Column {
@@ -309,95 +537,41 @@ Popup {
                         font.letterSpacing: Math.round(dialog.u * 0.5)
                         font.pixelSize: Math.round(dialog.f * 2.6)
                         font.weight: Font.Bold
-                        text: dialog.sync.pairingCode.substring(0, 3) + " " + dialog.sync.pairingCode.substring(3)
+                        text: dialog.secondsLeft > 0 ? dialog.sync.pairingCode.substring(0, 3) + " " + dialog.sync.pairingCode.substring(3) : "– – –"
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         color: "#9a9aa3"
                         font.pixelSize: Math.round(dialog.f * 0.8)
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "On the phone: Player > ⋮ > Connect to PC\nvalid for " + Math.floor(dialog.secondsLeft / 60) + ":" + String(dialog.secondsLeft % 60).padStart(2, "0")
-                        width: parent.width
-                        wrapMode: Text.Wrap
+                        text: dialog.secondsLeft > 0 ? "valid for " + Math.floor(dialog.secondsLeft / 60) + ":" + String(dialog.secondsLeft % 60).padStart(2, "0") : "The code ran out"
                     }
                 }
             }
             WideButton {
                 active: dialog.sync.serverRunning
-                main: true
-                text: dialog.codeShown ? "New code" : "Show code"
+                main: dialog.secondsLeft <= 0
+                text: "New code"
                 onClicked: {
                     dialog.sync.newPairingCode();
                     dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
                 }
             }
-            // Paired phones.
-            Text {
-                color: "#9a9aa3"
-                font.pixelSize: Math.round(dialog.f * 0.8)
-                text: "PAIRED PHONES"
+            LinkText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Back"
                 visible: dialog.sync.pairedDevices.length > 0
-            }
-            Repeater {
-                model: dialog.sync.pairedDevices
-
-                Rectangle {
-                    required property var modelData
-
-                    color: "#2a2a33"
-                    height: Math.round(dialog.u * 3.2)
-                    radius: Math.round(dialog.u * 0.7)
-                    width: parent.width
-
-                    Column {
-                        anchors.left: parent.left
-                        anchors.leftMargin: Math.round(dialog.u * 0.9)
-                        anchors.right: removeText.left
-                        anchors.verticalCenter: parent.verticalCenter
-
-                        Text {
-                            color: "#ffffff"
-                            elide: Text.ElideRight
-                            font.pixelSize: Math.round(dialog.f * 0.9)
-                            text: modelData.name || "Phone"
-                            width: parent.width
-                        }
-                        Text {
-                            color: "#9a9aa3"
-                            font.pixelSize: Math.round(dialog.f * 0.75)
-                            text: modelData.lastSeen ? "last seen " + String(modelData.lastSeen).replace("T", " ").substring(0, 16) : "not synced yet"
-                        }
-                    }
-                    Text {
-                        id: removeText
-
-                        anchors.right: parent.right
-                        anchors.rightMargin: Math.round(dialog.u * 0.9)
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: removeArea.pressed ? "#ff8080" : "#e05050"
-                        font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: "Remove"
-
-                        MouseArea {
-                            id: removeArea
-
-                            anchors.fill: parent
-                            anchors.margins: -Math.round(dialog.u * 0.5)
-                            onClicked: dialog.sync.removeDevice(modelData.id)
-                        }
-                    }
-                }
+                onClicked: dialog.pairingPage = false
             }
         }
 
-        // ================= phone, not paired =================
+        // ================= phone, not paired: pair once =================
         Column {
             spacing: Math.round(dialog.u * 0.8)
             visible: !dialog.isServer && !dialog.sync.paired
             width: parent.width
 
             Hint {
-                text: "On the PC in FLXXX3: ⋮ > Connect phone > Show code. PC and phone in the same WLAN."
+                text: "Only once. On the PC in FLXXX3: ⇄ (Connect phone) > Pair new phone. PC and phone in the same WLAN."
             }
             // Found computers (the first one is chosen).
             Repeater {
@@ -407,16 +581,27 @@ Popup {
                     required property var modelData
                     readonly property bool chosen: dialog.chosenHost === modelData.host
 
-                    border.color: chosen ? dialog.player.accent : "transparent"
+                    border.color: chosen ? dialog.accent : "transparent"
                     border.width: 2
-                    color: pcArea.pressed ? "#3a3a44" : "#2a2a33"
+                    color: pcArea.pressed ? "#2e2e36" : "#1c1c22"
                     height: Math.round(dialog.u * 3.2)
                     radius: Math.round(dialog.u * 0.7)
                     width: parent.width
 
-                    Column {
+                    DJ.PlayerIcon {
+                        id: pcIcon
+
                         anchors.left: parent.left
                         anchors.leftMargin: Math.round(dialog.u * 0.9)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#ffffff"
+                        height: Math.round(dialog.u * 1.4)
+                        name: "pc"
+                        width: height
+                    }
+                    Column {
+                        anchors.left: pcIcon.right
+                        anchors.leftMargin: Math.round(dialog.u * 0.7)
                         anchors.verticalCenter: parent.verticalCenter
 
                         Text {
@@ -443,7 +628,7 @@ Popup {
                 }
             }
             Hint {
-                text: dialog.sync.searching ? "Searching PCs in WLAN …" : "No PC found. Is sync on at the PC?"
+                text: dialog.sync.searching ? "Searching PCs in WLAN …" : "No PC found. Is FLXXX3 open on the PC?"
                 visible: !dialog.manualAddress && dialog.sync.foundComputers.length === 0
             }
             Field {
@@ -469,133 +654,38 @@ Popup {
             WideButton {
                 active: !dialog.sync.busy && dialog.host() !== "" && codeField.text.length === 6
                 main: true
-                text: "Pair"
+                text: dialog.sync.busy ? "Pairing …" : "Pair"
                 onClicked: dialog.tryPair()
+            }
+            Hint {
+                color: dialog.sync.busy ? dialog.accent : "#e0a040"
+                text: dialog.sync.status
+                visible: text !== ""
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: Math.round(dialog.u * 1.4)
 
-                Text {
-                    color: searchArea.pressed ? "#ffffff" : "#c8c8d0"
-                    font.pixelSize: Math.round(dialog.f * 0.85)
+                LinkText {
                     opacity: dialog.sync.searching ? 0.4 : 1
                     text: "Search again"
-
-                    MouseArea {
-                        id: searchArea
-
-                        anchors.fill: parent
-                        anchors.margins: -Math.round(dialog.u * 0.5)
-                        enabled: !dialog.sync.searching
-                        onClicked: {
-                            dialog.manualAddress = false;
-                            dialog.chosenHost = "";
-                            dialog.sync.discover();
-                        }
+                    onClicked: {
+                        if (dialog.sync.searching)
+                            return;
+                        dialog.manualAddress = false;
+                        dialog.chosenHost = "";
+                        dialog.sync.discover();
                     }
                 }
-                Text {
-                    color: manualArea.pressed ? "#ffffff" : "#c8c8d0"
-                    font.pixelSize: Math.round(dialog.f * 0.85)
+                LinkText {
                     text: "Enter address"
                     visible: !dialog.manualAddress && dialog.sync.foundComputers.length > 0
-
-                    MouseArea {
-                        id: manualArea
-
-                        anchors.fill: parent
-                        anchors.margins: -Math.round(dialog.u * 0.5)
-                        onClicked: {
-                            dialog.manualAddress = true;
-                            hostField.forceActiveFocus();
-                        }
+                    onClicked: {
+                        dialog.manualAddress = true;
+                        hostField.forceActiveFocus();
                     }
                 }
             }
-        }
-
-        // ================= phone, paired =================
-        Column {
-            spacing: Math.round(dialog.u * 0.9)
-            visible: !dialog.isServer && dialog.sync.paired
-            width: parent.width
-
-            Rectangle {
-                color: "#2a2a33"
-                height: pairedInfo.height + Math.round(dialog.u * 1.6)
-                radius: Math.round(dialog.u * 0.7)
-                width: parent.width
-
-                Column {
-                    id: pairedInfo
-
-                    anchors.left: parent.left
-                    anchors.leftMargin: Math.round(dialog.u * 0.9)
-                    anchors.right: parent.right
-                    anchors.rightMargin: Math.round(dialog.u * 0.9)
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Math.round(dialog.u * 0.25)
-
-                    Text {
-                        color: "#ffffff"
-                        font.pixelSize: Math.round(dialog.f * 0.95)
-                        font.weight: Font.DemiBold
-                        text: dialog.sync.trackCount > 0 ? dialog.sync.trackCount + " tracks  ·  " + dialog.sync.playlistCount + " Playlists" : "Nothing fetched yet"
-                    }
-                    Text {
-                        color: "#c8c8d0"
-                        font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: dialog.sync.matchedCount + " found on this device\n" + dialog.sync.ambiguousCount + " ambiguous  ·  " + dialog.sync.missingCount + " not on this device"
-                        visible: dialog.sync.trackCount > 0
-                        width: parent.width
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        color: "#9a9aa3"
-                        font.pixelSize: Math.round(dialog.f * 0.8)
-                        text: (dialog.sync.lastSync !== "" ? "Last " + dialog.sync.lastSync + "  ·  " : "") + dialog.sync.pcHost
-                    }
-                    Text {
-                        color: dialog.sync.pcOnline ? "#33d17a" : "#e0a040"
-                        font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: dialog.sync.pcOnline ? "● Connected to the PC" : "● PC not reachable right now (FLXXX3 or sync off on the PC?)"
-                        width: parent.width
-                        wrapMode: Text.Wrap
-                    }
-                }
-            }
-            WideButton {
-                active: !dialog.sync.busy
-                main: true
-                text: dialog.sync.busy ? "Syncing …" : "Sync now"
-                onClicked: dialog.sync.sync()
-            }
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: unpairArea.pressed ? "#ff8080" : "#e05050"
-                font.pixelSize: Math.round(dialog.f * 0.85)
-                text: "Unpair"
-
-                MouseArea {
-                    id: unpairArea
-
-                    anchors.fill: parent
-                    anchors.margins: -Math.round(dialog.u * 0.5)
-                    onClicked: dialog.sync.unpair()
-                }
-            }
-        }
-
-        // ---- status of the last action (phone) ----
-        Text {
-            color: dialog.sync.busy ? dialog.player.accent : "#e0e0e6"
-            font.pixelSize: Math.round(dialog.f * 0.9)
-            horizontalAlignment: Text.AlignHCenter
-            text: dialog.sync.status
-            visible: !dialog.isServer && text !== ""
-            width: parent.width
-            wrapMode: Text.Wrap
         }
     }
 }

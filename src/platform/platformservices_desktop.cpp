@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
+#include <QWindow>
 #include <QHash>
 #include <QMutex>
 #include <QStandardPaths>
@@ -19,8 +20,11 @@
 #include <winioctl.h>
 // WinMM (MIDI device list), after windows.h
 #include <mmsystem.h>
+#include <dwmapi.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "gdi32.lib")
 #endif
 #endif
 
@@ -82,6 +86,49 @@ void setPortrait(bool portrait) {
 }
 
 void moveToBackground() {
+}
+
+bool setWindowBlur(QWindow* pWindow, bool on) {
+#ifdef Q_OS_WIN
+    if (!pWindow) {
+        return false;
+    }
+    const auto hwnd = reinterpret_cast<HWND>(pWindow->winId());
+    // The frame of the system reaches over the whole window: its backdrop is drawn where the
+    // window is transparent.
+    MARGINS margins = on ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    // Dark title bar and dark acrylic.
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    // DWMWA_SYSTEMBACKDROP_TYPE (Windows 11 22H2): 3 = acrylic, 1 = none.
+    const DWORD type = on ? 3 : 1;
+    const HRESULT result = DwmSetWindowAttribute(hwnd, 38, &type, sizeof(type));
+    // The window still has its old picture from the start in the surface the system keeps
+    // for it (below the transparent picture of Qt): black there, which the extended frame
+    // shows as the backdrop. Without this an old picture stayed in the blur until the window
+    // was made smaller than it.
+    if (on) {
+        if (HDC dc = GetDC(hwnd)) {
+            RECT client;
+            GetClientRect(hwnd, &client);
+            FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            ReleaseDC(hwnd, dc);
+        }
+    }
+    // The frame is laid out again: the backdrop shows at once, not only after the next
+    // change of the window size.
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                    SWP_NOOWNERZORDER);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    qWarning() << "FLXXX3 window blur" << on << (SUCCEEDED(result) ? "ok" : "not supported");
+    return SUCCEEDED(result);
+#else
+    Q_UNUSED(pWindow);
+    Q_UNUSED(on);
+    return false;
+#endif
 }
 
 void updateMediaPlayer(const QString& title,

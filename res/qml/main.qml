@@ -19,6 +19,36 @@ ApplicationWindow {
     // Set by the FLXXX3 main window (AndroidDJ/MainWindow.qml) when PLAYER mode changes. The
     // settings are not read here: this file is loaded before the settings exist.
     property bool desktopPlayer: false
+    // PLAYER mode on the computer: how opaque the background of the player is (Utility >
+    // Window). Below 1 the window is see-through there and Windows 11 blurs what is behind it
+    // (acrylic); texts and buttons stay opaque. The DJ view is always opaque.
+    property real playerOpacity: 1.0
+    function setPlayerOpacity(value) {
+        root.playerOpacity = Math.max(0, Math.min(1, value));
+    }
+    readonly property bool windowBlur: !isMobile && desktopPlayer && playerOpacity < 0.999
+    onWindowBlurChanged: {
+        Mixxx.DeviceStatus.setWindowBlur(root, root.windowBlur);
+        // Once more when the window was drawn see-through for the first time.
+        if (root.windowBlur)
+            blurAgain.restart();
+    }
+    // The system lays its blurred backdrop for the size of the window: again after a change
+    // of the size (the start size, the user dragging the frame, maximizing).
+    Timer {
+        id: blurAgain
+
+        interval: 150
+        onTriggered: {
+            if (root.windowBlur)
+                Mixxx.DeviceStatus.setWindowBlur(root, true);
+        }
+    }
+    // Windows: the window gets an alpha channel from its start (a colour that is not quite
+    // opaque, before the window exists), so the player can be see-through later.
+    readonly property color baseColor: Qt.platform.os === "windows"
+            ? Qt.rgba(Theme.backgroundColor.r, Theme.backgroundColor.g, Theme.backgroundColor.b, 0.995)
+            : Theme.backgroundColor
     function setPlayerMode(on) {
         if (isMobile || on === root.desktopPlayer)
             return;
@@ -26,7 +56,7 @@ ApplicationWindow {
         root.updateVisibility();
     }
 
-    color: Theme.backgroundColor
+    color: windowBlur ? "transparent" : baseColor
     // Android / iOS: no size here, the system lays the window over the whole screen and gives it
     // the new size when the screen turns (PLAYER mode is upright). A size set here kept the old
     // landscape size after the turn (only a part of the window was on the screen).
@@ -35,8 +65,18 @@ ApplicationWindow {
     minimumHeight: isMobile ? 0 : (desktopPlayer ? 480 : (Mixxx.Product.ui ? 560 : 300))
     minimumWidth: isMobile ? 0 : (desktopPlayer ? 400 : (Mixxx.Product.ui ? 960 : 680))
     visible: true
-    onWidthChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
-    onHeightChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
+    onWidthChanged: {
+        if (isMobile)
+            console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height);
+        if (root.windowBlur)
+            blurAgain.restart();
+    }
+    onHeightChanged: {
+        if (isMobile)
+            console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height);
+        if (root.windowBlur)
+            blurAgain.restart();
+    }
 
     function updateVisibility() {
         if (!Mixxx.Core.ready) {
@@ -60,8 +100,15 @@ ApplicationWindow {
             if (target) {
                 root.screen = target;
                 if (root.desktopPlayer) {
-                    // The music player: a normal, maximized window (taskbar and title stay).
-                    root.visibility = Window.Maximized;
+                    // The music player: a normal window, smaller than the screen and in its
+                    // middle (it can be maximized as usual).
+                    const w = Math.min(1280, Math.round(target.desktopAvailableWidth * 0.7));
+                    const h = Math.min(800, Math.round(target.desktopAvailableHeight * 0.75));
+                    root.visibility = Window.Windowed;
+                    root.width = w;
+                    root.height = h;
+                    root.x = target.virtualX + Math.round((target.desktopAvailableWidth - w) / 2);
+                    root.y = target.virtualY + Math.round((target.desktopAvailableHeight - h) / 2);
                     return;
                 }
                 root.x = target.virtualX;

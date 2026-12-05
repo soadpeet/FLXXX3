@@ -789,7 +789,15 @@ void SoundManager::devicesEnumerated() {
     // default device instead (player mode without controller).
     if (m_config.getOutputs().isEmpty() && !isPipewireSelected()) {
         qWarning() << "FLXXX3: saved sound devices not found, using the default output";
+        // The whole default (host API too): the saved API may be the ASIO driver of the
+        // controller, which has no other device (Windows: WASAPI and the system's default
+        // output then).
+#ifdef __WINDOWS__
+        m_config.loadDefaults(this, SoundManagerConfig::API | SoundManagerConfig::DEVICES |
+                        SoundManagerConfig::OTHER);
+#else
         m_config.loadDefaults(this, SoundManagerConfig::DEVICES);
+#endif
     }
 #endif
 }

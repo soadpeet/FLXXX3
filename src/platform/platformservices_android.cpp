@@ -231,6 +231,12 @@ void setPortrait(bool portrait) {
             static_cast<jboolean>(portrait));
 }
 
+bool setWindowBlur(QWindow* pWindow, bool on) {
+    Q_UNUSED(pWindow);
+    Q_UNUSED(on);
+    return false;
+}
+
 void moveToBackground() {
     QJniObject::callStaticMethod<void>("de/biggo/flxxx3/MainActivity", "moveToBackground", "()V");
 }

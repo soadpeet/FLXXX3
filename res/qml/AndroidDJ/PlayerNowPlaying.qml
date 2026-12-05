@@ -58,6 +58,9 @@ Rectangle {
     // saves. `editTrack`: the track the comment belongs to.
     property var editTrack: null
     property bool editing: false
+    // Phone: while editing, the field moves up under the title (the keyboard). Computer: all
+    // fields stay where they are.
+    readonly property bool layoutEditing: editing && !player.desktop
     // Quick sketch of the waveform of the current track (until the real one is there).
     property var sketchLevels: []
     property string sketchUrl: ""
@@ -88,6 +91,9 @@ Rectangle {
     property string editName: ""
     property var editItem: null
     function startEdit(name, item) {
+        // Computer: a click on another field saves the one being edited.
+        if (root.editing)
+            root.finishComment(true);
         root.editTrack = root.player.current;
         if (!root.editTrack)
             return;
@@ -168,7 +174,7 @@ Rectangle {
         return f ? f.t : id;
     }
 
-    color: player.bg
+    color: player.desktop ? "transparent" : player.bg
 
     Mixxx.ControlProxy { id: positionProxy; group: "[Channel1]"; key: "playposition" }
     Mixxx.ControlProxy { id: durationProxy; group: "[Channel1]"; key: "duration" }
@@ -197,6 +203,8 @@ Rectangle {
                 lastY = activeTranslation.y;
         }
 
+        // Computer: closed with the bar or ESC, not by dragging.
+        enabled: !root.player.desktop
         target: null
         xAxis.enabled: false
 
@@ -206,6 +214,15 @@ Rectangle {
             else if (lastY > root.u * 2.5)
                 root.player.nowPlayingOpen = false;
         }
+    }
+
+    // The blurred cover / orange glow behind everything.
+    Loader {
+        anchors.fill: parent
+        opacity: root.player.desktop ? root.player.windowOpacity : 1
+        source: root.player.desktop ? "PlayerBackdrop.qml" : "PlayerGlow.qml"
+
+        onLoaded: item.player = root.player
     }
 
     // ---- top: back to the library ----
@@ -223,6 +240,7 @@ Rectangle {
 
         // Grip: shows that the screen can be swiped down.
         Rectangle {
+            visible: !root.player.desktop
             color: "#55ffffff"
             height: Math.max(3, Math.round(root.u * 0.18))
             radius: height / 2
@@ -336,9 +354,9 @@ Rectangle {
         border.color: "#2c2c34"
         border.width: Math.max(1, Math.round(root.u * 0.08))
         clip: true
-        color: root.player.bg
+        color: Qt.rgba(0, 0, 0, 0.3)
         height: size
-        visible: !root.editing
+        visible: !root.layoutEditing
         radius: Math.round(root.u * 0.8)
         width: size
         x: root.wide ? Math.round(root.u * 2) : Math.round((root.width - size) / 2)
@@ -352,7 +370,7 @@ Rectangle {
             visible: !cover.hasImage
 
             Repeater {
-                model: [{ t: "FL", c: "#ffffff" }, { t: "XXX", c: "#27a8e0" }, { t: "3", c: "#ffffff" }]
+                model: [{ t: "FL", c: "#ffffff" }, { t: "XXX", c: root.player.accent }, { t: "3", c: "#ffffff" }]
 
                 Text {
                     required property var modelData
@@ -496,12 +514,12 @@ Rectangle {
     Column {
         id: panel
 
-        spacing: Math.round(root.u * (root.wide ? 0.9 : 0.75))
+        spacing: Math.round(root.u * (root.player.desktop ? 0.6 : (root.wide ? 0.9 : 0.75)))
         // More room between the stars and the waveform.
-        readonly property real gap: Math.round(root.u * 1.2)
-        width: root.wide && !root.editing ? root.width - cover.width - 6 * root.u : root.width - 3 * root.u
-        x: root.wide && !root.editing ? cover.x + cover.width + 2 * root.u : Math.round(1.5 * root.u)
-        y: root.editing ? top.y + top.height + Math.round(root.u * 0.6)
+        readonly property real gap: Math.round(root.u * (root.player.desktop ? 0.3 : 1.2))
+        width: root.wide && !root.layoutEditing ? root.width - cover.width - 6 * root.u : root.width - 3 * root.u
+        x: root.wide && !root.layoutEditing ? cover.x + cover.width + 2 * root.u : Math.round(1.5 * root.u)
+        y: root.layoutEditing ? top.y + top.height + Math.round(root.u * 0.6)
                 : root.wide ? top.y + top.height + Math.round(root.u * 1.0) : cover.y + cover.height + Math.round(root.u * 1.2)
 
         // While editing the comment the picture is away: the title stays in view.
@@ -511,7 +529,7 @@ Rectangle {
             font.pixelSize: Math.round(root.f * 1.1)
             font.weight: Font.Bold
             text: root.player.fieldOf(root.info, "title")
-            visible: root.editing
+            visible: root.layoutEditing
             width: parent.width
         }
         // Stars: a tap sets them, a tap on the current number removes them. Sliding over
@@ -519,7 +537,7 @@ Rectangle {
         Row {
             id: starRow
 
-            visible: !root.editing && root.shows("rating")
+            visible: !root.layoutEditing && root.shows("rating")
 
             // While sliding: the number under the finger, otherwise -1.
             property int dragRating: -1
@@ -561,12 +579,12 @@ Rectangle {
                 Item {
                     required property int index
 
-                    height: Math.round(root.u * 2.4)
+                    height: Math.round(root.u * (root.player.desktop ? 1.8 : 2.4))
                     width: height
 
                     Text {
                         anchors.centerIn: parent
-                        color: parent.index < starRow.shown ? "#f5b942" : Qt.rgba(1, 1, 1, 0.18)
+                        color: parent.index < starRow.shown ? root.player.accent : Qt.rgba(1, 1, 1, 0.18)
                         font.pixelSize: Math.round(root.f * 2.0)
                         text: "★"
                     }
@@ -578,17 +596,17 @@ Rectangle {
         }
         Item {
             height: panel.gap
-            visible: !root.editing
+            visible: !root.layoutEditing
             width: 1
         }
         // Waveform as seek bar: tap or drag jumps there.
         Column {
-            visible: !root.editing
+            visible: !root.layoutEditing
             spacing: Math.round(root.u * 0.25)
             width: parent.width
 
             Item {
-                height: Math.round(root.u * 2.6)
+                height: Math.round(root.u * (root.player.desktop ? 2.0 : 2.6))
                 width: parent.width
 
                 // The waveform: a quick sketch of the track, there at once (the full analysis
@@ -687,137 +705,172 @@ Rectangle {
             maximumLineCount: 3
             elide: Text.ElideRight
             text: root.player.fieldOf(root.info, "comment")
-            visible: !root.editing && root.shows("comment") && root.player.quickFields.indexOf("comment") < 0 && text !== ""
+            visible: !root.editing && !root.player.desktop && root.shows("comment") && root.player.quickFields.indexOf("comment") < 0 && text !== ""
             width: parent.width
             wrapMode: Text.Wrap
         }
         // Quick fields (settings, at most 3): a tap starts editing right here.
-        Repeater {
-            model: root.player.quickFields
+        Flow {
+            spacing: panel.spacing
+            width: parent.width
 
-            Rectangle {
-                id: card
+            Repeater {
+                // Computer: every field of the track can be changed right here.
+                model: root.player.desktop ? ["title", "artist", "album", "genre", "comment"] : root.player.quickFields
 
-                required property string modelData
-                readonly property bool active: root.editing && root.editName === modelData
-
-                border.color: active ? root.player.accent : "transparent"
-                border.width: 1
-                color: active ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
-                height: Math.max(Math.round(root.u * 3.2), cardColumn.height + Math.round(root.u * 0.9))
-                radius: Math.round(root.u * 0.6)
-                visible: !root.editing || active
-                width: parent.width
-
-                DJ.PlayerIcon {
-                    id: editIcon
-
-                    color: root.player.accent
-                    height: Math.round(root.u * 1.1)
-                    name: "edit"
-                    width: height
-
-                    anchors {
-                        left: parent.left
-                        leftMargin: Math.round(root.u * 0.8)
-                        verticalCenter: parent.verticalCenter
-                    }
-                }
-                Column {
-                    id: cardColumn
-
-                    anchors {
-                        left: editIcon.right
-                        leftMargin: Math.round(root.u * 0.7)
-                        right: clearButton.visible ? clearButton.left : syncDot.left
-                        rightMargin: Math.round(root.u * 0.5)
-                        verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        color: "#8a8a96"
-                        font.pixelSize: Math.round(root.f * 0.62)
-                        text: root.fieldName(card.modelData)
-                        visible: root.player.quickFields.length > 1 || card.modelData !== "comment"
-                    }
-                    TextArea {
-                        id: field
-
-                        background: null
-                        bottomPadding: 0
-                        color: "#ffffff"
-                        font.pixelSize: Math.round(root.f * 0.9)
-                        inputMethodHints: Qt.ImhNoPredictiveText
-                        leftPadding: 0
-                        placeholderText: "Add " + root.fieldName(card.modelData).toLowerCase()
-                        placeholderTextColor: "#7a7a86"
-                        readOnly: !card.active
-                        rightPadding: 0
-                        topPadding: Math.round(root.u * 0.1)
-                        width: parent.width
-                        wrapMode: TextEdit.Wrap
-
-                        Keys.onReturnPressed: event => {
-                            if (event.modifiers & Qt.ShiftModifier) {
-                                event.accepted = false;
-                                return;
-                            }
-                            root.finishComment(true);
-                        }
-                        Keys.onEnterPressed: root.finishComment(true)
-                    }
-                }
-                // Keeps the shown text on the current track while not editing.
-                Binding {
-                    property: "text"
-                    target: field
-                    restoreMode: Binding.RestoreNone
-                    value: Mixxx.TrackNotes.revision >= 0 ? root.player.fieldOf(root.info, card.modelData) : ""
-                    when: !card.active
-                }
-                // Not editing: a tap anywhere on the field starts editing.
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: !root.editing && !!root.player.current
-                    onClicked: root.startEdit(card.modelData, field)
-                }
-                DJ.PlayerIcon {
-                    id: clearButton
-
-                    color: "#c8c8d0"
-                    height: Math.round(root.u * 1.0)
-                    name: "close"
-                    visible: card.active && field.length > 0
-                    width: height
-
-                    anchors {
-                        right: syncDot.left
-                        rightMargin: Math.round(root.u * 0.5)
-                        verticalCenter: parent.verticalCenter
-                    }
-                    TapHandler {
-                        margin: Math.round(root.u * 0.5)
-                        onTapped: field.clear()
-                    }
-                }
-                // Changed in FLXXX3, not synchronised with the computer yet.
                 Rectangle {
-                    id: syncDot
+                    id: card
 
-                    readonly property var n: root.player.note
+                    required property string modelData
+                    readonly property bool active: root.editing && root.editName === modelData
 
-                    color: root.player.accent
-                    height: Math.round(root.u * 0.45)
-                    radius: height / 2
-                    visible: root.player.hasNote && !n.synced && (card.modelData === "comment"
-                        ? n.comment !== n.baseComment : !!(n.fields && n.fields[card.modelData] !== undefined))
-                    width: height
+                    border.color: active ? root.player.accent : "transparent"
+                    border.width: 1
+                    color: active ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
+                    clip: root.player.desktop
+                    height: Math.max(Math.round(root.u * (root.player.desktop ? 2.6 : 3.2)), cardColumn.height + Math.round(root.u * (root.player.desktop ? 0.6 : 0.9)))
+                    radius: Math.round(root.u * 0.6)
+                    visible: !root.layoutEditing || active
+                    // Computer: two fields side by side, the comment over the whole width.
+                    width: root.player.desktop && modelData !== "comment" ? Math.floor((parent.width - parent.spacing) / 2) : parent.width
 
-                    anchors {
-                        right: parent.right
-                        rightMargin: Math.round(root.u * 0.8)
-                        verticalCenter: parent.verticalCenter
+                    DJ.PlayerIcon {
+                        id: editIcon
+
+                        color: root.player.accent
+                        height: Math.round(root.u * 1.1)
+                        name: "edit"
+                        width: height
+
+                        anchors {
+                            left: parent.left
+                            leftMargin: Math.round(root.u * 0.8)
+                            verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    Column {
+                        id: cardColumn
+
+                        anchors {
+                            left: editIcon.right
+                            leftMargin: Math.round(root.u * 0.7)
+                            right: clearButton.visible ? clearButton.left : syncDot.left
+                            rightMargin: Math.round(root.u * 0.5)
+                            verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            color: "#8a8a96"
+                            font.pixelSize: Math.round(root.f * 0.62)
+                            text: root.fieldName(card.modelData)
+                            visible: root.player.desktop || root.player.quickFields.length > 1 || card.modelData !== "comment"
+                        }
+                        TextArea {
+                            id: field
+
+                            background: null
+                            bottomPadding: 0
+                            color: "#ffffff"
+                            font.pixelSize: Math.round(root.f * 0.9)
+                            inputMethodHints: Qt.ImhNoPredictiveText
+                            leftPadding: 0
+                            placeholderText: "Add " + root.fieldName(card.modelData).toLowerCase()
+                            placeholderTextColor: "#7a7a86"
+                            readOnly: !card.active
+                            rightPadding: 0
+                            topPadding: Math.round(root.u * 0.1)
+                            width: parent.width
+                            // Computer: one line, only the comment wraps.
+                            wrapMode: root.player.desktop && card.modelData !== "comment" ? TextEdit.NoWrap : TextEdit.Wrap
+
+                            Keys.onReturnPressed: event => {
+                                if (event.modifiers & Qt.ShiftModifier) {
+                                    event.accepted = false;
+                                    return;
+                                }
+                                root.finishComment(true);
+                            }
+                            Keys.onEnterPressed: root.finishComment(true)
+                        }
+                    }
+                    // Keeps the shown text on the current track while not editing.
+                    Binding {
+                        property: "text"
+                        target: field
+                        restoreMode: Binding.RestoreNone
+                        value: Mixxx.TrackNotes.revision >= 0 ? root.player.fieldOf(root.info, card.modelData) : ""
+                        when: !card.active
+                    }
+                    // Not editing: a tap anywhere on the field starts editing.
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !card.active && !root.layoutEditing && !!root.player.current
+                        onClicked: root.startEdit(card.modelData, field)
+                    }
+                    DJ.PlayerIcon {
+                        id: clearButton
+
+                        color: "#c8c8d0"
+                        height: Math.round(root.u * 1.0)
+                        name: "close"
+                        visible: card.active && field.length > 0
+                        width: height
+
+                        anchors {
+                            right: syncDot.left
+                            rightMargin: Math.round(root.u * 0.5)
+                            verticalCenter: parent.verticalCenter
+                        }
+                        TapHandler {
+                            margin: Math.round(root.u * 0.5)
+                            onTapped: field.clear()
+                        }
+                    }
+                    // Changed in FLXXX3, not synchronised with the computer yet.
+                    Rectangle {
+                        id: syncDot
+
+                        readonly property var n: root.player.note
+
+                        color: root.player.accent
+                        height: Math.round(root.u * 0.45)
+                        radius: height / 2
+                        visible: root.player.hasNote && !n.synced && (card.modelData === "comment"
+                            ? n.comment !== n.baseComment : !!(n.fields && n.fields[card.modelData] !== undefined))
+                        width: height
+
+                        anchors {
+                            right: parent.right
+                            rightMargin: Math.round(root.u * 0.8)
+                            verticalCenter: parent.verticalCenter
+                        }
                     }
                 }
+            }
+        }
+        // Computer: the infos that are not changed here, in one line, and the file.
+        Column {
+            readonly property var i: root.info
+            readonly property real bpm: Number(i.bpm || 0)
+
+            spacing: Math.round(root.u * 0.2)
+            topPadding: Math.round(root.u * 0.3)
+            visible: root.player.desktop && !!root.player.current
+            width: parent.width
+
+            Text {
+                color: "#c8c8d0"
+                font.pixelSize: Math.round(root.f * 0.78)
+                text: [String(parent.i.year || ""), parent.bpm > 0 ? parent.bpm.toFixed(1) + " BPM" : "",
+                    root.player.keyTextOf(parent.i), parent.i.duration > 0 ? root.player.timeText(parent.i.duration) : ""]
+                    .filter(t => t !== "").join("   ·   ")
+                width: parent.width
+            }
+            Text {
+                color: "#7a7a84"
+                elide: Text.ElideMiddle
+                font.pixelSize: Math.round(root.f * 0.66)
+                text: decodeURIComponent(String(parent.i.url || "").replace(/^file:\/\/\/?/, ""))
+                width: parent.width
             }
         }
     }
@@ -826,8 +879,9 @@ Rectangle {
     Item {
         id: controls
 
-        visible: !root.editing
-        height: Math.round(root.u * 5.8)
+        // Computer: the bar at the bottom of the window has the buttons.
+        visible: !root.editing && !root.player.desktop
+        height: root.player.desktop ? 0 : Math.round(root.u * 5.8)
         width: panel.width
         x: panel.x
 
@@ -1094,7 +1148,7 @@ Rectangle {
                             Text {
                                 required property int index
 
-                                color: index < root.player.rating ? "#f5b942" : Qt.rgba(1, 1, 1, 0.18)
+                                color: index < root.player.rating ? root.player.accent : Qt.rgba(1, 1, 1, 0.18)
                                 font.pixelSize: Math.round(root.f * 1.8)
                                 text: "★"
 

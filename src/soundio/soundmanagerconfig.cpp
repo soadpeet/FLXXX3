@@ -16,6 +16,10 @@
 #include "util/cmdlineargs.h"
 #include "util/math.h"
 
+#if defined(FLXXX3) && defined(__WINDOWS__)
+#include <portaudio.h>
+#endif
+
 const QString SoundManagerConfig::kAPINone = QStringLiteral("None");
 const QString SoundManagerConfig::kAPIJack = QStringLiteral("JACK Audio Connection Kit");
 const QString SoundManagerConfig::kAPIAlsa = QStringLiteral("ALSA");
@@ -637,6 +641,21 @@ void SoundManagerConfig::loadDefaults(SoundManager* soundManager, unsigned int f
                                 name.endsWith(QStringLiteral(": Earpiece"));
                     };
                     return !builtIn(a) && builtIn(b);
+                });
+#endif
+#if defined(FLXXX3) && defined(__WINDOWS__)
+        // Without controller: the output Windows uses by default (speakers, headphones)
+        // first, not just the first device of the list.
+        std::stable_sort(outputDevices.begin(),
+                outputDevices.end(),
+                [](const SoundDevicePointer& a, const SoundDevicePointer& b) {
+                    const auto isDefault = [](const SoundDevicePointer& pDevice) {
+                        const int index = pDevice->getDeviceId().deviceIndex;
+                        const PaDeviceInfo* pInfo = index >= 0 ? Pa_GetDeviceInfo(index) : nullptr;
+                        const PaHostApiInfo* pApi = pInfo ? Pa_GetHostApiInfo(pInfo->hostApi) : nullptr;
+                        return pApi && pApi->defaultOutputDevice == index;
+                    };
+                    return isDefault(a) && !isDefault(b);
                 });
 #endif
 #ifdef FLXXX3

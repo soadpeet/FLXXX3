@@ -49,8 +49,14 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(QVariantList pairedDevices READ pairedDevices NOTIFY serverChanged)
     Q_PROPERTY(QString xmlPath READ xmlPath WRITE setXmlPath NOTIFY serverChanged)
     Q_PROPERTY(QString computerName READ computerName CONSTANT)
-    // Names of the phones that reached this computer in the last 75 seconds.
+    // Names of the phones that reached this computer in the last seconds.
     Q_PROPERTY(QStringList connectedDevices READ connectedDevices NOTIFY serverChanged)
+    // "Connect phone" on the computer: waiting for a paired phone (startWaiting). The phone
+    // that came while waiting (empty: none yet), a sync it was asked for, and its result.
+    Q_PROPERTY(bool waiting READ waiting NOTIFY serverChanged)
+    Q_PROPERTY(QString sessionPhone READ sessionPhone NOTIFY serverChanged)
+    Q_PROPERTY(bool sessionSyncing READ sessionSyncing NOTIFY serverChanged)
+    Q_PROPERTY(QString sessionResult READ sessionResult NOTIFY serverChanged)
     // ---- phone (client) ----
     Q_PROPERTY(bool paired READ paired NOTIFY clientChanged)
     Q_PROPERTY(QString pcName READ pcName NOTIFY clientChanged)
@@ -60,8 +66,10 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY clientChanged)
     Q_PROPERTY(QVariantList foundComputers READ foundComputers NOTIFY clientChanged)
     Q_PROPERTY(bool searching READ searching NOTIFY clientChanged)
-    // Phone: the paired computer answered the last check (every 30 seconds).
+    // Phone: the paired computer answered the last check.
     Q_PROPERTY(bool pcOnline READ pcOnline NOTIFY clientChanged)
+    // Phone, "Connect to PC": "idle", "searching", "connected", "failed".
+    Q_PROPERTY(QString connectState READ connectState NOTIFY clientChanged)
     // What the last sync brought (counts for the screen).
     Q_PROPERTY(int trackCount READ trackCount NOTIFY libraryChanged)
     Q_PROPERTY(int playlistCount READ playlistCount NOTIFY libraryChanged)
@@ -102,6 +110,24 @@ class QmlPcSyncProxy : public QObject {
     void setXmlPath(const QString& path);
     QString computerName() const;
     QStringList connectedDevices() const;
+    bool waiting() const {
+        return m_waiting;
+    }
+    QString sessionPhone() const;
+    bool sessionSyncing() const {
+        return m_sessionSyncing;
+    }
+    QString sessionResult() const {
+        return m_sessionResult;
+    }
+
+    /// Computer: "Connect phone" pressed: the sync is switched on and the computer waits for a
+    /// paired phone; the first one that says hello is the phone of this session.
+    Q_INVOKABLE void startWaiting();
+    Q_INVOKABLE void stopWaiting();
+    /// Computer: asks the phone of this session to fetch the collection (it does so at its
+    /// next hello, within a few seconds).
+    Q_INVOKABLE void requestSync();
 
     /// A new pairing code, valid for 5 minutes.
     Q_INVOKABLE void newPairingCode();
@@ -142,6 +168,9 @@ class QmlPcSyncProxy : public QObject {
     bool pcOnline() const {
         return m_pcOnline;
     }
+    QString connectState() const {
+        return m_connectState;
+    }
     int trackCount() const;
     int playlistCount() const;
     int matchedCount() const {
@@ -162,9 +191,10 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE void sync();
     /// Forgets the computer (the fetched collection stays until the next pairing).
     Q_INVOKABLE void unpair();
-    /// Phone: checks the connection to the computer now and every 30 seconds while `watching`
-    /// (the sync page is open); otherwise the phone does not contact the computer.
-    Q_INVOKABLE void setWatching(bool watching);
+    /// Phone, "Connect to PC" (paired): looks for the computer (last address and the home
+    /// network) and stays connected (a hello every few seconds) until disconnectFromPc.
+    Q_INVOKABLE void connectToPc();
+    Q_INVOKABLE void disconnectFromPc();
     /// Finds the fetched tracks among the files of the phone again (after reading in folders).
     Q_INVOKABLE void rematch();
 
@@ -207,6 +237,8 @@ class QmlPcSyncProxy : public QObject {
     void setStatus(const QString& status, bool busy);
     void onDiscoveryAnswer();
     void ping();
+    void tryHost(const QString& host, quint16 port);
+    void setConnectState(const QString& state);
 
     QString settingsFile(const QString& name) const;
 
@@ -225,6 +257,12 @@ class QmlPcSyncProxy : public QObject {
     QHash<QString, QDateTime> m_lastContact; // device id -> last request (not saved)
     QTimer* m_pConnectedTimer = nullptr;
     QStringList m_connected;
+    bool m_waiting = false;
+    QString m_sessionDevice; // id of the phone of this "Connect phone"
+    QString m_lastSessionPhone;
+    bool m_sessionSyncRequested = false;
+    bool m_sessionSyncing = false;
+    QString m_sessionResult;
 
     // client
     QNetworkAccessManager* m_pNetwork = nullptr;
@@ -240,7 +278,11 @@ class QmlPcSyncProxy : public QObject {
     QString m_status;
     QVariantList m_found;
     QTimer* m_pPingTimer = nullptr;
+    QTimer* m_pConnectTimer = nullptr; // gives up the search
     bool m_pcOnline = false;
+    QString m_connectState = QStringLiteral("idle");
+    int m_connectAttempt = 0;
+    int m_failedPings = 0;
     QDateTime m_localXmlTime; // computer: rekordbox.xml when it was read last
     QString m_localXmlPath;
     QJsonObject m_library;                // what the computer sent

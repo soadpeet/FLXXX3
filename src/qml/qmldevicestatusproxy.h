@@ -98,6 +98,8 @@ class QmlDeviceStatusProxy : public QObject {
     Q_INVOKABLE void setStartMonitor(int index);
     Q_INVOKABLE void setPortrait(bool portrait);
     Q_INVOKABLE void moveToBackground();
+    // Computer (Windows 11): the blurred desktop behind the transparent parts of the window.
+    Q_INVOKABLE bool setWindowBlur(QObject* window, bool on);
     // PLAYER mode as a media app of the system (Android): see platform::updateMediaPlayer.
     Q_INVOKABLE void updateMediaPlayer(const QString& title,
             const QString& artist,
