@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FLXXX3: dark window from the first moment of the start (no white or blue flash). -->
+<resources>
+    <color name="flx_start_background">#101014</color>
+    <style name="FlxAppTheme" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/flx_start_background</item>
+    </style>
+    <style name="FlxLauncherTheme" parent="@android:style/Theme.Translucent.NoTitleBar" />
+</resources>

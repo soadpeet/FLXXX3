@@ -1,0 +1,245 @@
+#pragma once
+
+#include <QDateTime>
+#include <QHash>
+#include <QJSEngine>
+#include <QJsonObject>
+#include <QObject>
+#include <QQmlEngine>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+#include <memory>
+
+#include "preferences/usersettings.h"
+
+class QNetworkAccessManager;
+class QTcpServer;
+class QTcpSocket;
+class QUdpSocket;
+class QTimer;
+
+namespace mixxx {
+namespace qml {
+
+// AI disclaimer: this file was written autonomously by an AI agent (Claude).
+//
+/// FLXXX3 WLAN SYNC between the computer and the phone.
+///
+/// The computer (Windows) is the server: it answers in the home network (TCP port 47400, a
+/// small HTTP server) and can be found by a UDP broadcast (port 47401). A phone pairs once with
+/// a 6-digit code that the computer shows for 5 minutes; then it gets a token and fetches the
+/// Rekordbox collection of the computer: tracks with stars, comment, key, BPM, cues and the
+/// playlists. The computer only READS rekordbox.xml, it never writes it.
+///
+/// The phone (client) stores what it fetched in <settings>/flxxx3_pc_library.json and finds
+/// the same tracks among its own files: by file name (without extension, MP3 on the phone vs.
+/// AIFF on the computer), then by artist and title, each time with the length (+- 2 s).
+/// Tracks that fit more than one file are marked "ambiguous" and are left for the user.
+class QmlPcSyncProxy : public QObject {
+    Q_OBJECT
+    // ---- computer (server) ----
+    Q_PROPERTY(bool serverAvailable READ serverAvailable CONSTANT)
+    Q_PROPERTY(bool serverEnabled READ serverEnabled WRITE setServerEnabled NOTIFY serverChanged)
+    Q_PROPERTY(bool serverRunning READ serverRunning NOTIFY serverChanged)
+    Q_PROPERTY(QString serverError READ serverError NOTIFY serverChanged)
+    Q_PROPERTY(QStringList addresses READ addresses NOTIFY serverChanged)
+    Q_PROPERTY(QString pairingCode READ pairingCode NOTIFY serverChanged)
+    Q_PROPERTY(QVariantList pairedDevices READ pairedDevices NOTIFY serverChanged)
+    Q_PROPERTY(QString xmlPath READ xmlPath WRITE setXmlPath NOTIFY serverChanged)
+    Q_PROPERTY(QString computerName READ computerName CONSTANT)
+    // Names of the phones that reached this computer in the last 75 seconds.
+    Q_PROPERTY(QStringList connectedDevices READ connectedDevices NOTIFY serverChanged)
+    // ---- phone (client) ----
+    Q_PROPERTY(bool paired READ paired NOTIFY clientChanged)
+    Q_PROPERTY(QString pcName READ pcName NOTIFY clientChanged)
+    Q_PROPERTY(QString pcHost READ pcHost NOTIFY clientChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY clientChanged)
+    Q_PROPERTY(QString status READ status NOTIFY clientChanged)
+    Q_PROPERTY(QString lastSync READ lastSync NOTIFY clientChanged)
+    Q_PROPERTY(QVariantList foundComputers READ foundComputers NOTIFY clientChanged)
+    Q_PROPERTY(bool searching READ searching NOTIFY clientChanged)
+    // Phone: the paired computer answered the last check (every 30 seconds).
+    Q_PROPERTY(bool pcOnline READ pcOnline NOTIFY clientChanged)
+    // What the last sync brought (counts for the screen).
+    Q_PROPERTY(int trackCount READ trackCount NOTIFY libraryChanged)
+    Q_PROPERTY(int playlistCount READ playlistCount NOTIFY libraryChanged)
+    Q_PROPERTY(int matchedCount READ matchedCount NOTIFY libraryChanged)
+    Q_PROPERTY(int ambiguousCount READ ambiguousCount NOTIFY libraryChanged)
+    Q_PROPERTY(int missingCount READ missingCount NOTIFY libraryChanged)
+    QML_NAMED_ELEMENT(PcSync)
+    QML_SINGLETON
+  public:
+    explicit QmlPcSyncProxy(QObject* parent = nullptr);
+    ~QmlPcSyncProxy() override;
+
+    static QmlPcSyncProxy* create(
+            QQmlEngine* pQmlEngine, [[maybe_unused]] QJSEngine* pJsEngine) {
+        return new QmlPcSyncProxy(pQmlEngine);
+    }
+    static void registerUserSettings(UserSettingsPointer pConfig) {
+        s_pConfig = std::move(pConfig);
+    }
+
+    static constexpr quint16 kTcpPort = 47400;
+    static constexpr quint16 kUdpPort = 47401;
+
+    // ---- computer (server) ----
+    bool serverAvailable() const;
+    bool serverEnabled() const {
+        return m_serverEnabled;
+    }
+    void setServerEnabled(bool enabled);
+    bool serverRunning() const;
+    QString serverError() const {
+        return m_serverError;
+    }
+    QStringList addresses() const;
+    QString pairingCode() const;
+    QVariantList pairedDevices() const;
+    QString xmlPath() const;
+    void setXmlPath(const QString& path);
+    QString computerName() const;
+    QStringList connectedDevices() const;
+
+    /// A new pairing code, valid for 5 minutes.
+    Q_INVOKABLE void newPairingCode();
+    /// Seconds the pairing code is still valid (0: no code).
+    Q_INVOKABLE int pairingSecondsLeft() const;
+    /// Removes a paired phone (its token no longer works).
+    Q_INVOKABLE void removeDevice(const QString& id);
+    /// Reads rekordbox.xml and tells what is in it: { ok, tracks, playlists, error }.
+    Q_INVOKABLE QVariantMap checkXml() const;
+
+    // ---- phone (client) ----
+    bool paired() const {
+        return !m_token.isEmpty();
+    }
+    QString pcName() const {
+        return m_pcName;
+    }
+    QString pcHost() const {
+        return m_host;
+    }
+    bool busy() const {
+        return m_busy;
+    }
+    QString status() const {
+        return m_status;
+    }
+    QString lastSync() const;
+    QVariantList foundComputers() const {
+        return m_found;
+    }
+    bool searching() const {
+        return m_searching;
+    }
+    bool pcOnline() const {
+        return m_pcOnline;
+    }
+    int trackCount() const;
+    int playlistCount() const;
+    int matchedCount() const {
+        return m_matched;
+    }
+    int ambiguousCount() const {
+        return m_ambiguous;
+    }
+    int missingCount() const {
+        return m_missing;
+    }
+
+    /// Looks for computers with FLXXX3 in the home network (about 2 seconds).
+    Q_INVOKABLE void discover();
+    /// Pairs with the computer at `host` with the code it shows. `deviceName` is shown there.
+    Q_INVOKABLE void pair(const QString& host, const QString& code, const QString& deviceName);
+    /// Fetches the Rekordbox collection of the paired computer.
+    Q_INVOKABLE void sync();
+    /// Forgets the computer (the fetched collection stays until the next pairing).
+    Q_INVOKABLE void unpair();
+    /// Finds the fetched tracks among the files of the phone again (after reading in folders).
+    Q_INVOKABLE void rematch();
+
+    /// The playlists of the computer as a tree: [{ name, path, folder, count, children }].
+    Q_INVOKABLE QVariantList playlistTree() const;
+    /// The tracks of a playlist (`path` from the tree) or of the whole collection ("").
+    /// Each: { id, title, artist, album, genre, duration, rating, comment, key, bpm, url
+    /// (local file, empty if not found), match ("name", "tags", "ambiguous", "missing") }.
+    Q_INVOKABLE QVariantList playlistTracks(const QString& path) const;
+
+  signals:
+    void serverChanged();
+    void clientChanged();
+    void libraryChanged();
+
+  private:
+    // server
+    void startServer();
+    void stopServer();
+    void onNewConnection();
+    void onSocketReadyRead(QTcpSocket* pSocket);
+    void handleRequest(QTcpSocket* pSocket,
+            const QByteArray& method,
+            const QByteArray& path,
+            const QHash<QByteArray, QByteArray>& headers,
+            const QByteArray& body);
+    void reply(QTcpSocket* pSocket, int code, const QJsonObject& body);
+    void onDiscoveryDatagram();
+    QJsonObject readXml(QString* pError) const;
+    void loadDevices();
+    void saveDevices();
+    QString deviceForToken(const QByteArray& token) const;
+
+    // client
+    void loadClient();
+    void saveClient();
+    void loadLibrary();
+    bool saveLibrary();
+    void match();
+    void setStatus(const QString& status, bool busy);
+    void onDiscoveryAnswer();
+    void ping();
+
+    QString settingsFile(const QString& name) const;
+
+    static inline UserSettingsPointer s_pConfig;
+
+    // server
+    bool m_serverEnabled = false;
+    QTcpServer* m_pServer = nullptr;
+    QUdpSocket* m_pDiscovery = nullptr;
+    QHash<QTcpSocket*, QByteArray> m_buffers;
+    QString m_serverError;
+    QString m_pairingCode;
+    QDateTime m_pairingValidUntil;
+    int m_wrongCodes = 0;
+    QVariantList m_devices; // { id, name, token, paired, lastSeen }
+    QHash<QString, QDateTime> m_lastContact; // device id -> last request (not saved)
+    QTimer* m_pConnectedTimer = nullptr;
+    QStringList m_connected;
+
+    // client
+    QNetworkAccessManager* m_pNetwork = nullptr;
+    QUdpSocket* m_pSearch = nullptr;
+    QTimer* m_pSearchTimer = nullptr;
+    QString m_host;
+    quint16 m_port = kTcpPort;
+    QString m_token;
+    QString m_pcName;
+    QDateTime m_lastSync;
+    bool m_busy = false;
+    bool m_searching = false;
+    QString m_status;
+    QVariantList m_found;
+    QTimer* m_pPingTimer = nullptr;
+    bool m_pcOnline = false;
+    QJsonObject m_library;                // what the computer sent
+    QHash<QString, QVariantMap> m_matches; // track id -> { url, match }
+    int m_matched = 0;
+    int m_ambiguous = 0;
+    int m_missing = 0;
+};
+
+} // namespace qml
+} // namespace mixxx

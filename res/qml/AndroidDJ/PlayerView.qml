@@ -24,7 +24,9 @@ Rectangle {
     readonly property var tracklist: browse ? browse.tracklist : null
 
     readonly property bool wide: width > height
-    readonly property real u: Math.max(8, Math.min(width, height) / 28)
+    // Phone and tablet: from the screen size. Computer: not larger than about 4 mm, the player
+    // is made for a hand-held screen and would be huge in a full-screen window.
+    readonly property real u: Qt.platform.os === "android" ? Math.max(8, Math.min(width, height) / 28) : Math.max(8, Math.min(Math.min(width, height) / 28, Screen.pixelDensity * 4.2))
     // Font unit: text a bit larger than the layout unit.
     readonly property real f: u * 1.2
 
@@ -202,7 +204,8 @@ Rectangle {
     // The Android BACK key (from the main window): one step back, at the top the question
     // whether to close the app.
     function backPressed() {
-        if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || moreMenu.opened) {
+        if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || moreMenu.opened || syncDialog.opened) {
+            syncDialog.close();
             folderDialog.close();
             quitDialog.close();
             sourceMenu.close();
@@ -585,6 +588,51 @@ Rectangle {
         }
     }
 
+    // Connection with the other FLXXX3 (WLAN SYNC): on the computer the phones that are
+    // connected now, on the phone the computer. A tap opens the sync dialog.
+    Item {
+        id: syncChip
+
+        readonly property var sync: Mixxx.PcSync
+        readonly property bool server: sync.serverAvailable
+        readonly property bool online: server ? sync.connectedDevices.length > 0 : sync.pcOnline
+
+        height: chipRow.height
+        visible: server ? sync.serverEnabled : sync.paired
+        width: chipRow.width
+
+        anchors {
+            right: parent.right
+            rightMargin: Math.round(root.u * 1.0)
+            verticalCenter: sourceLine.verticalCenter
+        }
+
+        Row {
+            id: chipRow
+
+            spacing: Math.round(root.u * 0.4)
+
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            color: syncChip.online ? "#33d17a" : "#6a6a73"
+            height: Math.round(root.u * 0.55)
+            radius: height / 2
+            width: height
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            color: syncChip.online ? root.textMain : root.textDim
+            font.pixelSize: Math.round(root.f * 0.8)
+            text: syncChip.server ? (syncChip.online ? syncChip.sync.connectedDevices.join(", ").replace(/^FLXXX3 /, "") + " verbunden" : "Kein Handy verbunden") : (syncChip.sync.pcName || "PC") + (syncChip.online ? " verbunden" : " nicht erreichbar")
+        }
+        }
+        MouseArea {
+            anchors.fill: parent
+            anchors.margins: -Math.round(root.u / 2)
+            onClicked: syncDialog.open()
+        }
+    }
+
     // ---- list of entries (playlists, artists, albums, folders) ----
     ListView {
         id: entryView
@@ -800,6 +848,139 @@ Rectangle {
         }
     }
 
+    // ================= reading music folders: progress =================
+    // The scanner does not know the total in advance: a running bar, the number of new
+    // tracks read so far and the current file.
+    Rectangle {
+        id: scanCard
+
+        property int count: 0
+        property string file: ""
+
+        color: "#26262e"
+        height: Math.round(root.u * 4.2)
+        radius: Math.round(root.u * 0.7)
+        visible: Mixxx.Library.libraryScanActive && !root.nowPlayingOpen
+        z: 5
+
+        anchors {
+            bottom: miniPlayer.visible ? miniPlayer.top : parent.bottom
+            bottomMargin: Math.round(root.u * 0.6)
+            left: parent.left
+            leftMargin: Math.round(root.u * 0.5)
+            right: parent.right
+            rightMargin: Math.round(root.u * 0.5)
+        }
+
+        Connections {
+            function onProgress(path) {
+                scanCard.count++;
+                scanCard.file = path.substring(path.lastIndexOf("/") + 1);
+            }
+            function onStarted() {
+                scanCard.count = 0;
+                scanCard.file = "";
+            }
+
+            target: Mixxx.Library.scanner
+        }
+        Connections {
+            function onLibraryScanActiveChanged() {
+                if (Mixxx.Library.libraryScanActive) {
+                    scanCard.count = 0;
+                    scanCard.file = "";
+                }
+            }
+
+            target: Mixxx.Library
+        }
+        // Taps on the card stay here.
+        MouseArea {
+            anchors.fill: parent
+        }
+        Column {
+            spacing: Math.round(root.u * 0.15)
+
+            anchors {
+                left: parent.left
+                leftMargin: Math.round(root.u * 0.9)
+                right: cancelScan.left
+                rightMargin: Math.round(root.u * 0.6)
+                verticalCenter: parent.verticalCenter
+                verticalCenterOffset: -Math.round(root.u * 0.25)
+            }
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.9)
+                font.weight: Font.DemiBold
+                text: "Musik wird eingelesen …" + (scanCard.count > 0 ? "  " + scanCard.count + " neue Titel" : "")
+            }
+            Text {
+                color: root.textDim
+                elide: Text.ElideMiddle
+                font.pixelSize: Math.round(root.f * 0.75)
+                text: scanCard.file !== "" ? scanCard.file : "Ordner werden durchsucht"
+                width: parent.width
+            }
+        }
+        Text {
+            id: cancelScan
+
+            color: cancelArea.pressed ? root.textMain : root.textDim
+            font.pixelSize: Math.round(root.f * 0.85)
+            text: Mixxx.Library.scanner.cancelling ? "Bricht ab …" : "Abbrechen"
+
+            anchors {
+                right: parent.right
+                rightMargin: Math.round(root.u * 0.9)
+                verticalCenter: parent.verticalCenter
+                verticalCenterOffset: -Math.round(root.u * 0.25)
+            }
+            MouseArea {
+                id: cancelArea
+
+                anchors.fill: parent
+                anchors.margins: -Math.round(root.u * 0.5)
+                onClicked: Mixxx.Library.scanner.cancel()
+            }
+        }
+        // Running bar at the bottom edge of the card.
+        Item {
+            clip: true
+            height: Math.max(3, Math.round(root.u * 0.22))
+
+            anchors {
+                bottom: parent.bottom
+                bottomMargin: Math.round(root.u * 0.55)
+                left: parent.left
+                leftMargin: Math.round(root.u * 0.9)
+                right: parent.right
+                rightMargin: Math.round(root.u * 0.9)
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "#3a3a44"
+                radius: height / 2
+            }
+            Rectangle {
+                id: scanBar
+
+                color: root.accent
+                height: parent.height
+                radius: height / 2
+                width: parent.width * 0.3
+
+                NumberAnimation on x {
+                    duration: 1300
+                    from: -scanBar.width
+                    loops: Animation.Infinite
+                    running: scanCard.visible
+                    to: scanBar.parent.width
+                }
+            }
+        }
+    }
+
     // ================= mini player =================
     Rectangle {
         id: miniPlayer
@@ -952,11 +1133,17 @@ Rectangle {
         background: Rectangle {
             color: "#26262e"
             radius: Math.round(root.u * 0.6)
+
+            // Taps on free space of the popup stay in it (never reach the list below).
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
         }
 
         contentItem: Column {
             Repeater {
-                model: [{ t: "Quelle wählen", a: "source" }, { t: "Musikordner", a: "folders" }, { t: Mixxx.Library.libraryScanActive ? "Wird eingelesen …" : "Neu einlesen", a: "rescan" }, { t: "DJ-Modus", a: "dj" }, { t: "Beenden", a: "quit" }]
+                model: [{ t: "Quelle wählen", a: "source" }, { t: Mixxx.PcSync.serverAvailable ? "Handy verbinden" : (Mixxx.PcSync.paired ? "PC-Sync" : "Mit PC verbinden"), a: "sync" }, { t: "Musikordner", a: "folders" }, { t: Mixxx.Library.libraryScanActive ? "Wird eingelesen …" : "Neu einlesen", a: "rescan" }, { t: "DJ-Modus", a: "dj" }, { t: "Beenden", a: "quit" }]
 
                 Rectangle {
                     required property var modelData
@@ -982,6 +1169,8 @@ Rectangle {
                             const a = parent.modelData.a;
                             if (a === "dj")
                                 AdvSettings.playerMode = false;
+                            else if (a === "sync")
+                                syncDialog.open();
                             else if (a === "folders")
                                 folderDialog.openList();
                             else if (a === "rescan") {
@@ -1023,6 +1212,12 @@ Rectangle {
         background: Rectangle {
             color: "#26262e"
             radius: Math.round(root.u * 0.6)
+
+            // Taps on free space of the popup stay in it (never reach the list below).
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
         }
 
         contentItem: Column {
@@ -1069,6 +1264,13 @@ Rectangle {
         }
     }
 
+    // ---- WLAN SYNC with FLXXX3 on the computer ----
+    DJ.PlayerSyncDialog {
+        id: syncDialog
+
+        player: root
+    }
+
     // ---- the question before the app closes (BACK at the top, menu > Beenden) ----
     Popup {
         id: quitDialog
@@ -1083,6 +1285,12 @@ Rectangle {
         background: Rectangle {
             color: "#22222a"
             radius: Math.round(root.u * 0.9)
+
+            // Taps on free space of the popup stay in it (never reach the list below).
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
         }
         Overlay.modal: Rectangle {
             color: "#b0000000"
@@ -1204,6 +1412,12 @@ Rectangle {
         background: Rectangle {
             color: "#22222a"
             radius: Math.round(root.u * 0.9)
+
+            // Taps on free space of the popup stay in it (never reach the list below).
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
         }
         Overlay.modal: Rectangle {
             color: "#b0000000"
@@ -1389,6 +1603,9 @@ Rectangle {
     Connections {
         // The scan of new folders ended: show the tracks it found.
         function onLibraryScanActiveChanged() {
+            // New or moved files: find the tracks of the computer among them again.
+            if (!Mixxx.Library.libraryScanActive && !Mixxx.PcSync.serverAvailable)
+                Mixxx.PcSync.rematch();
             if (!Mixxx.Library.libraryScanActive && root.visible && root.host && root.host.chosenSource === "TABLET")
                 Qt.callLater(() => root.selectTab(root.tab));
         }

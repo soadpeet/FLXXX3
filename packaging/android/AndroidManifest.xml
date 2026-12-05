@@ -23,7 +23,7 @@
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="FLXXX3"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        android:theme="@style/FlxAppTheme"
         android:requestLegacyExternalStorage="true"
         android:allowBackup="true"
         android:extractNativeLibs="true"
@@ -35,7 +35,7 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/FlxLauncherTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -99,9 +99,11 @@
                 android:name="android.app.background_running"
                 android:value="true" />
 
+          <!-- PLAYER mode: only the background colour of the player while Qt starts; the
+               FLXXX3 logo comes from the start screen of the app (MainWindow.qml). -->
           <meta-data
                 android:name="android.app.splash_screen_drawable"
-                android:value="@drawable/ic_launcher_foreground" />
+                android:value="@drawable/splash_player" />
 
           <meta-data
                 android:name="android.app.arguments"

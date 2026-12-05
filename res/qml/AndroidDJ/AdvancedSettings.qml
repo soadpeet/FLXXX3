@@ -175,7 +175,8 @@ Rectangle {
             width: areaView.width
 
             Repeater {
-                model: AdvSettings.areas
+                // SYNC (the phone fetches the Rekordbox collection) only on the computer.
+                model: Mixxx.PcSync.serverAvailable ? AdvSettings.areas.concat(["SYNC"]) : AdvSettings.areas
 
                 Btn {
                     required property string modelData
@@ -381,7 +382,192 @@ Rectangle {
                 color: "#8a8a8a"
                 font.pixelSize: root.u * 1.0
                 text: "Settings for this area follow."
-                visible: root.area !== "INFO" && root.area !== "ABOUT" && AdvSettings.inArea(root.area).length === 0
+                visible: root.area !== "INFO" && root.area !== "ABOUT" && root.area !== "SYNC" && AdvSettings.inArea(root.area).length === 0
+            }
+            // SYNC: the phone (FLXXX3 PLAYER mode) fetches the Rekordbox collection of this
+            // computer over the home network. rekordbox.xml is only read, never written.
+            Column {
+                id: syncPanel
+
+                // What rekordbox.xml contains (read when the area is opened).
+                property var xmlInfo: ({})
+                property int secondsLeft: 0
+
+                function refresh() {
+                    syncPanel.xmlInfo = Mixxx.PcSync.checkXml();
+                }
+
+                spacing: root.u * 0.7
+                visible: root.area === "SYNC"
+                width: settingsColumn.width
+
+                onVisibleChanged: {
+                    if (visible)
+                        syncPanel.refresh();
+                }
+
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: syncPanel.visible
+                    triggeredOnStart: true
+                    onTriggered: syncPanel.secondsLeft = Mixxx.PcSync.pairingSecondsLeft()
+                }
+                Row {
+                    spacing: root.u * 0.6
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#ffffff"
+                        font.pixelSize: root.u * 1.0
+                        text: "PHONE SYNC"
+                        width: root.u * 12
+                    }
+                    Btn {
+                        active: Mixxx.PcSync.serverEnabled
+                        text: "ON"
+                        onClicked: Mixxx.PcSync.serverEnabled = true
+                    }
+                    Btn {
+                        active: !Mixxx.PcSync.serverEnabled
+                        text: "OFF"
+                        onClicked: Mixxx.PcSync.serverEnabled = false
+                    }
+                }
+                Text {
+                    color: Mixxx.PcSync.serverRunning ? "#33ef6c" : (Mixxx.PcSync.serverEnabled ? "#e05050" : "#8a8a8a")
+                    font.pixelSize: root.u * 1.0
+                    text: Mixxx.PcSync.serverRunning ? "READY  ·  " + Mixxx.PcSync.computerName + "  ·  " + Mixxx.PcSync.addresses.join(", ") : (Mixxx.PcSync.serverEnabled ? "DOES NOT START: " + Mixxx.PcSync.serverError : "Switched off: phones cannot reach this computer.")
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    color: "#8a8a8a"
+                    font.pixelSize: root.u * 0.9
+                    text: "Windows asks once whether FLXXX3 may use the network: allow it for private networks."
+                    visible: Mixxx.PcSync.serverEnabled
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                }
+                // rekordbox.xml (File > Export Collection in xml format in rekordbox)
+                Text {
+                    color: "#ffffff"
+                    font.pixelSize: root.u * 1.0
+                    text: "REKORDBOX.XML"
+                }
+                Rectangle {
+                    border.color: xmlField.activeFocus ? "#27a8e0" : "#4a4a4a"
+                    color: "#101010"
+                    height: root.u * 2.6
+                    width: parent.width
+
+                    TextInput {
+                        id: xmlField
+
+                        anchors.fill: parent
+                        anchors.leftMargin: root.u * 0.6
+                        anchors.rightMargin: root.u * 0.6
+                        clip: true
+                        color: "#ffffff"
+                        font.pixelSize: root.u * 1.0
+                        selectByMouse: true
+                        text: Mixxx.PcSync.xmlPath
+                        verticalAlignment: TextInput.AlignVCenter
+
+                        onEditingFinished: {
+                            if (text !== Mixxx.PcSync.xmlPath) {
+                                Mixxx.PcSync.xmlPath = text;
+                                syncPanel.refresh();
+                            }
+                        }
+                    }
+                }
+                Row {
+                    spacing: root.u * 0.6
+
+                    Btn {
+                        text: "CHECK"
+                        onClicked: syncPanel.refresh()
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: syncPanel.xmlInfo.ok ? "#33ef6c" : "#e05050"
+                        font.pixelSize: root.u * 1.0
+                        text: syncPanel.xmlInfo.ok ? syncPanel.xmlInfo.tracks + " TRACKS, " + syncPanel.xmlInfo.playlists + " PLAYLISTS" : (syncPanel.xmlInfo.error || "")
+                        width: settingsColumn.width - root.u * 6
+                        wrapMode: Text.Wrap
+                    }
+                }
+                // Pairing: the code is valid for 5 minutes and for one phone.
+                Row {
+                    spacing: root.u * 0.8
+                    visible: Mixxx.PcSync.serverRunning
+
+                    Btn {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "PAIR A PHONE"
+                        onClicked: {
+                            Mixxx.PcSync.newPairingCode();
+                            syncPanel.secondsLeft = Mixxx.PcSync.pairingSecondsLeft();
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#ffffff"
+                        font.bold: true
+                        font.letterSpacing: root.u * 0.3
+                        font.pixelSize: root.u * 2.4
+                        text: syncPanel.secondsLeft > 0 && Mixxx.PcSync.pairingCode !== "" ? Mixxx.PcSync.pairingCode : ""
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#8a8a8a"
+                        font.pixelSize: root.u * 0.9
+                        text: syncPanel.secondsLeft > 0 && Mixxx.PcSync.pairingCode !== "" ? "Enter on the phone: PLAYER > ⋮ > Mit PC verbinden  (" + Math.floor(syncPanel.secondsLeft / 60) + ":" + String(syncPanel.secondsLeft % 60).padStart(2, "0") + ")" : ""
+                    }
+                }
+                Text {
+                    color: Mixxx.PcSync.connectedDevices.length > 0 ? "#33ef6c" : "#8a8a8a"
+                    font.pixelSize: root.u * 1.0
+                    text: Mixxx.PcSync.connectedDevices.length > 0 ? "CONNECTED NOW: " + Mixxx.PcSync.connectedDevices.join(", ") : "NO PHONE CONNECTED NOW"
+                    visible: Mixxx.PcSync.serverRunning && Mixxx.PcSync.pairedDevices.length > 0
+                }
+                Text {
+                    color: "#ffffff"
+                    font.pixelSize: root.u * 1.0
+                    text: "PAIRED PHONES"
+                    visible: Mixxx.PcSync.pairedDevices.length > 0
+                }
+                Repeater {
+                    model: Mixxx.PcSync.pairedDevices
+
+                    Row {
+                        required property var modelData
+
+                        spacing: root.u * 0.8
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#ffffff"
+                            elide: Text.ElideRight
+                            font.pixelSize: root.u * 1.0
+                            text: parent.modelData.name || "PHONE"
+                            width: root.u * 14
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#8a8a8a"
+                            font.pixelSize: root.u * 0.9
+                            text: "LAST SYNC  " + (parent.modelData.lastSeen ? String(parent.modelData.lastSeen).replace("T", " ").substring(0, 16) : "—")
+                            width: root.u * 18
+                        }
+                        Btn {
+                            danger: true
+                            text: "REMOVE"
+                            onClicked: Mixxx.PcSync.removeDevice(parent.modelData.id)
+                        }
+                    }
+                }
             }
             // INFO / DIAGNOSTICS (read only)
             Column {

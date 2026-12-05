@@ -50,6 +50,8 @@ Item {
     readonly property bool playerMode: AdvSettings.playerMode
     onPlayerModeChanged: {
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
+        if (Window.window && Window.window.setPlayerMode)
+            Window.window.setPlayerMode(root.playerMode);
         // Back in the DJ mode: the library of the DJ screens closed, as before.
         if (!root.playerMode) {
             browserIdle.stop();
@@ -291,6 +293,12 @@ Item {
     Component.onCompleted: {
         // PLAYER mode: upright on Android (the activity already starts so, see MainActivity).
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
+        // Computer: the music player in a normal window, the DJ view full screen (main.qml).
+        if (Window.window && Window.window.setPlayerMode)
+            Window.window.setPlayerMode(root.playerMode);
+        // Computer: starts the phone sync server if it is switched on (ADVANCED SETTINGS > SYNC).
+        if (Mixxx.PcSync.serverAvailable && Mixxx.PcSync.serverEnabled)
+            console.info("FLXXX3: phone sync ready:", Mixxx.PcSync.serverRunning);
         masterGainProxy.value = Math.pow(10, -(AdvSettings.values.headroom || 0) / 20);
         // Each deck zooms on its own (without this both waveforms use the zoom of deck 1).
         Mixxx.Config.waveformZoomSynchronization = false;
@@ -772,6 +780,10 @@ Item {
     DJ.TopBar {
         id: topBar
 
+        // PLAYER mode lies above: taps must not reach the DJ view (Qt hands taps to the
+        // tap handlers below a covering area too).
+        enabled: !root.playerMode
+
         height: root.topHeight
 
         anchors {
@@ -861,6 +873,8 @@ Item {
     // Waveforms of both decks stacked on the left, FX panel on the right.
     Item {
         id: waveArea
+
+        enabled: !root.playerMode
 
         // CDJ view with 4 decks: also over the lower deck panels (two fingers zoom there too).
         height: root.cdjView && root.fourDecks ? root.cdjPanelHeight + 2 + root.waveformHeight * 2
@@ -1159,6 +1173,8 @@ Item {
     Row {
         id: hotcueBand
 
+        enabled: !root.playerMode
+
         height: root.hotcueHeight
         spacing: 2
         visible: !root.fxPresetMode && !root.xdjFour
@@ -1201,6 +1217,8 @@ Item {
     }
     Grid {
         id: deckRow
+
+        enabled: !root.playerMode
 
         // XDJ view: from below the hotcues to the bottom edge. CDJ view: tall panels from the
         // top bar to the hotcues; the waveforms lie over their middle part. 4 decks: 2 x 2
@@ -1484,6 +1502,8 @@ Item {
     // Ready = at least 2 s, the controller found (or 6 s over), the first effect
     // loaded. There is no artificial waiting beyond that.
     property bool appReady: false
+    // Start screen: the logo also fits on an upright phone screen (PLAYER mode).
+    readonly property int splashLogoSize: Math.round(Math.min(root.height * 0.14, root.width * 0.15))
     property int startupElapsed: 0
     readonly property bool startupControllerOk: Mixxx.DeviceStatus.controllerConnected || root.startupElapsed >= 6000
     readonly property bool startupEffectOk: {
@@ -1497,14 +1517,18 @@ Item {
 
         onTriggered: {
             root.startupElapsed += 250;
-            if (root.startupElapsed >= 2000 && root.startupControllerOk &&
+            // PLAYER mode needs neither the controller nor the effects.
+            if (root.playerMode && root.startupElapsed >= 1200)
+                root.appReady = true;
+            else if (root.startupElapsed >= 2000 && root.startupControllerOk &&
                     (root.startupEffectOk || root.startupElapsed >= 8000))
                 root.appReady = true;
         }
     }
     Rectangle {
         anchors.fill: parent
-        color: "#0b0f14"
+        // PLAYER mode: the colours of the music player.
+        color: root.playerMode ? "#101014" : "#0b0f14"
         opacity: root.appReady ? 0.0 : 1.0
         visible: opacity > 0
         z: 10000
@@ -1524,30 +1548,30 @@ Item {
                     color: "#ffffff"
                     font.bold: true
                     font.letterSpacing: 4
-                    font.pixelSize: Math.round(root.height * 0.14)
+                    font.pixelSize: root.splashLogoSize
                     text: "FL"
                 }
                 Text {
-                    color: "#27a8e0"
+                    color: root.playerMode ? "#ff7a2f" : "#27a8e0"
                     font.bold: true
                     font.letterSpacing: 4
-                    font.pixelSize: Math.round(root.height * 0.14)
+                    font.pixelSize: root.splashLogoSize
                     text: "XXX"
                 }
                 Text {
                     color: "#ffffff"
                     font.bold: true
                     font.letterSpacing: 4
-                    font.pixelSize: Math.round(root.height * 0.14)
+                    font.pixelSize: root.splashLogoSize
                     text: "3"
                 }
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: "#8a8a8a"
-                font.pixelSize: Math.round(root.height * 0.035)
-                text: root.startupControllerOk ? (root.startupEffectOk ? "Starting ..." : "Loading effects ...")
-                                               : "Looking for the controller ..."
+                font.pixelSize: Math.round(Math.min(root.height * 0.035, root.width * 0.045))
+                text: root.playerMode ? "Musik wird geladen …" : (root.startupControllerOk ? (root.startupEffectOk ? "Starting ..." : "Loading effects ...")
+                                               : "Looking for the controller ...")
             }
         }
         // Touches do not get through while the start screen is visible.

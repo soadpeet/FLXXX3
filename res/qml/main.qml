@@ -15,6 +15,16 @@ ApplicationWindow {
     readonly property bool isMobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
     readonly property int designWidth: 1792
     readonly property int designHeight: 1008
+    // Desktop: the music player (PLAYER mode) runs in a normal window, the DJ view full screen.
+    // Set by the FLXXX3 main window (AndroidDJ/MainWindow.qml) when PLAYER mode changes. The
+    // settings are not read here: this file is loaded before the settings exist.
+    property bool desktopPlayer: false
+    function setPlayerMode(on) {
+        if (isMobile || on === root.desktopPlayer)
+            return;
+        root.desktopPlayer = on;
+        root.updateVisibility();
+    }
 
     color: Theme.backgroundColor
     // Android / iOS: no size here, the system lays the window over the whole screen and gives it
@@ -22,8 +32,8 @@ ApplicationWindow {
     // landscape size after the turn (only a part of the window was on the screen).
     menuBar: content.item ? content.item.menuBar : null
     // The FLXXX3 interface on the desktop needs room for two decks side by side.
-    minimumHeight: isMobile ? 0 : (Mixxx.Product.ui ? 560 : 300)
-    minimumWidth: isMobile ? 0 : (Mixxx.Product.ui ? 960 : 680)
+    minimumHeight: isMobile ? 0 : (desktopPlayer ? 480 : (Mixxx.Product.ui ? 560 : 300))
+    minimumWidth: isMobile ? 0 : (desktopPlayer ? 400 : (Mixxx.Product.ui ? 960 : 680))
     visible: true
     onWidthChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
     onHeightChanged: if (isMobile) console.info("FLXXX3 window size", width, "x", height, "screen", Screen.width, "x", Screen.height)
@@ -49,6 +59,11 @@ ApplicationWindow {
             const target = screens[Math.max(0, Math.min(wanted, screens.length) - 1)];
             if (target) {
                 root.screen = target;
+                if (root.desktopPlayer) {
+                    // The music player: a normal, maximized window (taskbar and title stay).
+                    root.visibility = Window.Maximized;
+                    return;
+                }
                 root.x = target.virtualX;
                 root.y = target.virtualY;
             }
