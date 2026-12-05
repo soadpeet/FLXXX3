@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"  />
     <uses-permission android:name="android.permission.USB_PERMISSION"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- PLAYER mode: the music player as a media app (note in the status bar, small player in
+         the notifications, keeps playing in the background). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"  />
 
     <supports-screens
@@ -30,10 +34,11 @@
         android:fullBackupOnly="false">
         <!-- The icon starts this one: it puts the app on the monitor chosen in ADVANCED SETTINGS >
              START (before anything of the app runs) and starts MainActivity there. -->
+        <!-- Not excludeFromRecents: this activity is the root of the task of the app, and the
+             flag hid the whole app from the recent apps (gone after HOME, started anew). -->
         <activity
             android:name="de.biggo.flxxx3.LauncherActivity"
             android:exported="true"
-            android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/FlxLauncherTheme">
             <intent-filter>
@@ -116,6 +121,12 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- PLAYER mode: see PlayerService.java. -->
+        <service
+            android:name="de.biggo.flxxx3.PlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -304,6 +304,7 @@ QVariantMap QmlLibraryTrackListModel::rowInfo(int row) const {
     info.insert(QStringLiteral("album"), text(QStringLiteral("album")));
     info.insert(QStringLiteral("genre"), text(QStringLiteral("genre")));
     info.insert(QStringLiteral("keyText"), text(QStringLiteral("key")));
+    info.insert(QStringLiteral("bpm"), text(QStringLiteral("bpm")).toDouble());
     info.insert(QStringLiteral("duration"), seconds);
     info.insert(QStringLiteral("year"), text(QStringLiteral("year")));
     info.insert(QStringLiteral("comment"), text(QStringLiteral("comment")));

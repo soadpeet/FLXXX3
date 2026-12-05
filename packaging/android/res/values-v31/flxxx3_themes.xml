@@ -2,7 +2,7 @@
 <!-- Android 12+: the start screen of the system shows no app icon, only the dark background;
      the FLXXX3 logo comes from the app itself (blue in the DJ view, orange in PLAYER mode). -->
 <resources>
-    <color name="flx_start_background">#101014</color>
+    <color name="flx_start_background">#000000</color>
     <style name="FlxAppTheme" parent="@android:style/Theme.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">@color/flx_start_background</item>
         <item name="android:windowSplashScreenBackground">@color/flx_start_background</item>

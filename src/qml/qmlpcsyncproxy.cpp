@@ -136,11 +136,11 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
     loadClient();
     loadLibrary();
     if (!serverAvailable()) {
+        // The phone asks the computer only while the sync page is open (setWatching), it is
+        // not connected all the time.
         m_pPingTimer = new QTimer(this);
         m_pPingTimer->setInterval(kPingSeconds * 1000);
         connect(m_pPingTimer, &QTimer::timeout, this, &QmlPcSyncProxy::ping);
-        m_pPingTimer->start();
-        QTimer::singleShot(1500, this, &QmlPcSyncProxy::ping);
         // Files may have been added or moved since the last sync: find the tracks again
         // once the library is up.
         QTimer::singleShot(15000, this, &QmlPcSyncProxy::rematch);
@@ -163,7 +163,58 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         if (m_serverEnabled) {
             startServer();
         }
+        // The own collection for the music player (source "rekordbox").
+        QTimer::singleShot(2000, this, &QmlPcSyncProxy::loadLocalCollection);
     }
+}
+
+void QmlPcSyncProxy::loadLocalCollection() {
+    if (!serverAvailable()) {
+        return;
+    }
+    const QFileInfo info(xmlPath());
+    if (!info.exists()) {
+        if (!m_library.isEmpty()) {
+            m_library = QJsonObject();
+            m_matches.clear();
+            m_matched = m_ambiguous = m_missing = 0;
+            m_localXmlTime = QDateTime();
+            emit libraryChanged();
+        }
+        return;
+    }
+    if (info.absoluteFilePath() == m_localXmlPath && info.lastModified() == m_localXmlTime) {
+        return;
+    }
+    QString error;
+    const QJsonObject library = readXml(&error);
+    if (!error.isEmpty()) {
+        kLogger.warning() << "rekordbox.xml cannot be read for the player:" << error;
+        return;
+    }
+    m_localXmlPath = info.absoluteFilePath();
+    m_localXmlTime = info.lastModified();
+    m_library = library;
+    m_matches.clear();
+    m_matched = m_ambiguous = m_missing = 0;
+    // On the computer the paths in rekordbox.xml are the files themselves.
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        QVariantMap match;
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            match.insert(QStringLiteral("url"), QUrl::fromLocalFile(path).toString());
+            match.insert(QStringLiteral("match"), QStringLiteral("path"));
+            ++m_matched;
+        } else {
+            match.insert(QStringLiteral("match"), QStringLiteral("missing"));
+            ++m_missing;
+        }
+        m_matches.insert(track.value(QStringLiteral("id")).toString(), match);
+    }
+    kLogger.warning() << "Own rekordbox collection:" << trackCount() << "tracks," << m_matched
+                      << "files found," << m_missing << "missing";
+    emit libraryChanged();
 }
 
 QmlPcSyncProxy::~QmlPcSyncProxy() {
@@ -386,6 +437,7 @@ void QmlPcSyncProxy::setXmlPath(const QString& path) {
     }
     s_pConfig->setValue(kXmlKey, QDir::fromNativeSeparators(clean));
     emit serverChanged();
+    loadLocalCollection();
 }
 
 QVariantMap QmlPcSyncProxy::checkXml() const {
@@ -815,7 +867,7 @@ void QmlPcSyncProxy::discover() {
     }
     if (m_pSearch->state() != QAbstractSocket::BoundState &&
             !m_pSearch->bind(QHostAddress::AnyIPv4, 0)) {
-        setStatus(QStringLiteral("Suche nicht möglich: ") + m_pSearch->errorString(), false);
+        setStatus(QStringLiteral("Search not possible: ") + m_pSearch->errorString(), false);
         return;
     }
     m_found.clear();
@@ -895,7 +947,7 @@ void QmlPcSyncProxy::pair(const QString& host, const QString& code, const QStrin
     const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("code"), code.trimmed()},
                                                   {QStringLiteral("device"), deviceName}})
                                     .toJson(QJsonDocument::Compact);
-    setStatus(QStringLiteral("Kopple …"), true);
+    setStatus(QStringLiteral("Pairing …"), true);
     QNetworkReply* pReply = m_pNetwork->post(request, body);
     connect(pReply, &QNetworkReply::finished, this, [this, pReply, cleanHost, port]() {
         pReply->deleteLater();
@@ -908,21 +960,21 @@ void QmlPcSyncProxy::pair(const QString& host, const QString& code, const QStrin
             m_pcName = answer.value(QStringLiteral("pc")).toString();
             saveClient();
             m_pcOnline = true;
-            setStatus(QStringLiteral("Gekoppelt mit ") + m_pcName, false);
+            setStatus(QStringLiteral("Paired with ") + m_pcName, false);
             sync();
             return;
         }
         QString message;
         const QString error = answer.value(QStringLiteral("error")).toString();
         if (error == QLatin1String("wrong code")) {
-            message = QStringLiteral("Falscher Code");
+            message = QStringLiteral("Wrong code");
         } else if (error == QLatin1String("no code")) {
-            message = QStringLiteral("Am PC zuerst einen Code anzeigen lassen");
+            message = QStringLiteral("Show a code on the PC first");
         } else if (code == 0) {
-            message = QStringLiteral("PC nicht erreichbar (") + pReply->errorString() +
+            message = QStringLiteral("PC not reachable (") + pReply->errorString() +
                     QStringLiteral(")");
         } else {
-            message = QStringLiteral("Kopplung fehlgeschlagen (") + QString::number(code) +
+            message = QStringLiteral("Pairing failed (") + QString::number(code) +
                     QStringLiteral(")");
         }
         setStatus(message, false);
@@ -931,7 +983,7 @@ void QmlPcSyncProxy::pair(const QString& host, const QString& code, const QStrin
 
 void QmlPcSyncProxy::sync() {
     if (m_token.isEmpty() || m_host.isEmpty()) {
-        setStatus(QStringLiteral("Nicht gekoppelt"), false);
+        setStatus(QStringLiteral("Not paired"), false);
         return;
     }
     if (!m_pNetwork) {
@@ -940,14 +992,14 @@ void QmlPcSyncProxy::sync() {
     QNetworkRequest request(QUrl(QStringLiteral("http://%1:%2/flxxx3/library").arg(m_host).arg(m_port)));
     request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
     request.setTransferTimeout(30000);
-    setStatus(QStringLiteral("Hole die Sammlung vom PC …"), true);
+    setStatus(QStringLiteral("Getting the collection from the PC …"), true);
     QNetworkReply* pReply = m_pNetwork->get(request);
     connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
         pReply->deleteLater();
         const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray data = pReply->readAll();
         if (code == 401) {
-            setStatus(QStringLiteral("Der PC kennt dieses Gerät nicht mehr: neu koppeln"), false);
+            setStatus(QStringLiteral("The PC no longer knows this device: pair again"), false);
             return;
         }
         if (code != 200) {
@@ -956,16 +1008,16 @@ void QmlPcSyncProxy::sync() {
                                           .value(QStringLiteral("error"))
                                           .toString();
             setStatus(code == 0
-                            ? QStringLiteral("PC nicht erreichbar. Läuft FLXXX3 dort mit "
-                                             "eingeschaltetem SYNC?")
-                            : QStringLiteral("Fehler vom PC: ") + error,
+                            ? QStringLiteral("PC not reachable. Is FLXXX3 running there "
+                                             "with SYNC on?")
+                            : QStringLiteral("Error from the PC: ") + error,
                     false);
             return;
         }
         QJsonParseError parseError;
         const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
         if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-            setStatus(QStringLiteral("Antwort des PCs unlesbar"), false);
+            setStatus(QStringLiteral("Answer from the PC unreadable"), false);
             return;
         }
         m_library = doc.object();
@@ -977,7 +1029,7 @@ void QmlPcSyncProxy::sync() {
         match();
         saveLibrary();
         saveClient();
-        setStatus(QStringLiteral("Fertig: %1 Titel, %2 Playlists")
+        setStatus(QStringLiteral("Done: %1 tracks, %2 playlists")
                           .arg(trackCount())
                           .arg(playlistCount()),
                 false);
@@ -1010,6 +1062,22 @@ void QmlPcSyncProxy::ping() {
             emit clientChanged();
         }
     });
+}
+
+void QmlPcSyncProxy::setWatching(bool watching) {
+    if (!m_pPingTimer) {
+        return;
+    }
+    if (watching) {
+        ping();
+        m_pPingTimer->start();
+    } else {
+        m_pPingTimer->stop();
+        if (m_pcOnline) {
+            m_pcOnline = false;
+            emit clientChanged();
+        }
+    }
 }
 
 void QmlPcSyncProxy::unpair() {

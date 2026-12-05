@@ -291,6 +291,9 @@ Item {
         target: brightnessProxy
     }
     Component.onCompleted: {
+        // Start mode: the controller is already there.
+        if (Mixxx.DeviceStatus.controllerConnected)
+            root.applyStartMode(true);
         // PLAYER mode: upright on Android (the activity already starts so, see MainActivity).
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
         // Computer: the music player in a normal window, the DJ view full screen (main.qml).
@@ -1505,6 +1508,34 @@ Item {
     // Start screen: the logo also fits on an upright phone screen (PLAYER mode).
     readonly property int splashLogoSize: Math.round(Math.min(root.height * 0.14, root.width * 0.15))
     property int startupElapsed: 0
+    // ---- start mode (player settings > Start): DJ view or music player, chosen separately
+    // for a start with and without a DJ controller ("dj", "player", "last" = as left). The
+    // controller is waited for up to 6 s; it may also show up a little later than the window.
+    property bool startModeDone: false
+    function applyStartMode(withMixer) {
+        if (root.startModeDone)
+            return;
+        root.startModeDone = true;
+        const mode = Mixxx.Config.androidSetting(withMixer ? "start_mode_mixer" : "start_mode_nomixer", withMixer ? "dj" : "last");
+        if (mode === "dj")
+            AdvSettings.playerMode = false;
+        else if (mode === "player")
+            AdvSettings.playerMode = true;
+    }
+    Connections {
+        function onChanged() {
+            if (!root.startModeDone && Mixxx.DeviceStatus.controllerConnected)
+                root.applyStartMode(true);
+        }
+
+        target: Mixxx.DeviceStatus
+    }
+    Timer {
+        interval: 6000
+        running: !root.startModeDone
+
+        onTriggered: root.applyStartMode(Mixxx.DeviceStatus.controllerConnected)
+    }
     readonly property bool startupControllerOk: Mixxx.DeviceStatus.controllerConnected || root.startupElapsed >= 6000
     readonly property bool startupEffectOk: {
         const slot = Mixxx.EffectsManager.getEffectSlot(1, 1);

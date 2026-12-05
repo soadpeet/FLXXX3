@@ -19,48 +19,156 @@ Rectangle {
     readonly property bool wide: width > height * 1.1
     readonly property var info: player.current || ({})
 
+    // The keyboard was closed (Android BACK): editing ends and the comment is saved.
+    Connections {
+        function onVisibleChanged() {
+            if (!Qt.inputMethod.visible && root.editing && root.touchKeyboard)
+                keyboardGone.restart();
+        }
+
+        target: Qt.inputMethod
+    }
+    // Short delay: the keyboard is hidden for a moment while it changes its layout.
+    Timer {
+        id: keyboardGone
+
+        interval: 250
+        onTriggered: {
+            if (!Qt.inputMethod.visible)
+                root.finishComment(true);
+        }
+    }
     // Leaving the screen saves the comment.
     Connections {
         function onNowPlayingOpenChanged() {
-            if (!root.player.nowPlayingOpen && commentField.activeFocus)
-                root.finishComment();
+            if (!root.player.nowPlayingOpen && root.editing)
+                root.finishComment(true);
+            if (!root.player.nowPlayingOpen)
+                root.closeInfo();
         }
 
         target: root.player
     }
     // The screen follows the finger when swiping down.
     readonly property bool dragging: swipe.active
-    readonly property real dragOffset: swipe.active ? Math.max(0, swipe.translation.y) : 0
-    // Comment editing: the track it belongs to, and how far the screen moves up so that
-    // the comment stays above the keyboard.
+    readonly property real dragOffset: swipe.active ? Math.max(0, swipe.lastY) : 0
+    // Comment editing happens right in the comment field. While editing, the cover, stars,
+    // waveform and buttons step aside and the field moves up under the title, so the keyboard
+    // never covers what is typed. Hiding the keyboard (Android BACK), ENTER or a tap elsewhere
+    // saves. `editTrack`: the track the comment belongs to.
     property var editTrack: null
-    property real editShift: 0
-
-    function finishComment() {
-        commentField.focus = false;
-        root.forceActiveFocus();
+    property bool editing: false
+    // Quick sketch of the waveform of the current track (until the real one is there).
+    property var sketchLevels: []
+    property string sketchUrl: ""
+    readonly property string currentUrl: root.player.current ? String(root.player.current.url || "") : ""
+    onCurrentUrlChanged: {
+        root.sketchLevels = [];
+        root.sketchUrl = root.currentUrl;
+        if (root.currentUrl !== "")
+            Mixxx.TrackNotes.sketch(root.currentUrl, 200);
     }
-    function saveComment() {
-        root.editShift = 0;
+    onSketchLevelsChanged: {
+        sketchCanvas.requestPaint();
+        playedCanvas.requestPaint();
+    }
+
+    Connections {
+        function onSketchReady(url, levels) {
+            if (url === root.sketchUrl)
+                root.sketchLevels = levels;
+        }
+
+        target: Mixxx.TrackNotes
+    }
+    // Phones and tablets type with the screen keyboard (closing it ends the editing).
+    readonly property bool touchKeyboard: Qt.platform.os === "android" || Qt.platform.os === "ios"
+
+    // The field being edited ("comment", "genre", "title", "artist", "album") and its text item.
+    property string editName: ""
+    property var editItem: null
+    function startEdit(name, item) {
+        root.editTrack = root.player.current;
+        if (!root.editTrack)
+            return;
+        // First editing (the Binding of the field lets go of the text), then the text.
+        root.editName = name;
+        root.editItem = item;
+        root.editing = true;
+        item.text = root.player.fieldOf(root.editTrack, name);
+        item.cursorPosition = item.length;
+        item.forceActiveFocus();
+        Qt.inputMethod.show();
+    }
+    function finishComment(save) {
+        if (!root.editing)
+            return;
+        Qt.inputMethod.commit();
+        const item = root.editItem;
+        const name = root.editName;
+        const text = item ? item.text.trim() : "";
+        root.editing = false;
+        root.editName = "";
+        root.editItem = null;
+        if (item)
+            item.focus = false;
         Qt.inputMethod.hide();
+        root.forceActiveFocus();
         const track = root.editTrack;
         root.editTrack = null;
-        if (!track)
+        if (save && track && item)
+            root.saveField(track, name, text);
+    }
+    function saveField(track, name, text) {
+        if (text === root.player.fieldOf(track, name))
             return;
-        const text = commentField.text.trim();
-        const current = root.player.current;
-        if (current && current.url === track.url) {
-            if (text !== root.player.comment)
-                root.player.setComment(text);
+        if (name !== "comment") {
+            Mixxx.TrackNotes.setField(track, name, text);
             return;
         }
-        // The track changed while editing: the comment still goes to its own track.
+        // The comment goes to its own track, also when the track changed while editing.
         const old = Mixxx.TrackNotes.note(track.url);
         const rating = old && old.rating !== undefined ? old.rating : (track.rating || 0);
         Mixxx.TrackNotes.setNote(track, rating, text);
     }
+    // ---- the info page: all infos of the track ----
+    property bool infoOpen: false
+    property var infoTrack: null
+    function openInfo() {
+        if (root.editing)
+            root.finishComment(true);
+        root.infoTrack = root.player.current;
+        if (root.infoTrack)
+            root.infoOpen = true;
+    }
+    // Saves what was changed (also when the page is left with BACK or swiping).
+    function closeInfo() {
+        if (!root.infoTrack)
+            return;
+        Qt.inputMethod.commit();
+        const track = root.infoTrack;
+        for (let i = 0; i < infoRepeater.count; ++i) {
+            const item = infoRepeater.itemAt(i);
+            if (track && item)
+                root.saveField(track, item.fieldId, item.editText.trim());
+        }
+        Qt.inputMethod.hide();
+        root.infoTrack = null;
+        root.infoOpen = false;
+    }
+    onInfoOpenChanged: {
+        if (!root.infoOpen && root.infoTrack)
+            root.closeInfo();
+    }
+    function shows(id) {
+        return root.player.showSong.indexOf(id) >= 0;
+    }
+    function fieldName(id) {
+        const f = root.player.editFields.find(x => x.id === id);
+        return f ? f.t : id;
+    }
 
-    color: Qt.darker(player.accent, 5.5)
+    color: player.bg
 
     Mixxx.ControlProxy { id: positionProxy; group: "[Channel1]"; key: "playposition" }
     Mixxx.ControlProxy { id: durationProxy; group: "[Channel1]"; key: "duration" }
@@ -73,19 +181,29 @@ Rectangle {
         anchors.fill: parent
 
         onPressed: {
-            if (commentField.activeFocus)
-                root.finishComment();
+            if (root.editing)
+                root.finishComment(true);
         }
     }
     // Swipe down: back to the library.
     DragHandler {
         id: swipe
 
+        // The way down so far. The translation of the handler is already 0 when it ends.
+        property real lastY: 0
+
+        onActiveTranslationChanged: {
+            if (active)
+                lastY = activeTranslation.y;
+        }
+
         target: null
         xAxis.enabled: false
 
         onActiveChanged: {
-            if (!active && translation.y > root.u * 2.5)
+            if (active)
+                lastY = 0;
+            else if (lastY > root.u * 2.5)
                 root.player.nowPlayingOpen = false;
         }
     }
@@ -100,6 +218,7 @@ Rectangle {
             left: parent.left
             right: parent.right
             top: parent.top
+            topMargin: root.player.topInset
         }
 
         // Grip: shows that the screen can be swiped down.
@@ -147,7 +266,7 @@ Rectangle {
                     color: "#ffffff"
                     font.pixelSize: Math.round(root.f * 0.85)
                     font.weight: Font.DemiBold
-                    text: "Bibliothek"
+                    text: "Library"
                 }
             }
             TapHandler {
@@ -158,53 +277,93 @@ Rectangle {
             }
         }
         Text {
+            id: queueText
+
             color: "#c8c8d0"
             font.pixelSize: Math.round(root.f * 0.8)
             text: root.player.queue.length > 0 ? (root.player.queueIndex + 1) + " / " + root.player.queue.length : ""
 
             anchors {
-                right: parent.right
-                rightMargin: Math.round(root.u * 1.0)
+                right: infoButton.left
+                rightMargin: Math.round(root.u * 0.9)
                 verticalCenter: libraryButton.verticalCenter
+            }
+        }
+        // All infos of the track: see and change them.
+        Rectangle {
+            id: infoButton
+
+            color: infoTap.pressed ? "#33ffffff" : "#1fffffff"
+            height: Math.round(root.u * 2.3)
+            radius: height / 2
+            visible: !!root.player.current
+            width: infoText.implicitWidth + Math.round(root.u * 1.6)
+
+            anchors {
+                right: parent.right
+                rightMargin: Math.round(root.u * 0.7)
+                verticalCenter: libraryButton.verticalCenter
+            }
+            Text {
+                id: infoText
+
+                anchors.centerIn: parent
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 0.85)
+                font.weight: Font.DemiBold
+                text: "Infos"
+            }
+            TapHandler {
+                id: infoTap
+
+                margin: Math.round(root.u * 0.4)
+                onTapped: root.openInfo()
             }
         }
     }
 
-    // ---- cover ----
+    // ---- cover: big, with title and artist in it ----
     Rectangle {
         id: cover
 
-        transform: Translate {
-            y: -root.editShift
-
-            Behavior on y {
-                NumberAnimation {
-                    duration: 180
-                    easing.type: Easing.OutCubic
-                }
-            }
-        }
-
+        readonly property bool hasImage: coverImage.status === Image.Ready
         readonly property real size: root.wide
-                ? Math.min(root.height - top.height - 2 * root.u, root.width * 0.42)
-                : Math.min(root.width - 4 * root.u, root.height * 0.4)
+                ? Math.min(root.height - top.y - top.height - 2 * root.u, root.width * 0.42)
+                : Math.max(root.u * 8, Math.min(root.width - 0.8 * root.u,
+                    root.height - top.y - top.height - panel.height - controls.height - root.player.navInset - 4 * root.u))
 
+        // A light frame.
+        border.color: "#2c2c34"
+        border.width: Math.max(1, Math.round(root.u * 0.08))
         clip: true
-        color: root.player.accent
+        color: root.player.bg
         height: size
+        visible: !root.editing
         radius: Math.round(root.u * 0.8)
         width: size
         x: root.wide ? Math.round(root.u * 2) : Math.round((root.width - size) / 2)
-        y: top.height + (root.wide ? Math.round((root.height - top.height - size) / 2) - root.u : Math.round(root.u * 0.4))
+        y: top.y + top.height + (root.wide ? Math.round((root.height - top.y - top.height - size) / 2) - root.u : Math.round(root.u * 0.2))
 
-        // Without a cover: the first letter on the colour of the track.
-        Text {
+        // Without a cover: the FLXXX3 sign on the dark background.
+        Row {
             anchors.centerIn: parent
-            color: Qt.darker(root.player.accent, 2.2)
-            font.pixelSize: Math.round(cover.size * 0.42)
-            font.weight: Font.Bold
-            text: String(root.info.title || "").trim().charAt(0).toUpperCase()
-            visible: coverImage.status !== Image.Ready
+            anchors.verticalCenterOffset: -Math.round(cover.size * 0.1)
+            opacity: 0.35
+            visible: !cover.hasImage
+
+            Repeater {
+                model: [{ t: "FL", c: "#ffffff" }, { t: "XXX", c: "#27a8e0" }, { t: "3", c: "#ffffff" }]
+
+                Text {
+                    required property var modelData
+
+                    color: modelData.c
+                    font.bold: true
+                    font.letterSpacing: Math.round(cover.size * 0.012)
+                    font.pixelSize: Math.round(cover.size * 0.15)
+                    text: modelData.t
+                }
+            }
         }
         Image {
             id: coverImage
@@ -215,64 +374,152 @@ Rectangle {
             source: root.info.cover || ""
             sourceSize: Qt.size(600, 600)
         }
+        // The light frame also over a cover picture.
+        Rectangle {
+            anchors.fill: parent
+            border.color: cover.border.color
+            border.width: cover.border.width
+            color: "transparent"
+            radius: cover.radius
+            z: 2
+        }
+        // Title and artist at the bottom of the picture, on a dark shade.
+        Rectangle {
+            anchors.bottom: parent.bottom
+            height: titleColumn.height + Math.round(root.u * 2.2)
+            width: parent.width
+
+            gradient: Gradient {
+                GradientStop { color: "#00000000"; position: 0.0 }
+                GradientStop { color: cover.hasImage ? "#d9000000" : "#00000000"; position: 0.55 }
+            }
+        }
+        // Key and BPM at the bottom right of the picture.
+        Column {
+            id: keyBpmColumn
+
+            readonly property string keyText: root.shows("key") ? root.player.keyTextOf(root.info) : ""
+            readonly property real bpm: bpmProxy.value > 0 ? bpmProxy.value : (root.info.bpm || 0)
+
+            spacing: Math.round(root.u * 0.1)
+            visible: keyText !== "" || (root.shows("bpm") && bpm > 0)
+
+            anchors {
+                bottom: parent.bottom
+                bottomMargin: Math.round(root.u * 1.0)
+                right: parent.right
+                rightMargin: Math.round(root.u * 1.1)
+            }
+            Text {
+                anchors.right: parent.right
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 1.3)
+                font.weight: Font.Bold
+                text: keyBpmColumn.keyText
+                visible: text !== ""
+            }
+            Text {
+                anchors.right: parent.right
+                color: "#d4d4dc"
+                font.pixelSize: Math.round(root.f * 0.92)
+                text: Math.round(keyBpmColumn.bpm) + " BPM"
+                visible: root.shows("bpm") && keyBpmColumn.bpm > 0
+            }
+        }
+        Column {
+            id: titleColumn
+
+            spacing: Math.round(root.u * 0.15)
+
+            anchors {
+                bottom: parent.bottom
+                bottomMargin: Math.round(root.u * 1.0)
+                left: parent.left
+                leftMargin: Math.round(root.u * 1.1)
+                right: keyBpmColumn.visible ? keyBpmColumn.left : parent.right
+                rightMargin: Math.round(root.u * 1.1)
+            }
+            // What is shown follows the settings (⋮ > Utility).
+            Text {
+                color: "#ffffff"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 1.3)
+                font.weight: Font.Bold
+                maximumLineCount: 2
+                text: Mixxx.TrackNotes.revision >= 0 && root.shows("title") ? root.player.fieldOf(root.info, "title") : ""
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: "#d4d4dc"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.92)
+                text: Mixxx.TrackNotes.revision >= 0 && root.shows("artist") ? root.player.fieldOf(root.info, "artist") : ""
+                visible: text !== ""
+                width: parent.width
+            }
+            Text {
+                color: "#b4b4be"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.78)
+                text: {
+                    Mixxx.TrackNotes.revision;
+                    const parts = [];
+                    for (const id of ["album", "genre"]) {
+                        const v = root.shows(id) ? root.player.fieldOf(root.info, id) : "";
+                        if (v !== "")
+                            parts.push(v);
+                    }
+                    return parts.join("  ·  ");
+                }
+                visible: text !== ""
+                width: parent.width
+            }
+            Text {
+                color: "#9a9aa6"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.75)
+                text: {
+                    const parts = [];
+                    if (root.shows("duration") && durationProxy.value > 0)
+                        parts.push(root.player.timeText(durationProxy.value));
+                    return parts.join("  ·  ");
+                }
+                visible: text !== ""
+                width: parent.width
+            }
+        }
     }
 
     // ---- everything below (upright) or right of the cover (wide) ----
     Column {
         id: panel
 
-        transform: Translate {
-            y: -root.editShift
-
-            Behavior on y {
-                NumberAnimation {
-                    duration: 180
-                    easing.type: Easing.OutCubic
-                }
-            }
-        }
-
         spacing: Math.round(root.u * (root.wide ? 0.9 : 0.75))
-        width: root.wide ? root.width - cover.width - 6 * root.u : root.width - 3 * root.u
-        x: root.wide ? cover.x + cover.width + 2 * root.u : Math.round(1.5 * root.u)
-        y: root.wide ? Math.round((root.height - height) / 2) : cover.y + cover.height + Math.round(root.u * 1.0)
+        // More room between the stars and the waveform.
+        readonly property real gap: Math.round(root.u * 1.2)
+        width: root.wide && !root.editing ? root.width - cover.width - 6 * root.u : root.width - 3 * root.u
+        x: root.wide && !root.editing ? cover.x + cover.width + 2 * root.u : Math.round(1.5 * root.u)
+        y: root.editing ? top.y + top.height + Math.round(root.u * 0.6)
+                : root.wide ? top.y + top.height + Math.round(root.u * 1.0) : cover.y + cover.height + Math.round(root.u * 1.2)
 
-        // Title and artist, key and BPM.
-        Column {
-            spacing: Math.round(root.u * 0.2)
+        // While editing the comment the picture is away: the title stays in view.
+        Text {
+            color: "#ffffff"
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(root.f * 1.1)
+            font.weight: Font.Bold
+            text: root.player.fieldOf(root.info, "title")
+            visible: root.editing
             width: parent.width
-
-            Text {
-                color: "#ffffff"
-                elide: Text.ElideRight
-                font.pixelSize: Math.round(root.f * 1.35)
-                font.weight: Font.Bold
-                horizontalAlignment: root.wide ? Text.AlignLeft : Text.AlignHCenter
-                text: root.info.title || ""
-                width: parent.width
-            }
-            Text {
-                color: "#c8c8d0"
-                elide: Text.ElideRight
-                font.pixelSize: Math.round(root.f * 0.92)
-                horizontalAlignment: root.wide ? Text.AlignLeft : Text.AlignHCenter
-                text: {
-                    const parts = [];
-                    if (root.info.artist)
-                        parts.push(root.info.artist);
-                    if (root.info.keyText)
-                        parts.push(root.info.keyText);
-                    if (bpmProxy.value > 0)
-                        parts.push(Math.round(bpmProxy.value) + " BPM");
-                    return parts.join("  ·  ");
-                }
-                width: parent.width
-            }
         }
         // Stars: a tap sets them, a tap on the current number removes them. Sliding over
         // them sets the number under the finger when it is lifted.
         Row {
             id: starRow
+
+            visible: !root.editing && root.shows("rating")
 
             // While sliding: the number under the finger, otherwise -1.
             property int dragRating: -1
@@ -282,8 +529,10 @@ Rectangle {
                 return Math.max(0, Math.min(5, Math.ceil(x / (width / 5))));
             }
 
-            anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
+            // Centred upright, left on a wide screen (an anchor set back to undefined kept
+            // the old place).
             spacing: Math.round(root.u * 0.3)
+            x: root.wide ? 0 : Math.round((panel.width - width) / 2)
 
             DragHandler {
                 id: starSlide
@@ -327,8 +576,14 @@ Rectangle {
                 }
             }
         }
+        Item {
+            height: panel.gap
+            visible: !root.editing
+            width: 1
+        }
         // Waveform as seek bar: tap or drag jumps there.
         Column {
+            visible: !root.editing
             spacing: Math.round(root.u * 0.25)
             width: parent.width
 
@@ -336,11 +591,63 @@ Rectangle {
                 height: Math.round(root.u * 2.6)
                 width: parent.width
 
-                Skin.WaveformOverview {
+                // The waveform: a quick sketch of the track, there at once (the full analysis
+                // takes seconds). Played part in the colour of the track.
+                Canvas {
+                    id: sketchCanvas
+
+                    property color barColor: "#a4a4b0"
+
                     anchors.fill: parent
-                    backgroundColor: "transparent"
-                    group: "[Channel1]"
-                    visible: loadedProxy.value > 0
+                    visible: root.sketchLevels.length > 0
+
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.reset();
+                        const levels = root.sketchLevels;
+                        const n = levels.length;
+                        if (n === 0)
+                            return;
+                        ctx.fillStyle = barColor;
+                        const w = width / n;
+                        for (let i = 0; i < n; ++i) {
+                            const h = Math.max(2, levels[i] * height);
+                            ctx.fillRect(i * w, height - h, Math.max(1, w * 0.7), h);
+                        }
+                    }
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+                }
+                // The played part: the same bars, darker.
+                Item {
+                    clip: true
+                    height: parent.height
+                    visible: sketchCanvas.visible
+                    width: Math.round(parent.width * Math.max(0, Math.min(1, positionProxy.value)))
+
+                    Canvas {
+                        id: playedCanvas
+
+                        height: sketchCanvas.height
+                        width: sketchCanvas.width
+
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.reset();
+                            const levels = root.sketchLevels;
+                            const n = levels.length;
+                            if (n === 0)
+                                return;
+                            ctx.fillStyle = "#4a4a54";
+                            const w = width / n;
+                            for (let i = 0; i < n; ++i) {
+                                const h = Math.max(2, levels[i] * height);
+                                ctx.fillRect(i * w, height - h, Math.max(1, w * 0.7), h);
+                            }
+                        }
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                    }
                 }
                 MouseArea {
                     function seek(x) {
@@ -373,189 +680,459 @@ Rectangle {
                 }
             }
         }
-        // SHUFFLE, PREVIOUS, PLAY, NEXT, REPEAT
-        Item {
-            height: Math.round(root.u * 5.8)
+        // The comment when it is shown but not changed here (settings).
+        Text {
+            color: "#a6a6b0"
+            font.pixelSize: Math.round(root.f * 0.85)
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            text: root.player.fieldOf(root.info, "comment")
+            visible: !root.editing && root.shows("comment") && root.player.quickFields.indexOf("comment") < 0 && text !== ""
             width: parent.width
+            wrapMode: Text.Wrap
+        }
+        // Quick fields (settings, at most 3): a tap starts editing right here.
+        Repeater {
+            model: root.player.quickFields
 
-            Row {
-                anchors.centerIn: parent
-                spacing: Math.round(root.u * (root.wide ? 1.9 : 1.6))
+            Rectangle {
+                id: card
+
+                required property string modelData
+                readonly property bool active: root.editing && root.editName === modelData
+
+                border.color: active ? root.player.accent : "transparent"
+                border.width: 1
+                color: active ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
+                height: Math.max(Math.round(root.u * 3.2), cardColumn.height + Math.round(root.u * 0.9))
+                radius: Math.round(root.u * 0.6)
+                visible: !root.editing || active
+                width: parent.width
 
                 DJ.PlayerIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: root.player.shuffle ? root.player.accent : "#9a9aa3"
-                    height: Math.round(root.u * 2.0)
-                    name: "shuffle"
+                    id: editIcon
+
+                    color: root.player.accent
+                    height: Math.round(root.u * 1.1)
+                    name: "edit"
                     width: height
 
-                    TapHandler {
-                        margin: root.u * 0.5
-                        onTapped: root.player.shuffle = !root.player.shuffle
+                    anchors {
+                        left: parent.left
+                        leftMargin: Math.round(root.u * 0.8)
+                        verticalCenter: parent.verticalCenter
                     }
+                }
+                Column {
+                    id: cardColumn
+
+                    anchors {
+                        left: editIcon.right
+                        leftMargin: Math.round(root.u * 0.7)
+                        right: clearButton.visible ? clearButton.left : syncDot.left
+                        rightMargin: Math.round(root.u * 0.5)
+                        verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        color: "#8a8a96"
+                        font.pixelSize: Math.round(root.f * 0.62)
+                        text: root.fieldName(card.modelData)
+                        visible: root.player.quickFields.length > 1 || card.modelData !== "comment"
+                    }
+                    TextArea {
+                        id: field
+
+                        background: null
+                        bottomPadding: 0
+                        color: "#ffffff"
+                        font.pixelSize: Math.round(root.f * 0.9)
+                        inputMethodHints: Qt.ImhNoPredictiveText
+                        leftPadding: 0
+                        placeholderText: "Add " + root.fieldName(card.modelData).toLowerCase()
+                        placeholderTextColor: "#7a7a86"
+                        readOnly: !card.active
+                        rightPadding: 0
+                        topPadding: Math.round(root.u * 0.1)
+                        width: parent.width
+                        wrapMode: TextEdit.Wrap
+
+                        Keys.onReturnPressed: event => {
+                            if (event.modifiers & Qt.ShiftModifier) {
+                                event.accepted = false;
+                                return;
+                            }
+                            root.finishComment(true);
+                        }
+                        Keys.onEnterPressed: root.finishComment(true)
+                    }
+                }
+                // Keeps the shown text on the current track while not editing.
+                Binding {
+                    property: "text"
+                    target: field
+                    restoreMode: Binding.RestoreNone
+                    value: Mixxx.TrackNotes.revision >= 0 ? root.player.fieldOf(root.info, card.modelData) : ""
+                    when: !card.active
+                }
+                // Not editing: a tap anywhere on the field starts editing.
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !root.editing && !!root.player.current
+                    onClicked: root.startEdit(card.modelData, field)
                 }
                 DJ.PlayerIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#ffffff"
-                    height: Math.round(root.u * 2.6)
-                    name: "prev"
+                    id: clearButton
+
+                    color: "#c8c8d0"
+                    height: Math.round(root.u * 1.0)
+                    name: "close"
+                    visible: card.active && field.length > 0
                     width: height
 
+                    anchors {
+                        right: syncDot.left
+                        rightMargin: Math.round(root.u * 0.5)
+                        verticalCenter: parent.verticalCenter
+                    }
                     TapHandler {
-                        margin: root.u * 0.5
-                        onTapped: root.player.previous()
+                        margin: Math.round(root.u * 0.5)
+                        onTapped: field.clear()
                     }
                 }
+                // Changed in FLXXX3, not synchronised with the computer yet.
                 Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: playTap.pressed ? Qt.darker(root.player.accent, 1.2) : root.player.accent
-                    height: Math.round(root.u * 5.2)
+                    id: syncDot
+
+                    readonly property var n: root.player.note
+
+                    color: root.player.accent
+                    height: Math.round(root.u * 0.45)
                     radius: height / 2
+                    visible: root.player.hasNote && !n.synced && (card.modelData === "comment"
+                        ? n.comment !== n.baseComment : !!(n.fields && n.fields[card.modelData] !== undefined))
                     width: height
 
-                    DJ.PlayerIcon {
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: root.player.playing ? 0 : Math.round(root.u * 0.15)
-                        color: "#111111"
-                        height: Math.round(root.u * 2.4)
-                        name: root.player.playing ? "pause" : "play"
-                        width: height
-                    }
-                    TapHandler {
-                        id: playTap
-
-                        onTapped: root.player.togglePlay()
-                    }
-                }
-                DJ.PlayerIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#ffffff"
-                    height: Math.round(root.u * 2.6)
-                    name: "next"
-                    width: height
-
-                    TapHandler {
-                        margin: root.u * 0.5
-                        onTapped: root.player.next(false)
-                    }
-                }
-                DJ.PlayerIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: root.player.repeat ? root.player.accent : "#9a9aa3"
-                    height: Math.round(root.u * 2.0)
-                    name: "repeat"
-                    width: height
-
-                    TapHandler {
-                        margin: root.u * 0.5
-                        onTapped: root.player.repeat = !root.player.repeat
+                    anchors {
+                        right: parent.right
+                        rightMargin: Math.round(root.u * 0.8)
+                        verticalCenter: parent.verticalCenter
                     }
                 }
             }
         }
-        // The comment: edited right here. A tap starts, ENTER, a tap elsewhere or
-        // leaving the screen saves it.
-        Rectangle {
-            id: commentCard
+    }
 
-            border.color: commentField.activeFocus ? root.player.accent : "transparent"
-            border.width: 1
-            color: commentField.activeFocus ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.08)
-            height: Math.max(Math.round(root.u * 3.2), commentField.implicitHeight + Math.round(root.u * 0.8))
-            radius: Math.round(root.u * 0.6)
-            width: parent.width
+    // ---- SHUFFLE, PREVIOUS, PLAY, NEXT, REPEAT: at the bottom ----
+    Item {
+        id: controls
+
+        visible: !root.editing
+        height: Math.round(root.u * 5.8)
+        width: panel.width
+        x: panel.x
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: Math.round(root.u * 1.2) + root.player.navInset
+        }
+
+        Row {
+            anchors.centerIn: parent
+            spacing: Math.round(root.u * (root.wide ? 1.9 : 1.6))
 
             DJ.PlayerIcon {
-                id: editIcon
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.player.shuffle ? root.player.accent : "#9a9aa3"
+                height: Math.round(root.u * 2.0)
+                name: "shuffle"
+                width: height
 
-                color: root.player.accent
-                height: Math.round(root.u * 1.1)
-                name: "edit"
+                TapHandler {
+                    margin: root.u * 0.5
+                    onTapped: root.player.shuffle = !root.player.shuffle
+                }
+            }
+            DJ.PlayerIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#ffffff"
+                height: Math.round(root.u * 2.6)
+                name: "prev"
+                width: height
+
+                TapHandler {
+                    margin: root.u * 0.5
+                    onTapped: root.player.previous()
+                }
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                color: playTap.pressed ? Qt.darker(root.player.accent, 1.2) : root.player.accent
+                height: Math.round(root.u * 5.2)
+                radius: height / 2
+                width: height
+
+                DJ.PlayerIcon {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: root.player.playing ? 0 : Math.round(root.u * 0.15)
+                    color: "#111111"
+                    height: Math.round(root.u * 2.4)
+                    name: root.player.playing ? "pause" : "play"
+                    width: height
+                }
+                TapHandler {
+                    id: playTap
+
+                    onTapped: root.player.togglePlay()
+                }
+            }
+            DJ.PlayerIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#ffffff"
+                height: Math.round(root.u * 2.6)
+                name: "next"
+                width: height
+
+                TapHandler {
+                    margin: root.u * 0.5
+                    onTapped: root.player.next(false)
+                }
+            }
+            DJ.PlayerIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.player.repeat ? root.player.accent : "#9a9aa3"
+                height: Math.round(root.u * 2.0)
+                name: "repeat"
+                width: height
+
+                TapHandler {
+                    margin: root.u * 0.5
+                    onTapped: root.player.repeat = !root.player.repeat
+                }
+            }
+        }
+    }
+
+    // ---- info page ----
+    Rectangle {
+        id: infoPage
+
+        anchors.fill: parent
+        color: root.player.bg
+        visible: root.infoOpen
+        z: 50
+
+        // Nothing below reacts to touches.
+        MouseArea {
+            anchors.fill: parent
+        }
+        Item {
+            id: infoHead
+
+            height: Math.round(root.u * 3.6)
+
+            anchors {
+                left: parent.left
+                right: parent.right
+                top: parent.top
+                topMargin: root.player.topInset
+            }
+            DJ.PlayerIcon {
+                id: infoBack
+
+                color: "#ffffff"
+                height: Math.round(root.u * 1.5)
+                name: "back"
                 width: height
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.u * 0.8)
+                    leftMargin: Math.round(root.u * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(root.u * 0.8)
+                    onClicked: root.closeInfo()
+                }
             }
-            TextArea {
-                id: commentField
-
-                background: null
+            Text {
+                anchors.left: infoBack.right
+                anchors.leftMargin: Math.round(root.u * 0.8)
+                anchors.right: doneButton.left
+                anchors.rightMargin: Math.round(root.u * 0.6)
+                anchors.verticalCenter: parent.verticalCenter
                 color: "#ffffff"
-                font.pixelSize: Math.round(root.f * 0.9)
-                inputMethodHints: Qt.ImhNoPredictiveText
-                leftPadding: 0
-                placeholderText: "Kommentar hinzufügen"
-                placeholderTextColor: "#9a9aa3"
-                rightPadding: 0
-                wrapMode: TextEdit.Wrap
-
-                anchors {
-                    left: editIcon.right
-                    leftMargin: Math.round(root.u * 0.7)
-                    right: clearButton.visible ? clearButton.left : syncDot.left
-                    rightMargin: Math.round(root.u * 0.5)
-                    verticalCenter: parent.verticalCenter
-                }
-                Keys.onReturnPressed: event => {
-                    if (event.modifiers & Qt.ShiftModifier) {
-                        event.accepted = false;
-                        return;
-                    }
-                    root.finishComment();
-                }
-                Keys.onEnterPressed: root.finishComment()
-                onActiveFocusChanged: {
-                    if (activeFocus) {
-                        root.editTrack = root.player.current;
-                        root.editShift = Math.max(0, commentCard.mapToItem(root, 0, 0).y - top.height - root.u);
-                    } else {
-                        root.saveComment();
-                    }
-                }
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 1.2)
+                font.weight: Font.Bold
+                text: "Infos"
             }
-            // Keeps the shown text on the current track while not editing.
-            Binding {
-                property: "text"
-                target: commentField
-                value: root.player.comment
-                when: !commentField.activeFocus
-            }
-            DJ.PlayerIcon {
-                id: clearButton
-
-                color: "#c8c8d0"
-                height: Math.round(root.u * 1.0)
-                name: "close"
-                visible: commentField.activeFocus && commentField.length > 0
-                width: height
-
-                anchors {
-                    right: syncDot.left
-                    rightMargin: Math.round(root.u * 0.5)
-                    verticalCenter: parent.verticalCenter
-                }
-                TapHandler {
-                    margin: Math.round(root.u * 0.5)
-                    onTapped: commentField.clear()
-                }
-            }
-            // Changed in FLXXX3, not synchronised with the computer yet.
             Rectangle {
-                id: syncDot
+                id: doneButton
 
-                color: root.player.accent
-                height: Math.round(root.u * 0.45)
+                color: doneArea.pressed ? Qt.darker(root.player.accent, 1.2) : root.player.accent
+                height: Math.round(root.u * 2.3)
                 radius: height / 2
-                visible: root.player.hasNote && !root.player.note.synced
-                width: height
+                width: doneText.implicitWidth + Math.round(root.u * 1.8)
 
                 anchors {
                     right: parent.right
                     rightMargin: Math.round(root.u * 0.8)
                     verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: doneText
+
+                    anchors.centerIn: parent
+                    color: "#000000"
+                    font.pixelSize: Math.round(root.f * 0.85)
+                    font.weight: Font.DemiBold
+                    text: "Done"
+                }
+                MouseArea {
+                    id: doneArea
+
+                    anchors.fill: parent
+                    onClicked: root.closeInfo()
+                }
+            }
+        }
+        Flickable {
+            id: infoFlick
+
+            bottomMargin: Math.round(root.u * 2) + root.player.navInset
+            clip: true
+            contentHeight: infoColumn.height
+            contentWidth: width
+
+            anchors {
+                bottom: parent.bottom
+                left: parent.left
+                right: parent.right
+                top: infoHead.bottom
+            }
+            Column {
+                id: infoColumn
+
+                spacing: Math.round(root.u * 0.8)
+                width: infoFlick.width - Math.round(root.u * 2.8)
+                x: Math.round(root.u * 1.4)
+
+                Repeater {
+                    id: infoRepeater
+
+                    model: root.infoTrack ? root.player.editFields : []
+
+                    Column {
+                        id: infoField
+
+                        required property var modelData
+                        readonly property string fieldId: modelData.id
+                        readonly property alias editText: infoInput.text
+
+                        spacing: Math.round(root.u * 0.25)
+                        width: parent.width
+
+                        Text {
+                            color: "#8a8a96"
+                            font.pixelSize: Math.round(root.f * 0.7)
+                            text: infoField.modelData.t
+                        }
+                        Rectangle {
+                            border.color: infoInput.activeFocus ? root.player.accent : "transparent"
+                            border.width: 1
+                            color: Qt.rgba(1, 1, 1, 0.08)
+                            height: Math.max(Math.round(root.u * 2.8), infoInput.implicitHeight + Math.round(root.u * 0.6))
+                            radius: Math.round(root.u * 0.5)
+                            width: parent.width
+
+                            TextArea {
+                                id: infoInput
+
+                                background: null
+                                color: "#ffffff"
+                                font.pixelSize: Math.round(root.f * 0.92)
+                                inputMethodHints: Qt.ImhNoPredictiveText
+                                text: root.player.fieldOf(root.infoTrack, infoField.fieldId)
+                                wrapMode: TextEdit.Wrap
+
+                                anchors {
+                                    left: parent.left
+                                    leftMargin: Math.round(root.u * 0.4)
+                                    right: parent.right
+                                    rightMargin: Math.round(root.u * 0.4)
+                                    verticalCenter: parent.verticalCenter
+                                }
+                                // ENTER: on to the next field (a new line only in the comment).
+                                Keys.onReturnPressed: event => {
+                                    if (infoField.fieldId === "comment" && (event.modifiers & Qt.ShiftModifier)) {
+                                        event.accepted = false;
+                                        return;
+                                    }
+                                    infoInput.nextItemInFocusChain(true).forceActiveFocus();
+                                }
+                            }
+                        }
+                    }
+                }
+                // Stars
+                Column {
+                    spacing: Math.round(root.u * 0.25)
+                    width: parent.width
+
+                    Text {
+                        color: "#8a8a96"
+                        font.pixelSize: Math.round(root.f * 0.7)
+                        text: "Rating"
+                    }
+                    Row {
+                        spacing: Math.round(root.u * 0.3)
+
+                        Repeater {
+                            model: 5
+
+                            Text {
+                                required property int index
+
+                                color: index < root.player.rating ? "#f5b942" : Qt.rgba(1, 1, 1, 0.18)
+                                font.pixelSize: Math.round(root.f * 1.8)
+                                text: "★"
+
+                                TapHandler {
+                                    onTapped: root.player.setRating(parent.index + 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                // What can not be changed here.
+                Repeater {
+                    model: root.infoOpen ? [
+                        { t: "Key", v: root.player.keyTextOf(root.infoTrack) },
+                        { t: "BPM", v: bpmProxy.value > 0 ? String(Math.round(bpmProxy.value * 10) / 10) : (root.infoTrack && root.infoTrack.bpm ? String(root.infoTrack.bpm) : "") },
+                        { t: "Length", v: durationProxy.value > 0 ? root.player.timeText(durationProxy.value) : "" },
+                        { t: "File", v: root.infoTrack ? decodeURIComponent(String(root.infoTrack.url || "").replace(/^file:\/\//, "")) : "" }] : []
+
+                    Column {
+                        required property var modelData
+
+                        spacing: Math.round(root.u * 0.15)
+                        visible: modelData.v !== ""
+                        width: parent.width
+
+                        Text {
+                            color: "#8a8a96"
+                            font.pixelSize: Math.round(root.f * 0.7)
+                            text: parent.modelData.t
+                        }
+                        Text {
+                            color: "#c8c8d0"
+                            font.pixelSize: Math.round(root.f * 0.88)
+                            text: parent.modelData.v
+                            width: parent.width
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
                 }
             }
         }

@@ -97,9 +97,20 @@ class QmlDeviceStatusProxy : public QObject {
     // START > SCREEN on Android: the monitor the app starts on next time.
     Q_INVOKABLE void setStartMonitor(int index);
     Q_INVOKABLE void setPortrait(bool portrait);
+    Q_INVOKABLE void moveToBackground();
+    // PLAYER mode as a media app of the system (Android): see platform::updateMediaPlayer.
+    Q_INVOKABLE void updateMediaPlayer(const QString& title,
+            const QString& artist,
+            double durationSeconds,
+            double positionSeconds,
+            bool playing);
+    Q_INVOKABLE void stopMediaPlayer();
 
   signals:
     void changed();
+    // A button of the system player: "play", "pause", "toggle", "next", "previous", "seek"
+    // (positionMs).
+    void mediaCommand(const QString& command, double positionMs);
 
   private slots:
     void update();

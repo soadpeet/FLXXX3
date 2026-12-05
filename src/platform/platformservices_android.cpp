@@ -1,6 +1,9 @@
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 // Android implementation of the platform services (see platformservices.h).
 
+#include <QGuiApplication>
+#include <QScreen>
+#include <algorithm>
 #include <android/log.h>
 
 #include <QDir>
@@ -132,6 +135,14 @@ QString internalStoragePath() {
 }
 
 QString internalStorageName() {
+    // A phone (short side of the screen below 10 cm) is called PHONE, otherwise TABLET.
+    const QScreen* pScreen = QGuiApplication::primaryScreen();
+    if (pScreen) {
+        const QSizeF size = pScreen->physicalSize();
+        if (size.width() > 0 && std::min(size.width(), size.height()) < 100.0) {
+            return QStringLiteral("PHONE");
+        }
+    }
     return QStringLiteral("TABLET");
 }
 
@@ -218,6 +229,69 @@ void setPortrait(bool portrait) {
             "setPortrait",
             "(Z)V",
             static_cast<jboolean>(portrait));
+}
+
+void moveToBackground() {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/MainActivity", "moveToBackground", "()V");
+}
+
+namespace {
+std::function<void(const QString&, qint64)> s_mediaCommandHandler;
+
+// Called by PlayerService on the Android UI thread: on to the GUI thread.
+void mediaCommand(JNIEnv*, jclass, jstring command, jlong value) {
+    const QString cmd = QJniObject(command).toString();
+    const qint64 ms = static_cast<qint64>(value);
+    QMetaObject::invokeMethod(
+            qApp,
+            [cmd, ms]() {
+                if (s_mediaCommandHandler) {
+                    s_mediaCommandHandler(cmd, ms);
+                }
+            },
+            Qt::QueuedConnection);
+}
+
+void registerMediaCommand() {
+    static bool registered = false;
+    if (registered) {
+        return;
+    }
+    registered = true;
+    QJniEnvironment env;
+    const JNINativeMethod methods[] = {
+            {"mediaCommand",
+                    "(Ljava/lang/String;J)V",
+                    reinterpret_cast<void*>(mediaCommand)},
+    };
+    if (!env.registerNativeMethods("de/biggo/flxxx3/PlayerService", methods, 1)) {
+        __android_log_print(ANDROID_LOG_WARN, "mixxx", "PlayerService: native method not registered");
+    }
+}
+} // namespace
+
+void updateMediaPlayer(const QString& title,
+        const QString& artist,
+        qint64 durationMs,
+        qint64 positionMs,
+        bool playing) {
+    registerMediaCommand();
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService",
+            "update",
+            "(Ljava/lang/String;Ljava/lang/String;JJZ)V",
+            QJniObject::fromString(title).object<jstring>(),
+            QJniObject::fromString(artist).object<jstring>(),
+            static_cast<jlong>(durationMs),
+            static_cast<jlong>(positionMs),
+            static_cast<jboolean>(playing));
+}
+
+void stopMediaPlayer() {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService", "stop", "()V");
+}
+
+void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler) {
+    s_mediaCommandHandler = std::move(handler);
 }
 
 void setStartMonitor(int index) {

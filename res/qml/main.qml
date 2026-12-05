@@ -129,7 +129,7 @@ ApplicationWindow {
     Rectangle {
         id: splash
         visible: opacity > 0
-        color: Mixxx.Product.ui ? "#0b0f14" : Theme.backgroundColor
+        color: Mixxx.Product.ui ? "#101014" : Theme.backgroundColor
         anchors.fill: parent
 
         property bool ready: false
@@ -156,10 +156,12 @@ ApplicationWindow {
                 }
             }
         ]
-        // FLXXX3: the name instead of the Mixxx logo.
+        // FLXXX3: no logo here. The FLXXX3 main window shows its own start screen (in the
+        // colours of the DJ view or of the music player); a logo here too gave two start
+        // screens one after the other, the first one in the wrong colours and size.
         Row {
             anchors.centerIn: parent
-            visible: Mixxx.Product.ui
+            visible: false
 
             Text {
                 color: "#ffffff"

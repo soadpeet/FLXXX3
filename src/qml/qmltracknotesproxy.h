@@ -56,16 +56,37 @@ class QmlTrackNotesProxy : public QObject {
     /// it: url, title, artist, duration and its current `rating` / `comment` (the base values).
     /// When stars and comment are the same as the base values again, the note is removed.
     Q_INVOKABLE void setNote(const QVariantMap& track, int rating, const QString& comment);
+    /// Changes a text of a track: "title", "artist", "album" or "genre". Kept in the note as
+    /// `fields` (with the value before the first change in `baseFields`); the value it had
+    /// before removes the change again.
+    Q_INVOKABLE void setField(const QVariantMap& track, const QString& name, const QString& value);
     /// All notes that were not synchronised yet (for the synchronisation with the computer).
     Q_INVOKABLE QVariantList pendingNotes() const;
 
     /// The key of a track: the cleaned local path (lower case on Windows).
     static QString keyOf(const QString& urlOrPath);
 
+    /// A quick rough waveform of a file (like simple music players show at once): the peak
+    /// level 0..1 at `points` places spread over the track, read in the background from short
+    /// pieces of the audio. Answers with sketchReady(url, levels); kept for the last tracks.
+    Q_INVOKABLE void sketch(const QString& url, int points);
+
+    /// Listening history of the music player (newest first, at most 500 tracks), kept in
+    /// <settings>/flxxx3_history.json. `track`: url, title, artist, album, duration.
+    Q_INVOKABLE void addHistory(const QVariantMap& track);
+    /// The history: the tracks with `playedAt` (ms since 1970); `url` is empty when the file is
+    /// not on this device any more.
+    Q_INVOKABLE QVariantList history();
+    Q_INVOKABLE void clearHistory();
+
   signals:
     void changed();
+    void historyChanged();
+    void sketchReady(const QString& url, const QVariantList& levels);
 
   private:
+    QVariantMap startNote(const QVariantMap& track) const;
+    void storeNote(const QVariantMap& track, QVariantMap note);
     void load();
     bool save();
     QString filePath() const;
@@ -75,6 +96,12 @@ class QmlTrackNotesProxy : public QObject {
     int m_revision = 0;
     bool m_loaded = false;
     bool m_backupDone = false;
+    QHash<QString, QVariantList> m_sketches; // url -> levels (the last few tracks)
+    QStringList m_sketchOrder;
+    void loadHistory();
+    void saveHistory();
+    QVariantList m_history;
+    bool m_historyLoaded = false;
 };
 
 } // namespace qml

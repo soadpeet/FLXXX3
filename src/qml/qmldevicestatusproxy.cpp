@@ -175,6 +175,29 @@ void QmlDeviceStatusProxy::setPortrait(bool portrait) {
     platform::setPortrait(portrait);
 }
 
+void QmlDeviceStatusProxy::moveToBackground() {
+    platform::moveToBackground();
+}
+
+void QmlDeviceStatusProxy::updateMediaPlayer(const QString& title,
+        const QString& artist,
+        double durationSeconds,
+        double positionSeconds,
+        bool playing) {
+    platform::setMediaCommandHandler([this](const QString& command, qint64 positionMs) {
+        emit mediaCommand(command, static_cast<double>(positionMs));
+    });
+    platform::updateMediaPlayer(title,
+            artist,
+            static_cast<qint64>(durationSeconds * 1000),
+            static_cast<qint64>(positionSeconds * 1000),
+            playing);
+}
+
+void QmlDeviceStatusProxy::stopMediaPlayer() {
+    platform::stopMediaPlayer();
+}
+
 void QmlDeviceStatusProxy::setStartMonitor(int index) {
     platform::setStartMonitor(index);
 }

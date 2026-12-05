@@ -81,6 +81,28 @@ void setPortrait(bool portrait) {
     Q_UNUSED(portrait);
 }
 
+void moveToBackground() {
+}
+
+void updateMediaPlayer(const QString& title,
+        const QString& artist,
+        qint64 durationMs,
+        qint64 positionMs,
+        bool playing) {
+    Q_UNUSED(title);
+    Q_UNUSED(artist);
+    Q_UNUSED(durationMs);
+    Q_UNUSED(positionMs);
+    Q_UNUSED(playing);
+}
+
+void stopMediaPlayer() {
+}
+
+void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler) {
+    Q_UNUSED(handler);
+}
+
 void setStartMonitor(int index) {
     Q_UNUSED(index);
 }

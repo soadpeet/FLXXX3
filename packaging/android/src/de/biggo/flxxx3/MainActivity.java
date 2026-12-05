@@ -2,6 +2,8 @@ package de.biggo.flxxx3;
 
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import java.io.File;
@@ -112,8 +114,54 @@ public class MainActivity extends QtActivityBase {
                 if (activity.getRequestedOrientation() != wanted) {
                     activity.setRequestedOrientation(wanted);
                 }
+                activity.showNavigationBar(portrait);
             }
         });
+    }
+
+    // BACK at the top of the music player: the app goes to the background like other players
+    // (the music keeps playing), it is not closed.
+    public static void moveToBackground() {
+        final MainActivity activity = sInstance;
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                activity.moveTaskToBack(true);
+            }
+        });
+    }
+
+    // The music player (upright) shows the Android keys (BACK, HOME, recent apps) and the status
+    // bar at the top (time, battery); the DJ view hides them so that they are not touched by
+    // accident. The app draws behind them either way
+    // (edge to edge); the QML keeps its buttons clear of them (SafeArea).
+    private void showNavigationBar(boolean show) {
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (show) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+            controller.setAppearanceLightStatusBars(false); // light icons on the black app
+            controller.setAppearanceLightNavigationBars(false);
+            controller.show(WindowInsetsCompat.Type.navigationBars()
+                    | WindowInsetsCompat.Type.statusBars());
+        } else {
+            controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.navigationBars()
+                    | WindowInsetsCompat.Type.statusBars());
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Qt hides the system bars again now and then (e.g. when the window gets the focus).
+        if (hasFocus && getSharedPreferences(PREFS_PLAYER, MODE_PRIVATE).getBoolean(KEY_PORTRAIT, false)) {
+            showNavigationBar(true);
+        }
     }
 
     @Override
@@ -135,15 +183,15 @@ public class MainActivity extends QtActivityBase {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         lp.preferredRefreshRate = 60.0f;
         getWindow().setAttributes(lp);
-        // IMMERSIVE_STICKY | HIDE_NAVIGATION | FULLSCREEN | LAYOUT_*
-        getWindow().getDecorView().setSystemUiVisibility(0x1706);
+        final boolean player = getSharedPreferences(PREFS_PLAYER, MODE_PRIVATE).getBoolean(KEY_PORTRAIT, false);
+        // IMMERSIVE_STICKY | HIDE_NAVIGATION | FULLSCREEN | LAYOUT_*; the music player without
+        // HIDE_NAVIGATION and FULLSCREEN (the Android keys and the status bar stay).
+        getWindow().getDecorView().setSystemUiVisibility(player ? 0x1700 : 0x1706);
+        // Black behind the system bars and the camera cutout (it was the dark grey of the theme).
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
 
-        // Disable system and navigation bar to prevent accidental back or app switch
-        WindowInsetsControllerCompat windowInsetsController =
-            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        windowInsetsController.setSystemBarsBehavior(
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        windowInsetsController.hide(WindowInsetsCompat.Type.navigationBars());
+        // DJ view: no system and navigation bar, to prevent accidental back or app switch.
+        showNavigationBar(player);
 
         // Qt makes the window full screen a few seconds after the start and hides the system
         // overlays then (QtDisplayManager.setSystemUiVisibility). That changed the insets once

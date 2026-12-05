@@ -27,15 +27,25 @@ Rectangle {
     // Phone and tablet: from the screen size. Computer: not larger than about 4 mm, the player
     // is made for a hand-held screen and would be huge in a full-screen window.
     readonly property real u: Qt.platform.os === "android" ? Math.max(8, Math.min(width, height) / 28) : Math.max(8, Math.min(Math.min(width, height) / 28, Screen.pixelDensity * 4.2))
-    // Font unit: text a bit larger than the layout unit.
-    readonly property real f: u * 1.2
+    // Font unit: text larger than the layout unit (easy to read in the hand).
+    readonly property real f: u * 1.35
+
+    // Android: room for the system keys at the bottom (the music player shows them).
+    readonly property real navInset: Qt.platform.os === "android" ? root.SafeArea.margins.bottom : 0
+    // Height of the Android status bar (time, battery) at the top; the app draws behind it.
+    readonly property real topInset: Qt.platform.os === "android" ? root.SafeArea.margins.top : 0
 
     // ---- colours ----
-    readonly property color bg: "#0d0d10"
-    readonly property color card: "#1c1c22"
-    readonly property color textMain: "#f2f2f5"
-    readonly property color textDim: "#9a9aa3"
-    readonly property var palette: ["#ff7a3d", "#f43f5e", "#a855f7", "#3b82f6", "#14b8a6", "#22c55e", "#eab308", "#ec4899"]
+    // Black background (test), soft colours, the letter tiles only tinted.
+    readonly property color bg: "#000000"
+    readonly property color card: "#1a1a20"
+    readonly property color textMain: "#ececf1"
+    readonly property color textDim: "#a6a6b0"
+    readonly property var palette: ["#f0915a", "#e8697f", "#ad8cf0", "#6f9ff0", "#4cbfb0", "#6cc58b", "#dcbb5a", "#e07fb5"]
+    // The background of a letter tile: its colour, only a little of it.
+    function tileColor(c) {
+        return Qt.rgba(c.r, c.g, c.b, 0.2);
+    }
     function colorFor(info) {
         const text = info ? String(info.artist || "") + String(info.title || "") : "";
         let h = 0;
@@ -65,17 +75,131 @@ Rectangle {
     // ================= library state =================
     // tracks, playlists, artists, albums, folders
     property string tab: "tracks"
-    readonly property var tabs: [
-        { id: "tracks", t: "Titel" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Künstler" },
-        { id: "albums", t: "Alben" }, { id: "folders", t: "Ordner" }]
+    readonly property var tabs: root.pcSource ? [
+        { id: "tracks", t: "Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
+        { id: "albums", t: "Albums" }, { id: "history", t: "History" }] : [
+        { id: "tracks", t: "Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
+        { id: "albums", t: "Albums" }, { id: "folders", t: "Folders" }, { id: "history", t: "History" }]
     property bool searchOpen: false
     // A playlist, artist, album or folder is open: its name in the header (with a back arrow).
     property string detail: ""
     property int listRevision: 0
 
+    // ---- source PC: the Rekordbox collection fetched from the computer (WLAN SYNC) ----
+    // The tracks play from the matching files of this device. Titles, artists and albums show
+    // only tracks that are here; a playlist shows all of its tracks, the missing ones dimmed.
+    property bool pcSource: Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0
+    property var pcStack: []       // open playlist folders: [{ name, path, children }]
+    property string pcPlaylist: "" // path of the open playlist
+    property string pcValue: ""    // open artist / album
+    property string pcSearch: ""
+    function pcSourceName() {
+        return Mixxx.PcSync.serverAvailable ? "rekordbox (this PC)" : (Mixxx.PcSync.pcName || "PC") + " (rekordbox)";
+    }
+    function setPcSource(on) {
+        if (on)
+            Mixxx.PcSync.loadLocalCollection();
+        root.pcSource = on;
+        Mixxx.Config.setAndroidSetting("player_pc_source", on ? "1" : "0");
+        if (!on && root.tab === "folders")
+            root.tab = "tracks";
+    }
+    readonly property var pcAll: {
+        root.listRevision;
+        Mixxx.PcSync.matchedCount;
+        return root.pcSource ? Mixxx.PcSync.playlistTracks("") : [];
+    }
+    readonly property var pcTracks: {
+        root.listRevision;
+        if (!root.pcSource)
+            return [];
+        let list;
+        if (root.tab === "playlists" && root.pcPlaylist !== "" && !root.searchOpen) {
+            list = Mixxx.PcSync.playlistTracks(root.pcPlaylist);
+        } else {
+            list = root.pcAll.filter(t => t.url !== "");
+            if (root.pcValue !== "" && !root.searchOpen)
+                list = list.filter(t => (root.tab === "albums" ? t.album : t.artist) === root.pcValue);
+            if (root.tab === "tracks" || root.searchOpen)
+                list = list.slice().sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title));
+        }
+        if (root.searchOpen && root.pcSearch.trim() !== "") {
+            const words = root.pcSearch.toLowerCase().split(/\s+/).filter(w => w !== "");
+            list = list.filter(t => {
+                const text = (t.title + " " + t.artist + " " + t.album + " " + t.genre + " " + t.comment).toLowerCase();
+                return words.every(w => text.indexOf(w) >= 0);
+            });
+        }
+        return list;
+    }
+    readonly property var pcEntries: {
+        root.listRevision;
+        if (!root.pcSource)
+            return [];
+        if (root.tab === "playlists") {
+            const nodes = root.pcStack.length > 0 ? root.pcStack[root.pcStack.length - 1].children : Mixxx.PcSync.playlistTree();
+            // Folders first (in the order of rekordbox), then the playlists.
+            const mapped = nodes.map(n => ({ label: n.name, path: n.path, folder: n.folder, children: n.children || [], count: n.count }));
+            return mapped.filter(n => n.folder).concat(mapped.filter(n => !n.folder));
+        }
+        // Artists or albums of the tracks that are on this device.
+        const key = root.tab === "albums" ? "album" : "artist";
+        const counts = {};
+        for (const t of root.pcAll) {
+            if (t.url === "" || !t[key])
+                continue;
+            counts[t[key]] = (counts[t[key]] || 0) + 1;
+        }
+        return Object.keys(counts).sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v, count: counts[v] }));
+    }
+
+    // ---- listening history (all sources): the last 500 tracks heard ----
+    readonly property bool historyTab: root.tab === "history" && !root.searchOpen
+    property int historyRevision: 0
+    readonly property var historyTracks: {
+        root.historyRevision;
+        return root.historyTab ? Mixxx.TrackNotes.history() : [];
+    }
+    Connections {
+        function onHistoryChanged() {
+            root.historyRevision++;
+        }
+
+        target: Mixxx.TrackNotes
+    }
+    // "today 14:32", "yesterday 21:05", "3.12. 18:40"
+    function playedText(ms) {
+        const d = new Date(ms);
+        const now = new Date();
+        const time = d.toLocaleTimeString(Qt.locale("en_GB"), "HH:mm");
+        const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        if (ms >= day)
+            return "today " + time;
+        if (ms >= day - 86400000)
+            return "yesterday " + time;
+        return d.getDate() + "." + (d.getMonth() + 1) + ". " + time;
+    }
+    // A track counts as heard after 30 seconds (or half of a short track).
+    property bool historyAdded: false
+    function noteHeard() {
+        if (root.historyAdded || !root.current)
+            return;
+        const seconds = positionProxy.value * durationProxy.value;
+        if (seconds < Math.min(30, durationProxy.value / 2))
+            return;
+        root.historyAdded = true;
+        const c = root.current;
+        Mixxx.TrackNotes.addHistory({ url: String(c.url || ""), title: c.title || "", artist: c.artist || "",
+            album: c.album || "", genre: c.genre || "", duration: c.duration || durationProxy.value });
+    }
+    // The list shown in the tracks view of PC source and history.
+    readonly property var simpleList: root.historyTab ? root.historyTracks : root.pcTracks
+
     readonly property bool showTracks: {
-        if (root.searchOpen || root.tab === "tracks")
+        if (root.searchOpen || root.tab === "tracks" || root.tab === "history")
             return true;
+        if (root.pcSource)
+            return root.tab === "playlists" ? root.pcPlaylist !== "" : root.pcValue !== "";
         if (root.tab === "playlists")
             return root.detail !== "";
         if (!root.browse)
@@ -84,6 +208,8 @@ Rectangle {
     }
     readonly property var entries: {
         root.listRevision;
+        if (root.pcSource)
+            return root.pcEntries;
         if (!root.browse)
             return [];
         if (root.tab === "playlists")
@@ -91,14 +217,28 @@ Rectangle {
         return root.browse.values || [];
     }
     function entryText(entry) {
+        if (root.pcSource)
+            return entry.label;
         if (root.tab === "playlists")
             return entry.label;
         if (root.tab === "folders")
-            return entry.tracksHere ? "Titel in diesem Ordner" : root.browse.folderName(entry.value);
+            return entry.tracksHere ? "Tracks in this folder" : root.browse.folderName(entry.value);
         return String(entry.value);
     }
     function entryCount(entry) {
-        return entry.count !== undefined ? entry.count + " Titel" : "";
+        if (root.pcSource && root.tab === "playlists") {
+            if (!entry.folder)
+                return entry.count + (entry.count === 1 ? " track" : " tracks");
+            const folders = entry.children.filter(c => c.folder).length;
+            const lists = entry.children.length - folders;
+            const parts = [];
+            if (folders > 0)
+                parts.push(folders + (folders === 1 ? " folder" : " folders"));
+            if (lists > 0 || folders === 0)
+                parts.push(lists + (lists === 1 ? " Playlist" : " Playlists"));
+            return parts.join(", ");
+        }
+        return entry.count !== undefined ? entry.count + " tracks" : "";
     }
 
     // The source of the lists: the chosen one of the DJ mode, else the first stick, else the
@@ -113,16 +253,20 @@ Rectangle {
         else
             root.host.chooseSource("TABLET", root.deviceName());
     }
-    // The own storage of the device: "Handy" on a phone, "Tablet" on a tablet, else the name
+    // The own storage of the device: "Phone" on a phone, "Tablet" on a tablet, else the name
     // the system gives (PC on Windows).
     function deviceName() {
         const name = Mixxx.DeviceStatus.tabletInfo().name || "";
+        if (name === "PHONE")
+            return "Phone";
         if (name !== "" && name !== "TABLET")
             return name;
         const shortSideMm = Math.min(Screen.width, Screen.height) / Math.max(1, Screen.pixelDensity);
-        return shortSideMm < 100 ? "Handy" : "Tablet";
+        return shortSideMm < 100 ? "Phone" : "Tablet";
     }
     function sourceName() {
+        if (root.pcSource)
+            return root.pcSourceName();
         if (!root.host)
             return "";
         const kind = root.host.chosenSource;
@@ -138,6 +282,18 @@ Rectangle {
             root.host.chooseSource(root.host.chosenSource, root.lib.sourceTitle);
     }
     function selectTab(id) {
+        if (id === "history" || root.pcSource) {
+            root.searchOpen = false;
+            root.detail = "";
+            root.pcStack = [];
+            root.pcPlaylist = "";
+            root.pcValue = "";
+            root.tab = id;
+            root.listRevision++;
+            pcTrackView.positionViewAtBeginning();
+            entryView.positionViewAtBeginning();
+            return;
+        }
         if (!root.browse)
             return;
         root.ensureSource();
@@ -160,6 +316,23 @@ Rectangle {
         entryView.positionViewAtBeginning();
     }
     function openEntry(entry) {
+        if (root.pcSource) {
+            if (root.tab === "playlists") {
+                if (entry.folder) {
+                    root.pcStack = root.pcStack.concat([{ name: entry.label, path: entry.path, children: entry.children }]);
+                } else {
+                    root.pcPlaylist = entry.path;
+                    root.detail = entry.label;
+                }
+            } else {
+                root.pcValue = entry.value;
+                root.detail = entry.value;
+            }
+            root.listRevision++;
+            pcTrackView.positionViewAtBeginning();
+            entryView.positionViewAtBeginning();
+            return;
+        }
         if (root.tab === "playlists") {
             const depth = root.browse.treeStack.length;
             root.browse.treeTap(entry);
@@ -180,11 +353,33 @@ Rectangle {
         trackView.positionViewAtBeginning();
         entryView.positionViewAtBeginning();
     }
-    readonly property bool canGoBack: root.searchOpen || root.detail !== "" || (root.tab === "playlists" && root.browse && root.browse.treeStack.length > 0)
-        || (root.tab === "folders" && root.browse && root.browse.folderPath !== root.browse.folderRoot)
+    // Breadcrumb of the open folders: -1 = top level of the playlists.
+    function pcJump(level) {
+        root.pcStack = root.pcStack.slice(0, level + 1);
+        root.pcPlaylist = "";
+        root.detail = "";
+        root.listRevision++;
+        entryView.positionViewAtBeginning();
+    }
+    readonly property bool showCrumbs: root.pcSource && root.tab === "playlists" && !root.searchOpen
+        && (root.pcStack.length > 0 || root.pcPlaylist !== "")
+    readonly property bool canGoBack: root.searchOpen || root.detail !== "" || (root.pcSource && root.tab === "playlists" && root.pcStack.length > 0)
+        || (!root.pcSource && root.tab === "playlists" && root.browse && root.browse.treeStack.length > 0)
+        || (!root.pcSource && root.tab === "folders" && root.browse && root.browse.folderPath !== root.browse.folderRoot)
     function goBack() {
         if (root.searchOpen) {
             root.closeSearch();
+            return;
+        }
+        if (root.pcSource) {
+            if (root.pcPlaylist !== "" || root.pcValue !== "") {
+                root.pcPlaylist = "";
+                root.pcValue = "";
+                root.detail = "";
+            } else if (root.pcStack.length > 0) {
+                root.pcStack = root.pcStack.slice(0, -1);
+            }
+            root.listRevision++;
             return;
         }
         if (root.tab === "playlists") {
@@ -201,24 +396,36 @@ Rectangle {
         }
         root.listRevision++;
     }
-    // The Android BACK key (from the main window): one step back, at the top the question
-    // whether to close the app.
+    // The Android BACK key (from the main window): one step back; at the top the app goes to
+    // the background and keeps playing (Android), elsewhere the question whether to close it.
     function backPressed() {
-        if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || moreMenu.opened || syncDialog.opened) {
+        if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
             syncDialog.close();
+            settingsDialog.close();
             folderDialog.close();
             quitDialog.close();
             sourceMenu.close();
-            moreMenu.close();
+        } else if (root.nowPlayingOpen && nowPlaying.infoOpen) {
+            nowPlaying.infoOpen = false;
         } else if (root.nowPlayingOpen) {
             root.nowPlayingOpen = false;
         } else if (root.canGoBack) {
             root.goBack();
+        } else if (Qt.platform.os === "android") {
+            Mixxx.DeviceStatus.moveToBackground();
         } else {
             quitDialog.open();
         }
     }
     function openSearch() {
+        if (root.pcSource) {
+            root.searchOpen = true;
+            root.pcSearch = "";
+            searchField.text = "";
+            searchField.forceActiveFocus();
+            root.listRevision++;
+            return;
+        }
         root.ensureSource();
         root.showAllTracks();
         root.searchOpen = true;
@@ -233,12 +440,14 @@ Rectangle {
     }
     function headerTitle() {
         if (root.searchOpen)
-            return "Suche";
+            return "Search";
         if (root.detail !== "")
             return root.detail;
-        if (root.tab === "playlists" && root.browse && root.browse.treeStack.length > 0)
+        if (root.pcSource && root.tab === "playlists" && root.pcStack.length > 0)
+            return root.pcStack[root.pcStack.length - 1].name;
+        if (!root.pcSource && root.tab === "playlists" && root.browse && root.browse.treeStack.length > 0)
             return root.browse.treeStack[root.browse.treeStack.length - 1].label;
-        return "Bibliothek";
+        return "Library";
     }
 
     onVisibleChanged: {
@@ -259,6 +468,12 @@ Rectangle {
         target: root.browse
         ignoreUnknownSignals: true
     }
+    // A new sync or a new search for the files on this device: the PC lists again.
+    Connections {
+        function onLibraryChanged() { root.listRevision++; }
+
+        target: Mixxx.PcSync
+    }
 
     // ================= playback =================
     readonly property var deck: Mixxx.PlayerManager.getPlayer("[Channel1]")
@@ -272,6 +487,8 @@ Rectangle {
         key: "playposition"
 
         onValueChanged: {
+            root.noteHeard();
+            root.checkMediaJump();
             // End of the track: the next one (or the same again with REPEAT).
             if (value >= 0.998 && root.current && !root.endHandled) {
                 root.endHandled = true;
@@ -282,6 +499,121 @@ Rectangle {
         }
     }
     readonly property bool playing: playProxy.value > 0
+
+    // ---- the system player (Android): note in the status bar, small player in the pulled
+    // down notifications, keeps the app alive in the background ----
+    property real mediaPos: 0
+    property real mediaTime: 0
+    function updateMedia() {
+        if (!root.active || !root.current)
+            return;
+        const duration = durationProxy.value;
+        root.mediaPos = positionProxy.value * duration;
+        root.mediaTime = Date.now();
+        Mixxx.DeviceStatus.updateMediaPlayer(root.fieldOf(root.current, "title"), root.fieldOf(root.current, "artist"),
+            duration, root.mediaPos, root.playing);
+    }
+    // The system moves its position on by itself while playing; a jump (seek, next track) is
+    // told to it.
+    function checkMediaJump() {
+        if (!root.active || !root.current || mediaUpdate.running)
+            return;
+        const pos = positionProxy.value * durationProxy.value;
+        const expected = root.mediaPos + (root.playing ? (Date.now() - root.mediaTime) / 1000 : 0);
+        if (Math.abs(pos - expected) > 2)
+            mediaUpdate.restart();
+    }
+    onPlayingChanged: mediaUpdate.restart()
+    onCurrentChanged: mediaUpdate.restart()
+    Timer {
+        id: mediaUpdate
+
+        interval: 200
+        onTriggered: root.updateMedia()
+    }
+    Connections {
+        function onMediaCommand(command, positionMs) {
+            if (!root.active)
+                return;
+            if (command === "play" && root.current)
+                playProxy.value = 1;
+            else if (command === "pause")
+                playProxy.value = 0;
+            else if (command === "toggle")
+                root.togglePlay();
+            else if (command === "next")
+                root.next(false);
+            else if (command === "previous")
+                root.previous();
+            else if (command === "seek" && durationProxy.value > 0)
+                positionProxy.value = Math.max(0, Math.min(1, positionMs / 1000 / durationProxy.value));
+            mediaUpdate.restart();
+        }
+        target: Mixxx.DeviceStatus
+    }
+    Connections {
+        function onValueChanged() {
+            mediaUpdate.restart();
+        }
+        target: durationProxy
+    }
+
+    // ---- the player and the DJ view are kept apart ----
+    // To the DJ view: the player stops, remembers where it was and all decks are emptied (the
+    // DJ view starts with empty decks). Back in the player: the decks are emptied again and the
+    // last track of the player is loaded at the place where it was (paused).
+    readonly property bool active: AdvSettings.playerMode
+    property real resumePosition: -1
+    property real pendingSeek: -1
+    Mixxx.ControlProxy { id: play1; group: "[Channel1]"; key: "play" }
+    Mixxx.ControlProxy { id: play2; group: "[Channel2]"; key: "play" }
+    Mixxx.ControlProxy { id: play3; group: "[Channel3]"; key: "play" }
+    Mixxx.ControlProxy { id: play4; group: "[Channel4]"; key: "play" }
+    Mixxx.ControlProxy { id: eject1; group: "[Channel1]"; key: "eject" }
+    Mixxx.ControlProxy { id: eject2; group: "[Channel2]"; key: "eject" }
+    Mixxx.ControlProxy { id: eject3; group: "[Channel3]"; key: "eject" }
+    Mixxx.ControlProxy { id: eject4; group: "[Channel4]"; key: "eject" }
+    Mixxx.ControlProxy { id: loaded1; group: "[Channel1]"; key: "track_loaded" }
+    Mixxx.ControlProxy { id: loaded2; group: "[Channel2]"; key: "track_loaded" }
+    Mixxx.ControlProxy { id: loaded3; group: "[Channel3]"; key: "track_loaded" }
+    Mixxx.ControlProxy { id: loaded4; group: "[Channel4]"; key: "track_loaded" }
+    // Only decks with a track: EJECT on an empty deck loads the track ejected last again (it
+    // put the player's track on deck 2).
+    function emptyDecks() {
+        const decks = [[play1, eject1, loaded1], [play2, eject2, loaded2], [play3, eject3, loaded3], [play4, eject4, loaded4]];
+        for (const [play, eject, loaded] of decks) {
+            if (loaded.value <= 0)
+                continue;
+            play.value = 0;
+            eject.value = 1;
+            eject.value = 0;
+        }
+    }
+    onActiveChanged: {
+        if (!root.active) {
+            Mixxx.DeviceStatus.stopMediaPlayer();
+            root.nowPlayingOpen = false;
+            root.resumePosition = root.current ? positionProxy.value : -1;
+            root.emptyDecks();
+        } else {
+            root.emptyDecks();
+            if (root.current && root.resumePosition >= 0) {
+                root.pendingSeek = root.resumePosition;
+                Qt.callLater(() => root.deck.loadTrackFromLocationUrl(root.queue[root.queueIndex].url, false));
+            }
+        }
+    }
+    Mixxx.ControlProxy {
+        group: "[Channel1]"
+        key: "track_loaded"
+
+        onValueChanged: {
+            if (value > 0 && root.pendingSeek >= 0) {
+                positionProxy.value = root.pendingSeek;
+                root.pendingSeek = -1;
+            }
+        }
+    }
     property bool endHandled: false
     property bool shuffle: false
     property bool repeat: false
@@ -302,6 +634,74 @@ Rectangle {
         root.nowPlayingOpen = true;
         root.playIndex(0);
         Qt.callLater(root.buildQueue, row, firstInfo.url);
+    }
+    // Source PC: the queue is the open list without the tracks that are not on this device.
+    function playPc(index) {
+        const list = [];
+        let start = -1;
+        root.simpleList.forEach((t, i) => {
+            if (t.url === "")
+                return;
+            if (i === index)
+                start = list.length;
+            list.push({ url: t.url, info: t, row: -1 });
+        });
+        if (start < 0)
+            return;
+        root.queue = list;
+        // Where the track was started: swiping the song screen down goes back there.
+        root.pcOrigin = root.searchOpen ? null : {
+            tab: root.tab, stack: root.pcStack, playlist: root.pcPlaylist, value: root.pcValue,
+            detail: root.detail
+        };
+        root.nowPlayingOpen = true;
+        root.playIndex(start);
+    }
+    property var pcOrigin: null
+    Timer {
+        id: prepareNext
+
+        interval: 4000
+        onTriggered: {
+            const next = root.queueIndex + 1;
+            if (next > 0 && next < root.queue.length && root.queue[next].url)
+                Mixxx.TrackNotes.sketch(root.queue[next].url, 200);
+        }
+    }
+    // Back from the song screen: the list the track was started from, at the track.
+    function returnToOrigin() {
+        const o = root.pcOrigin;
+        if (root.pcSource && o && !root.searchOpen) {
+            if (root.tab !== o.tab || root.pcStack !== o.stack || root.pcPlaylist !== o.playlist
+                    || root.pcValue !== o.value) {
+                root.tab = o.tab;
+                root.pcStack = o.stack;
+                root.pcPlaylist = o.playlist;
+                root.pcValue = o.value;
+                root.detail = o.detail;
+                root.listRevision++;
+            }
+        }
+        const url = root.current ? root.current.url : "";
+        if (!url)
+            return;
+        if (root.pcSource || root.historyTab) {
+            const i = root.simpleList.findIndex(t => t.url === url);
+            if (i >= 0)
+                pcTrackView.positionViewAtIndex(i, ListView.Contain);
+        } else if (root.tracklist && trackView.visible) {
+            const n = Math.min(root.tracklist.rowCount(), 3000);
+            for (let r = 0; r < n; ++r) {
+                if (String(root.tracklist.getUrl(r)) === url) {
+                    trackView.positionViewAtIndex(r, ListView.Contain);
+                    break;
+                }
+            }
+        }
+    }
+    onNowPlayingOpenChanged: {
+        if (!root.nowPlayingOpen)
+            Qt.callLater(root.returnToOrigin);
     }
     function buildQueue(row, url) {
         // The user may have picked another song meanwhile.
@@ -327,10 +727,14 @@ Rectangle {
             return;
         const entry = root.queue[i];
         // Rekordbox data (waveform, beat grid, cues) is read when the model gives the track.
-        if (root.tracklist && entry.row < root.tracklist.rowCount() && String(root.tracklist.getUrl(entry.row)) === entry.url && root.tracklist.getTrack)
+        if (root.tracklist && entry.row >= 0 && entry.row < root.tracklist.rowCount() && String(root.tracklist.getUrl(entry.row)) === entry.url && root.tracklist.getTrack)
             root.tracklist.getTrack(entry.row);
         root.queueIndex = i;
         root.endHandled = false;
+        root.historyAdded = false;
+        // The waveform sketch of the next track is made in the background a little later:
+        // it is then there at once.
+        prepareNext.restart();
         playProxy.value = 0;
         root.deck.loadTrackFromLocationUrl(entry.url, true);
     }
@@ -382,6 +786,118 @@ Rectangle {
         if (root.current)
             Mixxx.TrackNotes.setNote(root.current, root.rating, text);
     }
+    // ---- settings of the music player (⋮ > Utility) ----
+    // The infos of a track that can be shown, and those that can be changed quickly.
+    readonly property var infoFields: [
+        { id: "title", t: "Title" }, { id: "artist", t: "Artist" }, { id: "album", t: "Album" },
+        { id: "genre", t: "Genre" }, { id: "bpm", t: "BPM" }, { id: "key", t: "Key" },
+        { id: "duration", t: "Length" }, { id: "comment", t: "Comment" }, { id: "rating", t: "Rating" }]
+    readonly property var editFields: [
+        { id: "comment", t: "Comment" }, { id: "genre", t: "Genre" }, { id: "title", t: "Title" },
+        { id: "artist", t: "Artist" }, { id: "album", t: "Album" }]
+    function listSetting(name, fallback) {
+        const v = Mixxx.Config.androidSetting(name, fallback);
+        return v === "" ? [] : v.split(",");
+    }
+    property var showLib: listSetting("player_show_lib", "title,artist,duration,rating")
+    property var showSongOwn: listSetting("player_show_song", "title,artist,bpm,key,rating")
+    property bool showSame: Mixxx.Config.androidSetting("player_show_same", "0") === "1"
+    readonly property var showSong: showSame ? showLib : showSongOwn
+    property var quickFields: listSetting("player_quick", "comment")
+    property bool automix: Mixxx.Config.androidSetting("player_automix", "0") === "1"
+    property bool showKeys: Mixxx.Config.androidSetting("player_keys", "1") === "1"
+    function saveSettings() {
+        Mixxx.Config.setAndroidSetting("player_show_lib", root.showLib.join(","));
+        Mixxx.Config.setAndroidSetting("player_show_song", root.showSongOwn.join(","));
+        Mixxx.Config.setAndroidSetting("player_show_same", root.showSame ? "1" : "0");
+        Mixxx.Config.setAndroidSetting("player_quick", root.quickFields.join(","));
+        Mixxx.Config.setAndroidSetting("player_automix", root.automix ? "1" : "0");
+        Mixxx.Config.setAndroidSetting("player_keys", root.showKeys ? "1" : "0");
+    }
+
+    // A text of a track as changed in FLXXX3 (title, artist, album, genre, comment).
+    function fieldOf(info, name) {
+        if (!info)
+            return "";
+        const n = Mixxx.TrackNotes.revision >= 0 && info.url ? Mixxx.TrackNotes.note(info.url) : ({});
+        if (name === "comment")
+            return n && n.comment !== undefined ? n.comment : (info.comment || "");
+        if (n && n.fields && n.fields[name] !== undefined)
+            return n.fields[name];
+        return String(info[name] || "");
+    }
+    function setField(name, value) {
+        if (!root.current)
+            return;
+        if (name === "comment")
+            root.setComment(value);
+        else
+            Mixxx.TrackNotes.setField(root.current, name, value);
+    }
+    function keyTextOf(info) {
+        return info ? String(info.keyText || info.key || "") : "";
+    }
+    // The two lines of a track in the lists, after the settings.
+    function rowTexts(info, extra) {
+        const show = root.showLib;
+        const parts = [];
+        let main = "";
+        for (const id of ["title", "artist", "album", "genre", "bpm", "duration", "comment"]) {
+            if (show.indexOf(id) < 0)
+                continue;
+            let v = "";
+            if (id === "bpm")
+                v = info.bpm > 0 ? Math.round(info.bpm) + " BPM" : "";
+            else if (id === "key")
+                v = root.keyTextOf(info);
+            else if (id === "duration")
+                v = info.duration > 0 ? root.timeText(info.duration) : "";
+            else
+                v = root.fieldOf(info, id);
+            if (v === "")
+                continue;
+            if (main === "" && (id === "title" || id === "artist"))
+                main = v;
+            else
+                parts.push(v);
+        }
+        if (extra)
+            parts.push(extra);
+        return [main || root.fieldOf(info, "title") || root.fieldOf(info, "artist"), parts.join("  ·  ")];
+    }
+
+    // ---- matching keys (Camelot wheel): the same key, one step around and the other mode ----
+    function camelot(text) {
+        const t = String(text || "").trim();
+        let m = t.match(/^0?(\d{1,2})\s*([ABab])$/);
+        if (m)
+            return { n: parseInt(m[1]), l: m[2].toUpperCase() };
+        m = t.match(/^(\d{1,2})\s*([mdMD])$/); // Open Key
+        if (m)
+            return { n: ((parseInt(m[1]) + 6) % 12) + 1, l: m[2].toLowerCase() === "m" ? "A" : "B" };
+        m = t.match(/^([A-Ga-g])\s*([#♯b♭]?)\s*(m|min|moll|minor)?$/);
+        if (!m)
+            return null;
+        const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1].toUpperCase()];
+        const pc = (base + (m[2] === "#" || m[2] === "♯" ? 1 : m[2] === "b" || m[2] === "♭" ? -1 : 0) + 12) % 12;
+        const minor = !!m[3];
+        // Camelot number of each pitch class (major: B, minor: A).
+        const major = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+        const minorN = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
+        return { n: minor ? minorN[pc] : major[pc], l: minor ? "A" : "B" };
+    }
+    function keysMatch(a, b) {
+        const x = root.camelot(a);
+        const y = root.camelot(b);
+        if (!x || !y)
+            return false;
+        if (x.n === y.n)
+            return true;
+        const d = Math.abs(x.n - y.n);
+        return x.l === y.l && (d === 1 || d === 11);
+    }
+    readonly property string currentKey: root.keyTextOf(root.current)
+
     function ratingOf(info) {
         const n = Mixxx.TrackNotes.revision >= 0 ? Mixxx.TrackNotes.note(info.url) : ({});
         return n && n.rating !== undefined ? n.rating : (info.rating || 0);
@@ -397,6 +913,7 @@ Rectangle {
             left: parent.left
             right: parent.right
             top: parent.top
+            topMargin: root.topInset
         }
 
         DJ.PlayerIcon {
@@ -459,11 +976,16 @@ Rectangle {
                 color: root.textMain
                 font.pixelSize: Math.round(root.f * 1.0)
                 inputMethodHints: Qt.ImhNoPredictiveText
-                placeholderText: "Titel, Künstler, Album"
+                placeholderText: "Title, artist, album"
                 placeholderTextColor: root.textDim
                 verticalAlignment: TextInput.AlignVCenter
 
                 onTextChanged: {
+                    if (root.searchOpen && root.pcSource) {
+                        root.pcSearch = text;
+                        searchDebounce.restart();
+                        return;
+                    }
                     if (!root.searchOpen || !root.browse)
                         return;
                     root.browse.input = text;
@@ -475,7 +997,7 @@ Rectangle {
 
                 interval: 300
                 onTriggered: {
-                    if (root.browse)
+                    if (root.browse && !root.pcSource)
                         root.browse.applySearch();
                     root.listRevision++;
                 }
@@ -484,7 +1006,7 @@ Rectangle {
         Row {
             id: headerIcons
 
-            spacing: Math.round(root.u * 1.2)
+            spacing: Math.round(root.u * 1.4)
 
             anchors {
                 right: parent.right
@@ -494,7 +1016,7 @@ Rectangle {
 
             DJ.PlayerIcon {
                 color: root.textMain
-                height: Math.round(root.u * 1.5)
+                height: Math.round(root.u * 2.1)
                 name: root.searchOpen ? "close" : "search"
                 width: height
 
@@ -505,13 +1027,13 @@ Rectangle {
             }
             DJ.PlayerIcon {
                 color: root.textMain
-                height: Math.round(root.u * 1.5)
+                height: Math.round(root.u * 2.1)
                 name: "more"
                 width: height
 
                 TapHandler {
                     margin: root.u * 0.5
-                    onTapped: moreMenu.open()
+                    onTapped: settingsDialog.open()
                 }
             }
         }
@@ -581,63 +1103,95 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             color: root.textDim
             font.pixelSize: Math.round(root.f * 0.8)
-            text: (root.sourceName() || "Keine Quelle") + "  ·  " + (root.showTracks ? (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0) + " Titel" : root.entries.length + " Einträge")
+            text: (root.sourceName() || "Keine Quelle") + "  ·  " + (root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
         }
         TapHandler {
             onTapped: sourceMenu.open()
         }
     }
 
-    // Connection with the other FLXXX3 (WLAN SYNC): on the computer the phones that are
-    // connected now, on the phone the computer. A tap opens the sync dialog.
-    Item {
-        id: syncChip
+    // Source PC, playlists: where you are ("Playlists › Folder › Sub folder"); each part
+    // jumps back there.
+    Flickable {
+        id: crumbBar
 
-        readonly property var sync: Mixxx.PcSync
-        readonly property bool server: sync.serverAvailable
-        readonly property bool online: server ? sync.connectedDevices.length > 0 : sync.pcOnline
-
-        height: chipRow.height
-        visible: server ? sync.serverEnabled : sync.paired
-        width: chipRow.width
+        clip: true
+        contentWidth: crumbRow.width
+        flickableDirection: Flickable.HorizontalFlick
+        height: root.showCrumbs ? Math.round(root.u * 2.4) : 0
+        visible: root.showCrumbs
 
         anchors {
+            left: parent.left
+            leftMargin: Math.round(root.u * 0.6)
             right: parent.right
-            rightMargin: Math.round(root.u * 1.0)
-            verticalCenter: sourceLine.verticalCenter
+            rightMargin: Math.round(root.u * 0.6)
+            top: sourceLine.bottom
+            topMargin: root.showCrumbs ? Math.round(root.u * 0.5) : 0
         }
 
         Row {
-            id: chipRow
+            id: crumbRow
 
-            spacing: Math.round(root.u * 0.4)
+            height: parent.height
+            spacing: Math.round(root.u * 0.2)
 
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            color: syncChip.online ? "#33d17a" : "#6a6a73"
-            height: Math.round(root.u * 0.55)
-            radius: height / 2
-            width: height
-        }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            color: syncChip.online ? root.textMain : root.textDim
-            font.pixelSize: Math.round(root.f * 0.8)
-            text: syncChip.server ? (syncChip.online ? syncChip.sync.connectedDevices.join(", ").replace(/^FLXXX3 /, "") + " verbunden" : "Kein Handy verbunden") : (syncChip.sync.pcName || "PC") + (syncChip.online ? " verbunden" : " nicht erreichbar")
-        }
-        }
-        MouseArea {
-            anchors.fill: parent
-            anchors.margins: -Math.round(root.u / 2)
-            onClicked: syncDialog.open()
+            Repeater {
+                model: root.showCrumbs ? [{ name: "Playlists", level: -1 }].concat(root.pcStack.map((n, i) => ({ name: n.name, level: i })))
+                    .concat(root.pcPlaylist !== "" ? [{ name: root.detail, level: -2 }] : []) : []
+
+                delegate: Row {
+                    required property var modelData
+                    required property int index
+                    readonly property bool last: modelData.level === -2 || (root.pcPlaylist === "" && modelData.level === root.pcStack.length - 1)
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.round(root.u * 0.2)
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.textDim
+                        font.pixelSize: Math.round(root.f * 0.9)
+                        text: "›"
+                        visible: parent.index > 0
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: parent.last ? "#2c2433" : (crumbTap.pressed ? "#2a2a32" : "#1c1c22")
+                        border.color: parent.last ? root.accent : "transparent"
+                        border.width: 1
+                        height: Math.round(root.u * 1.9)
+                        radius: height / 2
+                        width: crumbText.implicitWidth + Math.round(root.u * 1.4)
+
+                        Text {
+                            id: crumbText
+
+                            anchors.centerIn: parent
+                            color: parent.parent.last ? root.accent : root.textMain
+                            font.pixelSize: Math.round(root.f * 0.8)
+                            font.weight: parent.parent.last ? Font.DemiBold : Font.Normal
+                            text: (parent.parent.modelData.level === -2 ? "♪ " : (parent.parent.modelData.level >= 0 ? "▸ " : "")) + parent.parent.modelData.name
+                        }
+                        MouseArea {
+                            id: crumbTap
+
+                            anchors.fill: parent
+                            enabled: !parent.parent.last
+                            onClicked: root.pcJump(parent.parent.modelData.level)
+                        }
+                    }
+                }
+            }
         }
     }
+
 
     // ---- list of entries (playlists, artists, albums, folders) ----
     ListView {
         id: entryView
 
-        bottomMargin: miniPlayer.visible ? miniPlayer.height + root.u : root.u
+        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
         model: root.entries
         visible: !root.showTracks
@@ -646,22 +1200,97 @@ Rectangle {
             bottom: parent.bottom
             left: parent.left
             right: parent.right
-            top: sourceLine.bottom
+            top: crumbBar.bottom
             topMargin: Math.round(root.u * 0.5)
         }
 
-        delegate: Item {
-            required property var modelData
+        delegate: Rectangle {
+            id: entryRow
 
+            required property var modelData
+            // Source PC, playlists: folders and playlists look different.
+            readonly property bool pcList: root.pcSource && root.tab === "playlists"
+            readonly property bool pcFolder: pcList && !!modelData.folder
+
+            color: entryTap.pressed ? "#24242c" : (pcFolder ? "#17171d" : "transparent")
             height: Math.round(root.u * 3.4)
             width: ListView.view.width
+
+            // Folder: a drawn folder in amber, with an arrow at the right.
+            Item {
+                id: folderIcon
+
+                height: Math.round(root.u * 2.4)
+                visible: entryRow.pcFolder
+                width: height
+
+                anchors {
+                    left: parent.left
+                    leftMargin: Math.round(root.u * 1.0)
+                    verticalCenter: parent.verticalCenter
+                }
+
+                Rectangle {
+                    color: "#c98a1e"
+                    height: parent.height * 0.22
+                    radius: height * 0.3
+                    width: parent.width * 0.45
+                    x: parent.width * 0.04
+                    y: parent.height * 0.14
+                }
+                Rectangle {
+                    color: "#f5b942"
+                    height: parent.height * 0.62
+                    radius: parent.height * 0.08
+                    width: parent.width * 0.92
+                    x: parent.width * 0.04
+                    y: parent.height * 0.26
+                }
+            }
+            Text {
+                id: folderArrow
+
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 1.5)
+                text: "›"
+                visible: entryRow.pcFolder
+
+                anchors {
+                    right: parent.right
+                    rightMargin: Math.round(root.u * 1.2)
+                    verticalCenter: parent.verticalCenter
+                }
+            }
+            // Playlist of the computer: a list symbol.
+            Rectangle {
+                height: Math.round(root.u * 2.4)
+                radius: Math.round(root.u * 0.35)
+                color: "#2a2233"
+                visible: entryRow.pcList && !entryRow.pcFolder
+                width: height
+
+                anchors {
+                    left: parent.left
+                    leftMargin: Math.round(root.u * 1.0)
+                    verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    color: root.accent
+                    font.pixelSize: Math.round(root.f * 1.1)
+                    text: "♪"
+                }
+            }
 
             Rectangle {
                 id: entryIcon
 
-                color: root.colorFor({ artist: parent.modelData.label || parent.modelData.value, title: "" })
+                readonly property color tint: root.colorFor({ artist: parent.modelData.label || parent.modelData.value, title: "" })
+
+                color: root.tileColor(tint)
                 height: Math.round(root.u * 2.4)
-                opacity: 0.85
+                opacity: entryRow.pcList ? 0 : 1
                 radius: root.tab === "artists" ? height / 2 : Math.round(root.u * 0.35)
                 width: height
 
@@ -673,7 +1302,7 @@ Rectangle {
 
                 Text {
                     anchors.centerIn: parent
-                    color: "#111111"
+                    color: entryIcon.tint
                     font.pixelSize: Math.round(root.f * 1.0)
                     font.weight: Font.DemiBold
                     text: String(root.entryText(parent.parent.modelData)).trim().charAt(0).toUpperCase()
@@ -684,7 +1313,7 @@ Rectangle {
                     left: entryIcon.right
                     leftMargin: Math.round(root.u * 0.8)
                     right: parent.right
-                    rightMargin: root.u
+                    rightMargin: entryRow.pcFolder ? Math.round(root.u * 3) : root.u
                     verticalCenter: parent.verticalCenter
                 }
 
@@ -692,6 +1321,7 @@ Rectangle {
                     color: root.textMain
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.f * 0.95)
+                    font.weight: entryRow.pcFolder ? Font.DemiBold : Font.Normal
                     text: root.entryText(parent.parent.modelData)
                     width: parent.width
                 }
@@ -703,6 +1333,8 @@ Rectangle {
                 }
             }
             TapHandler {
+                id: entryTap
+
                 onTapped: root.openEntry(parent.modelData)
             }
         }
@@ -712,17 +1344,17 @@ Rectangle {
     ListView {
         id: trackView
 
-        bottomMargin: miniPlayer.visible ? miniPlayer.height + root.u : root.u
+        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
-        model: root.showTracks ? root.tracklist : null
-        visible: root.showTracks
+        model: root.showTracks && !root.pcSource && !root.historyTab ? root.tracklist : null
+        visible: root.showTracks && !root.pcSource && !root.historyTab
 
         anchors {
             bottom: parent.bottom
             left: parent.left
             right: parent.right
-            top: sourceLine.bottom
+            top: crumbBar.bottom
             topMargin: Math.round(root.u * 0.5)
         }
 
@@ -733,6 +1365,7 @@ Rectangle {
             required property var cover_art
             readonly property var info: root.listRevision >= 0 && root.tracklist ? root.tracklist.rowInfo(index) : ({})
             readonly property bool isCurrent: root.current && root.tracklist && String(root.tracklist.getUrl(index)) === root.current.url
+            readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(info, "") : ["", ""]
 
             color: rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.u * 3.4)
@@ -741,8 +1374,10 @@ Rectangle {
             Rectangle {
                 id: cover
 
+                readonly property color tint: root.colorFor(trackRow.info)
+
                 clip: true
-                color: root.colorFor(trackRow.info)
+                color: root.tileColor(tint)
                 height: Math.round(root.u * 2.5)
                 radius: Math.round(root.u * 0.35)
                 width: height
@@ -753,6 +1388,13 @@ Rectangle {
                     verticalCenter: parent.verticalCenter
                 }
 
+                Text {
+                    anchors.centerIn: parent
+                    color: cover.tint
+                    font.pixelSize: Math.round(root.f * 1.0)
+                    font.weight: Font.DemiBold
+                    text: String(trackRow.info ? trackRow.info.title || "" : "").trim().charAt(0).toUpperCase()
+                }
                 Image {
                     anchors.fill: parent
                     asynchronous: true
@@ -777,36 +1419,66 @@ Rectangle {
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.f * 0.95)
                     font.weight: Font.DemiBold
-                    text: trackRow.info.title || ""
+                    text: trackRow.texts[0]
                     width: parent.width
                 }
                 Text {
                     color: root.textDim
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.f * 0.78)
-                    text: (trackRow.info.artist || "") + (trackRow.info.duration > 0 ? "  ·  " + root.timeText(trackRow.info.duration) : "")
+                    text: trackRow.texts[1]
+                    visible: text !== ""
                     width: parent.width
+                }
+            }
+            // The key at the right (settings: shown infos). Matching the current track
+            // (settings: matching keys): highlighted.
+            Rectangle {
+                id: keyBadge
+
+                readonly property string key: root.keyTextOf(trackRow.info)
+                readonly property bool match: root.showKeys && root.currentKey !== "" && !trackRow.isCurrent && root.keysMatch(key, root.currentKey)
+
+                color: match ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
+                height: keyBadgeText.implicitHeight + Math.round(root.u * 0.3)
+                radius: Math.round(root.u * 0.3)
+                visible: root.showLib.indexOf("key") >= 0 && key !== ""
+                width: visible ? Math.max(Math.round(root.u * 2.6), keyBadgeText.implicitWidth + Math.round(root.u * 0.7)) : 0
+
+                anchors {
+                    right: parent.right
+                    rightMargin: Math.round(root.u * 0.8)
+                    verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: keyBadgeText
+
+                    anchors.centerIn: parent
+                    color: parent.match ? "#6ee59c" : root.textDim
+                    font.pixelSize: Math.round(root.f * 0.72)
+                    font.weight: parent.match ? Font.Bold : Font.Normal
+                    text: parent.key
                 }
             }
             Text {
                 id: stars
 
-                readonly property int n: Mixxx.TrackNotes.revision >= 0 && trackRow.info.url ? root.ratingOf(trackRow.info) : 0
+                readonly property int n: root.showLib.indexOf("rating") >= 0 && Mixxx.TrackNotes.revision >= 0 && trackRow.info.url ? root.ratingOf(trackRow.info) : 0
 
                 color: "#f5b942"
-                font.pixelSize: Math.round(root.f * 0.7)
+                font.pixelSize: Math.round(root.f * 0.52)
                 text: n > 0 ? "★".repeat(n) : ""
 
                 anchors {
-                    right: parent.right
-                    rightMargin: Math.round(root.u * 1.0)
+                    right: keyBadge.visible ? keyBadge.left : parent.right
+                    rightMargin: keyBadge.visible ? Math.round(root.u * 0.5) : Math.round(root.u * 1.0)
                     verticalCenter: parent.verticalCenter
                 }
             }
             TapHandler {
                 id: rowTap
 
-                onTapped: root.playRow(trackRow.index)
+                onTapped: trackRow.isCurrent ? root.nowPlayingOpen = true : root.playRow(trackRow.index)
             }
         }
 
@@ -820,7 +1492,7 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.9)
-                text: root.searchOpen ? "Nichts gefunden" : (Mixxx.Library.libraryScanActive ? "Musik wird eingelesen …" : "Keine Titel")
+                text: root.searchOpen ? "Nothing found" : (Mixxx.Library.libraryScanActive ? "Scanning music …" : "No tracks")
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -837,7 +1509,7 @@ Rectangle {
                     color: "#111111"
                     font.pixelSize: Math.round(root.f * 0.9)
                     font.weight: Font.DemiBold
-                    text: "Musikordner hinzufügen"
+                    text: "Add music folder"
                 }
                 TapHandler {
                     id: addFolderTap
@@ -845,6 +1517,204 @@ Rectangle {
                     onTapped: folderDialog.openList()
                 }
             }
+        }
+    }
+
+    // ---- source PC: tracks of the computer's collection ----
+    ListView {
+        id: pcTrackView
+
+        bottomMargin: (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        cacheBuffer: Math.round(root.u * 20)
+        clip: true
+        model: root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? root.pcTracks : [])
+        visible: root.historyTab || (root.showTracks && root.pcSource)
+
+        anchors {
+            bottom: parent.bottom
+            left: parent.left
+            right: parent.right
+            top: crumbBar.bottom
+            topMargin: Math.round(root.u * 0.5)
+        }
+
+        // History: "Clear history" above the list (a second tap confirms).
+        header: Item {
+            height: root.historyTab && pcTrackView.count > 0 ? Math.round(root.u * 3.2) : 0
+            visible: height > 0
+            width: ListView.view.width
+
+            Rectangle {
+                id: clearHistoryButton
+
+                property bool armed: false
+
+                color: armed ? "#5a1d24" : (clearHistoryTap.pressed ? "#2a2a32" : root.card)
+                height: Math.round(root.u * 2.2)
+                radius: height / 2
+                width: clearHistoryText.implicitWidth + Math.round(root.u * 1.8)
+
+                anchors {
+                    right: parent.right
+                    rightMargin: Math.round(root.u * 1.0)
+                    verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: clearHistoryText
+
+                    anchors.centerIn: parent
+                    color: clearHistoryButton.armed ? "#ffb3bb" : root.textMain
+                    font.pixelSize: Math.round(root.f * 0.8)
+                    text: clearHistoryButton.armed ? "Really clear?" : "Clear history"
+                }
+                Timer {
+                    id: disarm
+
+                    interval: 3000
+                    onTriggered: clearHistoryButton.armed = false
+                }
+                MouseArea {
+                    id: clearHistoryTap
+
+                    anchors.fill: parent
+                    onClicked: {
+                        if (clearHistoryButton.armed) {
+                            clearHistoryButton.armed = false;
+                            Mixxx.TrackNotes.clearHistory();
+                        } else {
+                            clearHistoryButton.armed = true;
+                            disarm.restart();
+                        }
+                    }
+                }
+            }
+        }
+        delegate: Rectangle {
+            id: pcRow
+
+            required property int index
+            required property var modelData
+            readonly property bool here: modelData.url !== ""
+            readonly property bool isCurrent: here && root.current && root.current.url === modelData.url
+            readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
+                [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
+                 here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
+
+            color: pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+            height: Math.round(root.u * 3.4)
+            opacity: here ? 1 : 0.38
+            width: ListView.view.width
+
+            Rectangle {
+                id: pcCover
+
+                readonly property color tint: root.colorFor(pcRow.modelData)
+
+                color: root.tileColor(tint)
+                height: Math.round(root.u * 2.5)
+                radius: Math.round(root.u * 0.35)
+                width: height
+
+                anchors {
+                    left: parent.left
+                    leftMargin: Math.round(root.u * 1.0)
+                    verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    color: pcCover.tint
+                    font.pixelSize: Math.round(root.f * 1.0)
+                    font.weight: Font.DemiBold
+                    text: pcRow.here ? (pcRow.modelData.title || "?").charAt(0).toUpperCase() : "–"
+                }
+            }
+            Column {
+                spacing: Math.round(root.u * 0.1)
+
+                anchors {
+                    left: pcCover.right
+                    leftMargin: Math.round(root.u * 0.8)
+                    right: pcStars.left
+                    rightMargin: Math.round(root.u * 0.6)
+                    verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    color: pcRow.isCurrent ? root.accent : root.textMain
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.f * 0.95)
+                    font.weight: Font.DemiBold
+                    text: pcRow.texts[0]
+                    width: parent.width
+                }
+                Text {
+                    color: root.textDim
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.f * 0.78)
+                    text: pcRow.texts[1]
+                    visible: text !== ""
+                    width: parent.width
+                }
+            }
+            // The key at the right (settings: shown infos). Matching the current track
+            // (settings: matching keys): highlighted.
+            Rectangle {
+                id: pcKeyBadge
+
+                readonly property string key: root.keyTextOf(pcRow.modelData)
+                readonly property bool match: root.showKeys && root.currentKey !== "" && !pcRow.isCurrent && root.keysMatch(key, root.currentKey)
+
+                color: match ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
+                height: pcKeyBadgeText.implicitHeight + Math.round(root.u * 0.3)
+                radius: Math.round(root.u * 0.3)
+                visible: root.showLib.indexOf("key") >= 0 && key !== ""
+                width: visible ? Math.max(Math.round(root.u * 2.6), pcKeyBadgeText.implicitWidth + Math.round(root.u * 0.7)) : 0
+
+                anchors {
+                    right: parent.right
+                    rightMargin: Math.round(root.u * 0.8)
+                    verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: pcKeyBadgeText
+
+                    anchors.centerIn: parent
+                    color: parent.match ? "#6ee59c" : root.textDim
+                    font.pixelSize: Math.round(root.f * 0.72)
+                    font.weight: parent.match ? Font.Bold : Font.Normal
+                    text: parent.key
+                }
+            }
+            Text {
+                id: pcStars
+
+                readonly property int n: root.showLib.indexOf("rating") < 0 ? 0 : Mixxx.TrackNotes.revision >= 0 && pcRow.here ? root.ratingOf(pcRow.modelData) : (pcRow.modelData.rating || 0)
+
+                color: "#f5b942"
+                font.pixelSize: Math.round(root.f * 0.52)
+                text: n > 0 ? "★".repeat(n) : ""
+
+                anchors {
+                    right: pcKeyBadge.visible ? pcKeyBadge.left : parent.right
+                    rightMargin: pcKeyBadge.visible ? Math.round(root.u * 0.5) : Math.round(root.u * 1.0)
+                    verticalCenter: parent.verticalCenter
+                }
+            }
+            TapHandler {
+                id: pcTap
+
+                enabled: pcRow.here
+                onTapped: pcRow.isCurrent ? root.nowPlayingOpen = true : root.playPc(pcRow.index)
+            }
+        }
+
+        Text {
+            anchors.centerIn: parent
+            color: root.textDim
+            font.pixelSize: Math.round(root.f * 0.9)
+            text: root.searchOpen ? "Nothing found" : root.historyTab ? "Nothing played yet" : "No tracks on this device"
+            visible: pcTrackView.count === 0
         }
     }
 
@@ -913,13 +1783,13 @@ Rectangle {
                 color: root.textMain
                 font.pixelSize: Math.round(root.f * 0.9)
                 font.weight: Font.DemiBold
-                text: "Musik wird eingelesen …" + (scanCard.count > 0 ? "  " + scanCard.count + " neue Titel" : "")
+                text: "Scanning music …" + (scanCard.count > 0 ? "  " + scanCard.count + " new tracks" : "")
             }
             Text {
                 color: root.textDim
                 elide: Text.ElideMiddle
                 font.pixelSize: Math.round(root.f * 0.75)
-                text: scanCard.file !== "" ? scanCard.file : "Ordner werden durchsucht"
+                text: scanCard.file !== "" ? scanCard.file : "Searching folders"
                 width: parent.width
             }
         }
@@ -928,7 +1798,7 @@ Rectangle {
 
             color: cancelArea.pressed ? root.textMain : root.textDim
             font.pixelSize: Math.round(root.f * 0.85)
-            text: Mixxx.Library.scanner.cancelling ? "Bricht ab …" : "Abbrechen"
+            text: Mixxx.Library.scanner.cancelling ? "Cancelling …" : "Cancel"
 
             anchors {
                 right: parent.right
@@ -985,6 +1855,51 @@ Rectangle {
     Rectangle {
         id: miniPlayer
 
+        // Swiping: how far cover and title follow the finger; they slide out and the next
+        // track slides in from the other side.
+        property real slideX: 0
+        property int slideDir: 0
+        function finishSlide(dir) {
+            miniPlayer.slideDir = dir;
+            slideOut.to = dir < 0 ? -miniPlayer.width : miniPlayer.width;
+            slideOut.start();
+        }
+        NumberAnimation {
+            id: slideOut
+
+            duration: 140
+            easing.type: Easing.InQuad
+            property: "slideX"
+            target: miniPlayer
+
+            onFinished: {
+                if (miniPlayer.slideDir < 0)
+                    root.next(false);
+                else
+                    root.previous();
+                miniPlayer.slideX = -slideOut.to * 0.6;
+                slideIn.start();
+            }
+        }
+        NumberAnimation {
+            id: slideIn
+
+            duration: 180
+            easing.type: Easing.OutCubic
+            property: "slideX"
+            target: miniPlayer
+            to: 0
+        }
+        NumberAnimation {
+            id: slideBack
+
+            duration: 150
+            easing.type: Easing.OutCubic
+            property: "slideX"
+            target: miniPlayer
+            to: 0
+        }
+
         clip: true
         color: "#202028"
         height: Math.round(root.u * 4.0)
@@ -993,7 +1908,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: Math.round(root.u * 0.6)
+            bottomMargin: Math.round(root.u * 0.6) + root.navInset
             left: parent.left
             leftMargin: Math.round(root.u * 0.5)
             right: parent.right
@@ -1015,6 +1930,10 @@ Rectangle {
         Rectangle {
             id: miniCover
 
+            opacity: 1 - Math.min(0.7, Math.abs(miniPlayer.slideX) / miniPlayer.width)
+            transform: Translate {
+                x: miniPlayer.slideX
+            }
             clip: true
             color: root.accent
             height: Math.round(root.u * 2.6)
@@ -1036,6 +1955,11 @@ Rectangle {
             }
         }
         Column {
+            opacity: 1 - Math.min(0.8, Math.abs(miniPlayer.slideX) / (miniPlayer.width * 0.6))
+            transform: Translate {
+                x: miniPlayer.slideX
+            }
+
             anchors {
                 left: miniCover.right
                 leftMargin: Math.round(root.u * 0.7)
@@ -1060,8 +1984,40 @@ Rectangle {
                 width: parent.width
             }
         }
-        TapHandler {
-            onTapped: root.nowPlayingOpen = true
+        // A tap opens the song screen, a swipe to the left / right plays the next / previous
+        // track. (MouseAreas: a TapHandler let the tap through to the track list below.)
+        MouseArea {
+            id: miniArea
+
+            property real startX: 0
+            property bool swiping: false
+
+            acceptedButtons: Qt.AllButtons
+            anchors.fill: parent
+            preventStealing: true
+
+            onPressed: mouse => {
+                startX = mouse.x;
+                swiping = false;
+            }
+            onPositionChanged: mouse => {
+                if (Math.abs(mouse.x - startX) > root.u * 0.8)
+                    swiping = true;
+                if (swiping && !slideOut.running && !slideIn.running)
+                    miniPlayer.slideX = mouse.x - startX;
+            }
+            onReleased: mouse => {
+                const dx = mouse.x - startX;
+                if (swiping && dx < -root.u * 3)
+                    miniPlayer.finishSlide(-1);
+                else if (swiping && dx > root.u * 3)
+                    miniPlayer.finishSlide(1);
+                else if (swiping)
+                    slideBack.start();
+                else
+                    root.nowPlayingOpen = true;
+                swiping = false;
+            }
         }
         Row {
             id: miniButtons
@@ -1070,30 +2026,29 @@ Rectangle {
 
             anchors {
                 right: parent.right
-                rightMargin: Math.round(root.u * 0.9)
+                rightMargin: Math.round(root.u * 1.1)
                 verticalCenter: parent.verticalCenter
             }
 
-            DJ.PlayerIcon {
-                color: root.textMain
-                height: Math.round(root.u * 1.6)
-                name: root.playing ? "pause" : "play"
-                width: height
-
-                TapHandler {
-                    margin: root.u * 0.5
-                    onTapped: root.togglePlay()
-                }
+            // The key of the track.
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.85)
+                font.weight: Font.DemiBold
+                text: root.currentKey
+                visible: text !== ""
             }
             DJ.PlayerIcon {
                 color: root.textMain
-                height: Math.round(root.u * 1.4)
-                name: "next"
+                height: Math.round(root.u * 1.8)
+                name: root.playing ? "pause" : "play"
                 width: height
 
-                TapHandler {
-                    margin: root.u * 0.5
-                    onTapped: root.next(false)
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -root.u * 0.5
+                    onClicked: root.togglePlay()
                 }
             }
         }
@@ -1120,73 +2075,25 @@ Rectangle {
     }
 
     // ================= menus =================
-    Popup {
-        id: moreMenu
-
-        modal: true
-        parent: Overlay.overlay
-        padding: Math.round(root.u * 0.4)
-        width: Math.round(root.u * 12)
-        x: parent ? parent.width - width - root.u : 0
-        y: Math.round(root.u * 3)
-
-        background: Rectangle {
-            color: "#26262e"
-            radius: Math.round(root.u * 0.6)
-
-            // Taps on free space of the popup stay in it (never reach the list below).
-            MouseArea {
-                acceptedButtons: Qt.AllButtons
-                anchors.fill: parent
-            }
-        }
-
-        contentItem: Column {
-            Repeater {
-                model: [{ t: "Quelle wählen", a: "source" }, { t: Mixxx.PcSync.serverAvailable ? "Handy verbinden" : (Mixxx.PcSync.paired ? "PC-Sync" : "Mit PC verbinden"), a: "sync" }, { t: "Musikordner", a: "folders" }, { t: Mixxx.Library.libraryScanActive ? "Wird eingelesen …" : "Neu einlesen", a: "rescan" }, { t: "DJ-Modus", a: "dj" }, { t: "Beenden", a: "quit" }]
-
-                Rectangle {
-                    required property var modelData
-
-                    color: menuTap.pressed ? "#33333d" : "transparent"
-                    height: Math.round(root.u * 2.6)
-                    radius: Math.round(root.u * 0.4)
-                    width: moreMenu.availableWidth
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: root.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.textMain
-                        font.pixelSize: Math.round(root.f * 0.95)
-                        text: parent.modelData.t
-                    }
-                    TapHandler {
-                        id: menuTap
-
-                        onTapped: {
-                            moreMenu.close();
-                            const a = parent.modelData.a;
-                            if (a === "dj")
-                                AdvSettings.playerMode = false;
-                            else if (a === "sync")
-                                syncDialog.open();
-                            else if (a === "folders")
-                                folderDialog.openList();
-                            else if (a === "rescan") {
-                                // New, changed and moved files of the music folders; the
-                                // list refreshes when the scan ends (Connections below).
-                                if (!Mixxx.Library.libraryScanActive)
-                                    Mixxx.Library.rescanLibrary();
-                            }
-                            else if (a === "quit")
-                                quitDialog.open();
-                            else
-                                sourceMenu.open();
-                        }
-                    }
-                }
-            }
+    // What the rows of the settings page do (library, sync, app).
+    function menuAction(a) {
+        if (a === "dj") {
+            settingsDialog.close();
+            AdvSettings.playerMode = false;
+        } else if (a === "sync") {
+            syncDialog.open();
+        } else if (a === "folders") {
+            folderDialog.openList();
+        } else if (a === "rescan") {
+            // New, changed and moved files of the music folders; the list refreshes when the
+            // scan ends (Connections below).
+            if (!Mixxx.Library.libraryScanActive)
+                Mixxx.Library.rescanLibrary();
+        } else if (a === "quit") {
+            quitDialog.open();
+        } else if (a === "source") {
+            settingsDialog.close();
+            sourceMenu.open();
         }
     }
     Popup {
@@ -1199,6 +2106,9 @@ Rectangle {
             if (Mixxx.DeviceStatus.stick2Present)
                 list.push({ kind: "USB2", t: Mixxx.DeviceStatus.stickInfo(2).label || "USB2" });
             list.push({ kind: "TABLET", t: root.deviceName() });
+            // The collection of the computer (after a WLAN SYNC).
+            if (Mixxx.PcSync.trackCount > 0)
+                list.push({ kind: "PC", t: root.pcSourceName() });
             return list;
         }
 
@@ -1225,7 +2135,7 @@ Rectangle {
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.8)
                 leftPadding: root.u
-                text: "Quelle"
+                text: "Source"
                 topPadding: Math.round(root.u * 0.4)
                 bottomPadding: Math.round(root.u * 0.4)
             }
@@ -1234,7 +2144,7 @@ Rectangle {
 
                 Rectangle {
                     required property var modelData
-                    readonly property bool chosen: root.host && root.host.chosenSource === modelData.kind
+                    readonly property bool chosen: modelData.kind === "PC" ? root.pcSource : (!root.pcSource && root.host && root.host.chosenSource === modelData.kind)
 
                     color: sourceTap.pressed ? "#33333d" : "transparent"
                     height: Math.round(root.u * 2.6)
@@ -1255,7 +2165,12 @@ Rectangle {
 
                         onTapped: {
                             sourceMenu.close();
-                            root.host.chooseSource(parent.modelData.kind, parent.modelData.t);
+                            if (parent.modelData.kind === "PC") {
+                                root.setPcSource(true);
+                            } else {
+                                root.setPcSource(false);
+                                root.host.chooseSource(parent.modelData.kind, parent.modelData.t);
+                            }
                             Qt.callLater(() => root.selectTab(root.tab));
                         }
                     }
@@ -1267,6 +2182,11 @@ Rectangle {
     // ---- WLAN SYNC with FLXXX3 on the computer ----
     DJ.PlayerSyncDialog {
         id: syncDialog
+
+        player: root
+    }
+    DJ.PlayerSettings {
+        id: settingsDialog
 
         player: root
     }
@@ -1303,12 +2223,12 @@ Rectangle {
                 color: root.textMain
                 font.pixelSize: Math.round(root.f * 1.15)
                 font.weight: Font.DemiBold
-                text: "FLXXX3 beenden?"
+                text: "Quit FLXXX3?"
             }
             Text {
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.9)
-                text: "Die Wiedergabe stoppt."
+                text: "Playback will stop."
                 width: parent.width
                 wrapMode: Text.Wrap
             }
@@ -1321,7 +2241,7 @@ Rectangle {
                 spacing: Math.round(root.u * 0.5)
 
                 Repeater {
-                    model: [{ t: "Abbrechen", a: "cancel" }, { t: "Beenden", a: "quit" }]
+                    model: [{ t: "Cancel", a: "cancel" }, { t: "Quit", a: "quit" }]
 
                     Rectangle {
                         required property var modelData
@@ -1366,16 +2286,24 @@ Rectangle {
         property string path: ""
         property var subFolders: []
         property string message: ""
-        property string removeAsk: ""
         readonly property var ownStorage: Mixxx.DeviceStatus.tabletInfo()
+
+        // Chosen folders: in the list to remove them, in the browser to add them (several at
+        // once, also from different places).
+        property var selected: []
+        property bool removeArmed: false
 
         function openList() {
             folderDialog.page = "list";
-            folderDialog.removeAsk = "";
+            folderDialog.selected = [];
+            folderDialog.removeArmed = false;
+            folderDialog.message = "";
             folderDialog.folders = Mixxx.Library.libraryDirectories();
             folderDialog.open();
         }
         function browse(path) {
+            if (folderDialog.page !== "browse")
+                folderDialog.selected = [];
             folderDialog.page = "browse";
             folderDialog.message = "";
             folderDialog.path = path;
@@ -1387,19 +2315,44 @@ Rectangle {
                 return;
             folderDialog.browse(folderDialog.path.substring(0, cut));
         }
-        function addHere() {
-            // 0 = added, 1 = already in the library
-            const result = Mixxx.Library.addSource(
-                    (folderDialog.path.startsWith("/") ? "file://" : "file:///") + folderDialog.path);
-            if (result === 0) {
+        function toggle(path) {
+            const i = folderDialog.selected.indexOf(path);
+            folderDialog.selected = i >= 0 ? folderDialog.selected.filter(p => p !== path) : folderDialog.selected.concat([path]);
+            folderDialog.removeArmed = false;
+        }
+        // Adds the chosen folders (none chosen: the open folder).
+        function addSelected() {
+            const paths = folderDialog.selected.length > 0 ? folderDialog.selected : [folderDialog.path];
+            let added = 0;
+            let already = 0;
+            for (const path of paths) {
+                // 0 = added, 1 = already in the library
+                const result = Mixxx.Library.addSource((path.startsWith("/") ? "file://" : "file:///") + path);
+                if (result === 0)
+                    added++;
+                else if (result === 1)
+                    already++;
+            }
+            if (added > 0) {
                 Mixxx.Library.rescanLibrary();
                 folderDialog.openList();
                 root.libraryChanged();
-            } else if (result === 1) {
-                folderDialog.message = "Dieser Ordner ist schon dabei.";
+            } else if (already > 0) {
+                folderDialog.message = already === 1 ? "This folder is already added." : "These folders are already added.";
             } else {
-                folderDialog.message = "Dieser Ordner kann nicht hinzugefügt werden.";
+                folderDialog.message = "These folders cannot be added.";
             }
+        }
+        // Removes the chosen folders from the library (the files stay); asks first.
+        function removeSelected() {
+            if (!folderDialog.removeArmed) {
+                folderDialog.removeArmed = true;
+                return;
+            }
+            for (const path of folderDialog.selected)
+                Mixxx.Library.removeLibraryDirectory(path);
+            folderDialog.openList();
+            root.libraryChanged();
         }
 
         modal: true
@@ -1455,7 +2408,7 @@ Rectangle {
                     elide: Text.ElideLeft
                     font.pixelSize: Math.round(root.f * 1.1)
                     font.weight: Font.DemiBold
-                    text: folderDialog.page === "list" ? "Musikordner" : (folderDialog.path === folderDialog.ownStorage.path ? root.deviceName() : folderDialog.path.substring(folderDialog.path.lastIndexOf("/") + 1))
+                    text: folderDialog.page === "list" ? "Music folders" : (folderDialog.path === folderDialog.ownStorage.path ? root.deviceName() : folderDialog.path.substring(folderDialog.path.lastIndexOf("/") + 1))
                     width: parent.width - Math.round(root.u * 2)
                 }
             }
@@ -1463,8 +2416,8 @@ Rectangle {
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.8)
                 text: folderDialog.page === "list"
-                      ? (folderDialog.folders.length === 0 ? "Noch kein Ordner. Füge den Ordner mit deiner Musik hinzu." : "Diese Ordner liest FLXXX3 als Quelle " + root.deviceName() + ".")
-                      : "Tippe auf einen Ordner, um hineinzugehen."
+                      ? (folderDialog.folders.length === 0 ? "No folder yet. Add the folder with your music." : "FLXXX3 reads these folders as source " + root.deviceName() + ".")
+                      : "Checkbox: select folders (several possible). Name: open folder."
                 width: parent.width
                 wrapMode: Text.Wrap
             }
@@ -1475,91 +2428,119 @@ Rectangle {
                 width: parent.width
 
                 delegate: Rectangle {
+                    id: folderRow
+
                     required property var modelData
                     readonly property string text: folderDialog.page === "list" ? String(modelData.path || modelData) : String(modelData)
+                    readonly property string fullPath: folderDialog.page === "list" ? text : folderDialog.path + "/" + text
+                    readonly property bool chosen: folderDialog.selected.indexOf(fullPath) >= 0
 
-                    color: folderRowTap.pressed ? "#2e2e38" : "transparent"
-                    height: Math.round(root.u * 2.6)
+                    color: folderRowTap.pressed ? "#2e2e38" : (chosen ? "#2a2230" : "transparent")
+                    height: Math.round(root.u * 2.8)
                     radius: Math.round(root.u * 0.4)
                     width: ListView.view.width
 
+                    // Check box: chooses the folder.
+                    Rectangle {
+                        id: folderCheck
+
+                        border.color: folderRow.chosen ? root.accent : "#5a5a66"
+                        border.width: Math.max(1, Math.round(root.u * 0.12))
+                        color: folderRow.chosen ? root.accent : "transparent"
+                        height: Math.round(root.u * 1.5)
+                        radius: Math.round(root.u * 0.3)
+                        width: height
+
+                        anchors {
+                            left: parent.left
+                            leftMargin: Math.round(root.u * 0.5)
+                            verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            color: "#000000"
+                            font.pixelSize: Math.round(root.f * 0.85)
+                            font.weight: Font.Bold
+                            text: "✓"
+                            visible: folderRow.chosen
+                        }
+                    }
                     Text {
                         color: root.textMain
                         elide: folderDialog.page === "list" ? Text.ElideLeft : Text.ElideRight
                         font.pixelSize: Math.round(root.f * 0.9)
-                        text: parent.text
+                        text: folderRow.text
                         verticalAlignment: Text.AlignVCenter
 
                         anchors {
                             bottom: parent.bottom
-                            left: parent.left
+                            left: folderCheck.right
                             leftMargin: Math.round(root.u * 0.6)
-                            right: removeIcon.left
+                            right: openArrow.left
                             rightMargin: Math.round(root.u * 0.4)
                             top: parent.top
                         }
                     }
-                    TapHandler {
-                        id: folderRowTap
+                    // Browser: the arrow (and the name) goes into the folder.
+                    Text {
+                        id: openArrow
 
-                        onTapped: {
-                            if (folderDialog.page === "browse")
-                                folderDialog.browse(folderDialog.path + "/" + parent.text);
-                        }
-                    }
-                    // list: remove the folder from the library (asks first)
-                    DJ.PlayerIcon {
-                        id: removeIcon
-
-                        color: folderDialog.removeAsk === parent.text ? "#ff6a6a" : root.textDim
-                        height: Math.round(root.u * 1.1)
-                        name: "close"
-                        visible: folderDialog.page === "list"
-                        width: visible ? height : 0
+                        color: root.textDim
+                        font.pixelSize: Math.round(root.f * 1.2)
+                        text: "›"
+                        visible: folderDialog.page === "browse"
+                        width: visible ? implicitWidth : 0
 
                         anchors {
                             right: parent.right
-                            rightMargin: Math.round(root.u * 0.6)
+                            rightMargin: Math.round(root.u * 0.7)
                             verticalCenter: parent.verticalCenter
                         }
-                        TapHandler {
-                            margin: root.u * 0.5
-                            onTapped: {
-                                const path = removeIcon.parent.text;
-                                if (folderDialog.removeAsk !== path) {
-                                    folderDialog.removeAsk = path;
-                                    return;
-                                }
-                                Mixxx.Library.removeLibraryDirectory(path);
-                                folderDialog.openList();
-                                root.libraryChanged();
-                            }
+                    }
+                    MouseArea {
+                        id: folderRowTap
+
+                        anchors.fill: parent
+                        onClicked: mouse => {
+                            // List: the whole row chooses. Browser: the box chooses, the rest
+                            // opens the folder.
+                            if (folderDialog.page === "list" || mouse.x < folderCheck.x + folderCheck.width + root.u * 0.6)
+                                folderDialog.toggle(folderRow.fullPath);
+                            else
+                                folderDialog.browse(folderRow.fullPath);
                         }
                     }
                 }
             }
             Text {
-                color: "#ff9a6a"
+                color: folderDialog.removeArmed ? "#ff9a6a" : root.textDim
                 font.pixelSize: Math.round(root.f * 0.8)
-                text: folderDialog.removeAsk !== "" ? "Zum Entfernen noch einmal auf \u00d7 tippen (die Dateien bleiben)." : folderDialog.message
+                text: folderDialog.removeArmed ? "Tap again to remove (the files stay)."
+                    : folderDialog.message !== "" ? folderDialog.message
+                    : folderDialog.selected.length > 0 ? folderDialog.selected.length + (folderDialog.selected.length === 1 ? " folder selected" : " folders selected")
+                    : ""
                 visible: text !== ""
                 width: parent.width
                 wrapMode: Text.Wrap
             }
-            Row {
-                anchors.right: parent.right
+            Flow {
+                layoutDirection: Qt.RightToLeft
                 spacing: Math.round(root.u * 0.5)
+                width: parent.width
 
                 Repeater {
                     model: folderDialog.page === "list"
-                           ? [{ t: "Schließen", a: "close" }, { t: "Ordner hinzufügen", a: "add" }]
-                           : [{ t: "Abbrechen", a: "list" }, { t: "Diesen Ordner nehmen", a: "take" }]
+                           ? (folderDialog.selected.length > 0
+                              ? [{ t: folderDialog.removeArmed ? "Really remove" : "Remove " + folderDialog.selected.length, a: "remove" }, { t: "Deselect", a: "none" }]
+                              : [{ t: "Add folder", a: "add" }, { t: "Close", a: "close" }])
+                           : [{ t: folderDialog.selected.length > 0 ? "Add " + folderDialog.selected.length : "Use this folder", a: "take" }, { t: "Cancel", a: "list" }]
 
                     Rectangle {
                         required property var modelData
-                        readonly property bool main: modelData.a === "add" || modelData.a === "take"
+                        readonly property bool main: modelData.a === "add" || modelData.a === "take" || modelData.a === "remove"
 
-                        color: main ? (folderButtonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (folderButtonTap.pressed ? "#33333d" : "transparent")
+                        color: modelData.a === "remove" ? (folderButtonTap.pressed ? "#8a2e38" : "#b33a46")
+                             : main ? (folderButtonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (folderButtonTap.pressed ? "#33333d" : "transparent")
                         height: Math.round(root.u * 2.4)
                         radius: height / 2
                         width: folderButtonText.implicitWidth + Math.round(root.u * 2)
@@ -1568,15 +2549,16 @@ Rectangle {
                             id: folderButtonText
 
                             anchors.centerIn: parent
-                            color: parent.main ? "#111111" : "#e0e0e6"
+                            color: parent.modelData.a === "remove" ? "#ffffff" : parent.main ? "#111111" : "#e0e0e6"
                             font.pixelSize: Math.round(root.f * 0.9)
                             font.weight: parent.main ? Font.DemiBold : Font.Normal
                             text: parent.modelData.t
                         }
-                        TapHandler {
+                        MouseArea {
                             id: folderButtonTap
 
-                            onTapped: {
+                            anchors.fill: parent
+                            onClicked: {
                                 const a = parent.modelData.a;
                                 if (a === "close")
                                     folderDialog.close();
@@ -1584,8 +2566,13 @@ Rectangle {
                                     folderDialog.browse(folderDialog.ownStorage.path);
                                 else if (a === "list")
                                     folderDialog.openList();
-                                else
-                                    folderDialog.addHere();
+                                else if (a === "remove")
+                                    folderDialog.removeSelected();
+                                else if (a === "none") {
+                                    folderDialog.selected = [];
+                                    folderDialog.removeArmed = false;
+                                } else
+                                    folderDialog.addSelected();
                             }
                         }
                     }

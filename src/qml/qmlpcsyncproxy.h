@@ -111,6 +111,10 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE void removeDevice(const QString& id);
     /// Reads rekordbox.xml and tells what is in it: { ok, tracks, playlists, error }.
     Q_INVOKABLE QVariantMap checkXml() const;
+    /// Computer: takes the collection from its own rekordbox.xml (source "rekordbox" of the
+    /// music player). The tracks play from their paths when the files are there. Reads the
+    /// file again only when it changed since the last time.
+    Q_INVOKABLE void loadLocalCollection();
 
     // ---- phone (client) ----
     bool paired() const {
@@ -158,6 +162,9 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE void sync();
     /// Forgets the computer (the fetched collection stays until the next pairing).
     Q_INVOKABLE void unpair();
+    /// Phone: checks the connection to the computer now and every 30 seconds while `watching`
+    /// (the sync page is open); otherwise the phone does not contact the computer.
+    Q_INVOKABLE void setWatching(bool watching);
     /// Finds the fetched tracks among the files of the phone again (after reading in folders).
     Q_INVOKABLE void rematch();
 
@@ -234,6 +241,8 @@ class QmlPcSyncProxy : public QObject {
     QVariantList m_found;
     QTimer* m_pPingTimer = nullptr;
     bool m_pcOnline = false;
+    QDateTime m_localXmlTime; // computer: rekordbox.xml when it was read last
+    QString m_localXmlPath;
     QJsonObject m_library;                // what the computer sent
     QHash<QString, QVariantMap> m_matches; // track id -> { url, match }
     int m_matched = 0;

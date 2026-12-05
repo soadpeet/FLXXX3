@@ -2,6 +2,8 @@
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 
+#include <functional>
+
 #include <QString>
 #include <QStringList>
 
@@ -36,6 +38,23 @@ int ejectRemovableVolume(const QString& id);
 void setStartMonitor(int index);
 // PLAYER mode: upright on phones and tablets (Android), landscape again in DJ mode.
 void setPortrait(bool portrait);
+
+/// Android: the app goes to the background (BACK in the music player), it keeps running.
+/// Elsewhere: nothing.
+void moveToBackground();
+
+/// Android: the music player as a media app of the system (note in the status bar, small
+/// player in the notifications, keeps the app alive in the background). updateMediaPlayer
+/// starts it or shows the new state; stopMediaPlayer ends it. The buttons of the system player
+/// come to the handler (on the GUI thread): "play", "pause", "toggle", "next", "previous",
+/// "seek" (value = position in ms). Elsewhere: nothing.
+void updateMediaPlayer(const QString& title,
+        const QString& artist,
+        qint64 durationMs,
+        qint64 positionMs,
+        bool playing);
+void stopMediaPlayer();
+void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler);
 
 /// Root of the device's own storage, where own music folders live (the folder picker starts
 /// here), and its name on the SOURCE screen.

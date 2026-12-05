@@ -113,7 +113,10 @@ Popup {
         color: "#b0000000"
     }
 
+    // The phone talks to the computer only while this page is open.
+    onClosed: Mixxx.PcSync.setWatching(false)
     onOpened: {
+        Mixxx.PcSync.setWatching(true);
         codeField.text = "";
         if (dialog.isServer) {
             dialog.xmlInfo = dialog.sync.checkXml();
@@ -158,7 +161,7 @@ Popup {
                 color: "#ffffff"
                 font.pixelSize: Math.round(dialog.f * 1.25)
                 font.weight: Font.DemiBold
-                text: dialog.isServer ? "Handy verbinden" : (dialog.sync.paired ? dialog.sync.pcName : "Mit PC verbinden")
+                text: dialog.isServer ? "Connect phone" : (dialog.sync.paired ? dialog.sync.pcName : "Connect to PC")
             }
             DJ.PlayerIcon {
                 anchors.right: parent.right
@@ -213,13 +216,13 @@ Popup {
                         color: "#ffffff"
                         font.pixelSize: Math.round(dialog.f * 0.95)
                         font.weight: Font.DemiBold
-                        text: dialog.sync.serverRunning ? "Sync an" : (dialog.sync.serverEnabled ? "Sync startet nicht" : "Sync aus")
+                        text: dialog.sync.serverRunning ? "Sync on" : (dialog.sync.serverEnabled ? "Sync does not start" : "Sync off")
                     }
                     Text {
                         color: "#9a9aa3"
                         elide: Text.ElideRight
                         font.pixelSize: Math.round(dialog.f * 0.8)
-                        text: dialog.sync.serverRunning ? dialog.sync.computerName + "  ·  " + dialog.sync.addresses.join(", ") : (dialog.sync.serverEnabled ? dialog.sync.serverError : "Kein Handy kann diesen PC erreichen")
+                        text: dialog.sync.serverRunning ? dialog.sync.computerName + "  ·  " + dialog.sync.addresses.join(", ") : (dialog.sync.serverEnabled ? dialog.sync.serverError : "No phone can reach this PC")
                         width: parent.width
                     }
                 }
@@ -260,7 +263,7 @@ Popup {
             Text {
                 color: dialog.sync.connectedDevices.length > 0 ? "#33d17a" : "#9a9aa3"
                 font.pixelSize: Math.round(dialog.f * 0.9)
-                text: dialog.sync.connectedDevices.length > 0 ? "● Verbunden: " + dialog.sync.connectedDevices.join(", ") : "Gerade ist kein Handy verbunden"
+                text: dialog.sync.connectedDevices.length > 0 ? "● Connected: " + dialog.sync.connectedDevices.join(", ") : "No phone connected right now"
                 visible: dialog.sync.serverRunning && dialog.sync.pairedDevices.length > 0
                 width: parent.width
                 wrapMode: Text.Wrap
@@ -273,7 +276,7 @@ Popup {
                 Text {
                     color: dialog.xmlInfo.ok ? "#e0e0e6" : "#e05050"
                     font.pixelSize: Math.round(dialog.f * 0.9)
-                    text: dialog.xmlInfo.ok ? "rekordbox.xml:  " + dialog.xmlInfo.tracks + " Titel,  " + dialog.xmlInfo.playlists + " Playlists" : (dialog.xmlInfo.error || "")
+                    text: dialog.xmlInfo.ok ? "rekordbox.xml:  " + dialog.xmlInfo.tracks + " tracks,  " + dialog.xmlInfo.playlists + " Playlists" : (dialog.xmlInfo.error || "")
                     width: parent.width
                     wrapMode: Text.Wrap
                 }
@@ -313,7 +316,7 @@ Popup {
                         color: "#9a9aa3"
                         font.pixelSize: Math.round(dialog.f * 0.8)
                         horizontalAlignment: Text.AlignHCenter
-                        text: "Am Handy: Player > ⋮ > Mit PC verbinden\ngültig noch " + Math.floor(dialog.secondsLeft / 60) + ":" + String(dialog.secondsLeft % 60).padStart(2, "0")
+                        text: "On the phone: Player > ⋮ > Connect to PC\nvalid for " + Math.floor(dialog.secondsLeft / 60) + ":" + String(dialog.secondsLeft % 60).padStart(2, "0")
                         width: parent.width
                         wrapMode: Text.Wrap
                     }
@@ -322,7 +325,7 @@ Popup {
             WideButton {
                 active: dialog.sync.serverRunning
                 main: true
-                text: dialog.codeShown ? "Neuer Code" : "Code anzeigen"
+                text: dialog.codeShown ? "New code" : "Show code"
                 onClicked: {
                     dialog.sync.newPairingCode();
                     dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
@@ -332,7 +335,7 @@ Popup {
             Text {
                 color: "#9a9aa3"
                 font.pixelSize: Math.round(dialog.f * 0.8)
-                text: "GEKOPPELTE HANDYS"
+                text: "PAIRED PHONES"
                 visible: dialog.sync.pairedDevices.length > 0
             }
             Repeater {
@@ -356,13 +359,13 @@ Popup {
                             color: "#ffffff"
                             elide: Text.ElideRight
                             font.pixelSize: Math.round(dialog.f * 0.9)
-                            text: modelData.name || "Handy"
+                            text: modelData.name || "Phone"
                             width: parent.width
                         }
                         Text {
                             color: "#9a9aa3"
                             font.pixelSize: Math.round(dialog.f * 0.75)
-                            text: modelData.lastSeen ? "zuletzt " + String(modelData.lastSeen).replace("T", " ").substring(0, 16) : "noch nicht synchronisiert"
+                            text: modelData.lastSeen ? "last seen " + String(modelData.lastSeen).replace("T", " ").substring(0, 16) : "not synced yet"
                         }
                     }
                     Text {
@@ -373,7 +376,7 @@ Popup {
                         anchors.verticalCenter: parent.verticalCenter
                         color: removeArea.pressed ? "#ff8080" : "#e05050"
                         font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: "Entfernen"
+                        text: "Remove"
 
                         MouseArea {
                             id: removeArea
@@ -394,7 +397,7 @@ Popup {
             width: parent.width
 
             Hint {
-                text: "Am PC in FLXXX3: ⋮ > Handy verbinden > Code anzeigen. PC und Handy im selben WLAN."
+                text: "On the PC in FLXXX3: ⋮ > Connect phone > Show code. PC and phone in the same WLAN."
             }
             // Found computers (the first one is chosen).
             Repeater {
@@ -440,14 +443,14 @@ Popup {
                 }
             }
             Hint {
-                text: dialog.sync.searching ? "Suche PCs im WLAN …" : "Kein PC gefunden. Ist der Sync am PC an?"
+                text: dialog.sync.searching ? "Searching PCs in WLAN …" : "No PC found. Is sync on at the PC?"
                 visible: !dialog.manualAddress && dialog.sync.foundComputers.length === 0
             }
             Field {
                 id: hostField
 
                 inputMethodHints: Qt.ImhPreferNumbers | Qt.ImhNoPredictiveText
-                placeholderText: "IP-Adresse des PCs"
+                placeholderText: "IP address of the PC"
                 visible: dialog.manualAddress || (!dialog.sync.searching && dialog.sync.foundComputers.length === 0)
                 width: parent.width
             }
@@ -458,7 +461,7 @@ Popup {
                 horizontalAlignment: TextInput.AlignHCenter
                 inputMethodHints: Qt.ImhDigitsOnly
                 maximumLength: 6
-                placeholderText: "Code vom PC"
+                placeholderText: "Code from the PC"
                 width: parent.width
 
                 onAccepted: dialog.tryPair()
@@ -466,7 +469,7 @@ Popup {
             WideButton {
                 active: !dialog.sync.busy && dialog.host() !== "" && codeField.text.length === 6
                 main: true
-                text: "Koppeln"
+                text: "Pair"
                 onClicked: dialog.tryPair()
             }
             Row {
@@ -477,7 +480,7 @@ Popup {
                     color: searchArea.pressed ? "#ffffff" : "#c8c8d0"
                     font.pixelSize: Math.round(dialog.f * 0.85)
                     opacity: dialog.sync.searching ? 0.4 : 1
-                    text: "Erneut suchen"
+                    text: "Search again"
 
                     MouseArea {
                         id: searchArea
@@ -495,7 +498,7 @@ Popup {
                 Text {
                     color: manualArea.pressed ? "#ffffff" : "#c8c8d0"
                     font.pixelSize: Math.round(dialog.f * 0.85)
-                    text: "Adresse eingeben"
+                    text: "Enter address"
                     visible: !dialog.manualAddress && dialog.sync.foundComputers.length > 0
 
                     MouseArea {
@@ -538,12 +541,12 @@ Popup {
                         color: "#ffffff"
                         font.pixelSize: Math.round(dialog.f * 0.95)
                         font.weight: Font.DemiBold
-                        text: dialog.sync.trackCount > 0 ? dialog.sync.trackCount + " Titel  ·  " + dialog.sync.playlistCount + " Playlists" : "Noch nichts geholt"
+                        text: dialog.sync.trackCount > 0 ? dialog.sync.trackCount + " tracks  ·  " + dialog.sync.playlistCount + " Playlists" : "Nothing fetched yet"
                     }
                     Text {
                         color: "#c8c8d0"
                         font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: dialog.sync.matchedCount + " auf diesem Gerät gefunden\n" + dialog.sync.ambiguousCount + " mehrdeutig  ·  " + dialog.sync.missingCount + " nicht auf dem Gerät"
+                        text: dialog.sync.matchedCount + " found on this device\n" + dialog.sync.ambiguousCount + " ambiguous  ·  " + dialog.sync.missingCount + " not on this device"
                         visible: dialog.sync.trackCount > 0
                         width: parent.width
                         wrapMode: Text.Wrap
@@ -551,12 +554,12 @@ Popup {
                     Text {
                         color: "#9a9aa3"
                         font.pixelSize: Math.round(dialog.f * 0.8)
-                        text: (dialog.sync.lastSync !== "" ? "Zuletzt " + dialog.sync.lastSync + "  ·  " : "") + dialog.sync.pcHost
+                        text: (dialog.sync.lastSync !== "" ? "Last " + dialog.sync.lastSync + "  ·  " : "") + dialog.sync.pcHost
                     }
                     Text {
                         color: dialog.sync.pcOnline ? "#33d17a" : "#e0a040"
                         font.pixelSize: Math.round(dialog.f * 0.85)
-                        text: dialog.sync.pcOnline ? "● Mit dem PC verbunden" : "● PC gerade nicht erreichbar (FLXXX3 am PC aus oder Sync aus?)"
+                        text: dialog.sync.pcOnline ? "● Connected to the PC" : "● PC not reachable right now (FLXXX3 or sync off on the PC?)"
                         width: parent.width
                         wrapMode: Text.Wrap
                     }
@@ -565,14 +568,14 @@ Popup {
             WideButton {
                 active: !dialog.sync.busy
                 main: true
-                text: dialog.sync.busy ? "Läuft …" : "Jetzt synchronisieren"
+                text: dialog.sync.busy ? "Syncing …" : "Sync now"
                 onClicked: dialog.sync.sync()
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: unpairArea.pressed ? "#ff8080" : "#e05050"
                 font.pixelSize: Math.round(dialog.f * 0.85)
-                text: "Entkoppeln"
+                text: "Unpair"
 
                 MouseArea {
                     id: unpairArea
