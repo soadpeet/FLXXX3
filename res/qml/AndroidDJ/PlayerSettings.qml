@@ -450,12 +450,6 @@ Popup {
                     text: "Choose source"
                 }
                 ActionRow {
-                    action: "sync"
-                    hint: Mixxx.PcSync.serverAvailable ? "Connect a phone and sync the rekordbox collection (WLAN)"
-                        : Mixxx.PcSync.paired ? "Paired with " + (Mixxx.PcSync.pcName || "PC") : "Pair once with FLXXX3 on the PC (WLAN)"
-                    text: Mixxx.PcSync.serverAvailable ? "Connect phone" : "Connect to PC"
-                }
-                ActionRow {
                     action: "folders"
                     hint: "Add or remove folders"
                     text: "Music folders"

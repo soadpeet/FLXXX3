@@ -216,11 +216,12 @@ Rectangle {
         }
     }
 
-    // The blurred cover / orange glow behind everything.
+    // The orange glow behind everything (phone). Computer: the see-through background of the
+    // window is already behind it (a second one would cover the desktop).
     Loader {
+        active: !root.player.desktop
         anchors.fill: parent
-        opacity: root.player.desktop ? root.player.windowOpacity : 1
-        source: root.player.desktop ? "PlayerBackdrop.qml" : "PlayerGlow.qml"
+        source: "PlayerGlow.qml"
 
         onLoaded: item.player = root.player
     }
@@ -711,6 +712,8 @@ Rectangle {
         }
         // Quick fields (settings, at most 3): a tap starts editing right here.
         Flow {
+            id: quickFlow
+
             spacing: panel.spacing
             width: parent.width
 
@@ -847,6 +850,86 @@ Rectangle {
                 }
             }
         }
+        // rekordbox playlists: the favourites (a tap puts the track in or takes it out) and
+        // "Playlists" for all of them.
+        Flow {
+            id: playlistChips
+
+            readonly property string trackId: root.player.rekordboxIdOf(root.info)
+            readonly property var inLists: {
+                root.player.listRevision;
+                return trackId !== "" ? Mixxx.PcSync.playlistsOfTrack(trackId) : [];
+            }
+
+            spacing: Math.round(root.u * 0.45)
+            topPadding: Math.round(root.u * 0.2)
+            visible: Mixxx.PcSync.playlistsEditable && trackId !== "" && !root.layoutEditing
+            width: parent.width
+
+            Repeater {
+                model: root.player.favEntries
+
+                Rectangle {
+                    required property var modelData
+                    readonly property bool inside: playlistChips.inLists.indexOf(modelData.id) >= 0
+
+                    border.color: inside ? root.player.accent : Qt.rgba(1, 1, 1, 0.16)
+                    border.width: 1
+                    color: inside ? Qt.rgba(root.player.accent.r, root.player.accent.g, root.player.accent.b, 0.22) : (favTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06))
+                    height: Math.round(root.u * (root.player.desktop ? 1.9 : 2.4))
+                    radius: height / 2
+                    width: Math.min(playlistChips.width, favText.implicitWidth + Math.round(root.u * 1.6))
+
+                    Text {
+                        id: favText
+
+                        anchors.centerIn: parent
+                        color: parent.inside ? "#ffffff" : "#c8c8d0"
+                        elide: Text.ElideRight
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        font.weight: parent.inside ? Font.DemiBold : Font.Normal
+                        text: (parent.inside ? "✓ " : "+ ") + parent.modelData.name
+                        width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.2))
+                    }
+                    MouseArea {
+                        id: favTap
+
+                        anchors.fill: parent
+                        onClicked: {
+                            if (parent.inside)
+                                Mixxx.PcSync.removeFromPlaylist(parent.modelData.id, playlistChips.trackId);
+                            else
+                                Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId);
+                        }
+                    }
+                }
+            }
+            // All playlists (and the favourites are chosen there with the star).
+            Rectangle {
+                border.color: Qt.rgba(1, 1, 1, 0.16)
+                border.width: 1
+                color: allTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                height: Math.round(root.u * (root.player.desktop ? 1.9 : 2.4))
+                radius: height / 2
+                width: allText.implicitWidth + Math.round(root.u * 1.6)
+
+                Text {
+                    id: allText
+
+                    anchors.centerIn: parent
+                    color: root.player.accent
+                    font.pixelSize: Math.round(root.f * 0.78)
+                    font.weight: Font.DemiBold
+                    text: playlistChips.inLists.length > 0 ? "Playlists (" + playlistChips.inLists.length + ") …" : "Add to playlist …"
+                }
+                MouseArea {
+                    id: allTap
+
+                    anchors.fill: parent
+                    onClicked: root.player.openPlaylistPicker(playlistChips.trackId, root.player.fieldOf(root.info, "title"))
+                }
+            }
+        }
         // Computer: the infos that are not changed here, in one line, and the file.
         Column {
             readonly property var i: root.info
@@ -854,22 +937,20 @@ Rectangle {
 
             spacing: Math.round(root.u * 0.2)
             topPadding: Math.round(root.u * 0.3)
+            // Only when it fits above the bar of the window (small window: left out).
             visible: root.player.desktop && !!root.player.current
+                && panel.y + (playlistChips.visible ? playlistChips.y + playlistChips.height : quickFlow.y + quickFlow.height)
+                    + root.u * 2.2 < root.height - root.player.barHeight
             width: parent.width
 
-            Text {
-                color: "#c8c8d0"
-                font.pixelSize: Math.round(root.f * 0.78)
-                text: [String(parent.i.year || ""), parent.bpm > 0 ? parent.bpm.toFixed(1) + " BPM" : "",
-                    root.player.keyTextOf(parent.i), parent.i.duration > 0 ? root.player.timeText(parent.i.duration) : ""]
-                    .filter(t => t !== "").join("   ·   ")
-                width: parent.width
-            }
+            // One line (BPM and key are on the cover): year, length and the file.
             Text {
                 color: "#7a7a84"
                 elide: Text.ElideMiddle
                 font.pixelSize: Math.round(root.f * 0.66)
-                text: decodeURIComponent(String(parent.i.url || "").replace(/^file:\/\/\/?/, ""))
+                text: [String(parent.i.year || ""), parent.i.duration > 0 ? root.player.timeText(parent.i.duration) : "",
+                    decodeURIComponent(String(parent.i.url || "").replace(/^file:\/\/\/?/, ""))]
+                    .filter(t => t !== "").join("   ·   ")
                 width: parent.width
             }
         }

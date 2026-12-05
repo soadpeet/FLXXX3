@@ -180,6 +180,76 @@ Rectangle {
     property string pcPlaylist: "" // path of the open playlist
     property string pcValue: ""    // open artist / album
     property string pcSearch: ""
+    // ---- playlists of the rekordbox library (master.db): favourites and changes ----
+    // Favourite playlists (ids): shown in the song screen, one tap puts the track in.
+    property var favPlaylists: String(Mixxx.Config.androidSetting("player_fav_playlists", "")).split(",").filter(s => s !== "")
+    function isFavourite(id) {
+        if (!id)
+            return false;
+        const real = Mixxx.PcSync.resolvePlaylistId(id);
+        return root.favPlaylists.some(f => f === id || Mixxx.PcSync.resolvePlaylistId(f) === real);
+    }
+    function toggleFavourite(id) {
+        if (!id)
+            return;
+        const real = Mixxx.PcSync.resolvePlaylistId(id);
+        let list = root.favPlaylists.map(f => Mixxx.PcSync.resolvePlaylistId(f));
+        if (list.indexOf(real) >= 0)
+            list = list.filter(f => f !== real);
+        else
+            list.push(real);
+        root.favPlaylists = list;
+        Mixxx.Config.setAndroidSetting("player_fav_playlists", list.join(","));
+    }
+    // The favourites that still exist: [{ id, name }].
+    readonly property var favEntries: {
+        root.listRevision;
+        const all = Mixxx.PcSync.playlistList();
+        const out = [];
+        for (const f of root.favPlaylists) {
+            const real = Mixxx.PcSync.resolvePlaylistId(f);
+            const p = all.find(e => !e.folder && (e.id === real || e.id === f));
+            if (p)
+                out.push({ id: p.id, name: p.name });
+        }
+        return out;
+    }
+    function openPlaylistPicker(trackId, title) {
+        playlistPicker.openFor(trackId, title);
+    }
+    function playlistEditable(entry) {
+        return root.pcSource && root.tab === "playlists" && Mixxx.PcSync.playlistsEditable && !!entry && !entry.isNew && !!entry.id;
+    }
+    // The track in the rekordbox collection ("" if it is not in it).
+    function rekordboxIdOf(info) {
+        if (!info)
+            return "";
+        root.listRevision;
+        if (info.match !== undefined && info.id)
+            return String(info.id);
+        return Mixxx.PcSync.trackIdForUrl(String(info.url || ""));
+    }
+    // Text about playlist changes not yet in rekordbox ("" when there are none).
+    readonly property string changesText: {
+        const n = Mixxx.PcSync.pendingChanges;
+        const state = Mixxx.PcSync.changesState;
+        if (n === 0)
+            return "";
+        const what = n === 1 ? "1 playlist change" : n + " playlist changes";
+        if (Mixxx.PcSync.serverAvailable) {
+            if (state === "waiting")
+                return what + " – saved in rekordbox once it is closed";
+            if (state !== "")
+                return what + " not saved: " + state;
+            return what + " – saving …";
+        }
+        if (state === "sending")
+            return what + " – sending to the PC …";
+        if (state !== "")
+            return what + " not sent: " + state;
+        return what + " – sent to the PC when connected";
+    }
+
     function pcSourceName() {
         return Mixxx.PcSync.serverAvailable ? "rekordbox (this PC)" : (Mixxx.PcSync.pcName || "PC") + " (rekordbox)";
     }
@@ -229,10 +299,10 @@ Rectangle {
             root.openFolders;
             const out = [];
             const add = (nodes, depth) => {
-                const mapped = nodes.map(n => ({ label: n.name, path: n.path, folder: n.folder, children: n.children || [], count: n.count, depth: depth }));
+                const mapped = nodes.map(n => ({ label: n.name, id: n.id || "", path: n.path, folder: n.folder, children: n.children || [], count: n.count, depth: depth }));
                 for (const n of mapped.filter(n => n.folder).concat(mapped.filter(n => !n.folder))) {
                     n.isFolder = !!n.folder;
-                    n.key = "pc:" + n.path;
+                    n.key = "pc:" + (n.id || n.path);
                     n.open = n.isFolder && !!root.openFolders[n.key];
                     out.push(n);
                     if (n.open)
@@ -240,6 +310,9 @@ Rectangle {
                 }
             };
             add(Mixxx.PcSync.playlistTree(), 0);
+            // rekordbox library itself: new playlists and folders can be made.
+            if (Mixxx.PcSync.playlistsEditable)
+                out.push({ label: "New playlist or folder", isNew: true, depth: 0, key: "new", children: [] });
             return out;
         }
         // Artists or albums of the tracks that are on this device.
@@ -405,6 +478,8 @@ Rectangle {
         return String(entry.value);
     }
     function entryCount(entry) {
+        if (entry.isNew)
+            return "";
         if (root.pcSource && root.tab === "playlists") {
             if (!entry.folder)
                 return entry.count + (entry.count === 1 ? " track" : " tracks");
@@ -497,11 +572,15 @@ Rectangle {
     function openEntry(entry) {
         if (root.pcSource) {
             if (root.tab === "playlists") {
+                if (entry.isNew) {
+                    playlistActions.openFor(null);
+                    return;
+                }
                 if (entry.folder) {
                     root.toggleFolder(entry.key);
                     return;
                 } else {
-                    root.pcPlaylist = entry.path;
+                    root.pcPlaylist = entry.id ? "id:" + entry.id : entry.path;
                     root.detail = entry.label;
                 }
             } else {
@@ -668,7 +747,16 @@ Rectangle {
     }
     // A new sync or a new search for the files on this device: the PC lists again.
     Connections {
-        function onLibraryChanged() { root.listRevision++; }
+        // The lists keep their place (a playlist change is written and read back).
+        function onLibraryChanged() {
+            const entryY = entryView.contentY;
+            const trackY = pcTrackView.contentY;
+            root.listRevision++;
+            Qt.callLater(() => {
+                entryView.contentY = Math.max(entryView.originY, Math.min(entryY, entryView.originY + Math.max(0, entryView.contentHeight - entryView.height)));
+                pcTrackView.contentY = Math.max(pcTrackView.originY, Math.min(trackY, pcTrackView.originY + Math.max(0, pcTrackView.contentHeight - pcTrackView.height)));
+            });
+        }
 
         target: Mixxx.PcSync
     }
@@ -829,6 +917,7 @@ Rectangle {
         const firstInfo = root.tracklist.rowInfo(row);
         firstInfo.url = String(root.tracklist.getUrl(row));
         root.queue = [{ url: firstInfo.url, info: firstInfo, row: row }];
+        root.queuedAhead = 0;
         // Computer: the track shows in the bar, the library stays.
         if (!root.desktop)
             root.nowPlayingOpen = true;
@@ -849,6 +938,7 @@ Rectangle {
         if (start < 0)
             return;
         root.queue = list;
+        root.queuedAhead = 0;
         // Where the track was started: swiping the song screen down goes back there.
         root.pcOrigin = root.searchOpen ? null : {
             tab: root.tab, stack: root.pcStack, playlist: root.pcPlaylist, value: root.pcValue,
@@ -948,10 +1038,32 @@ Rectangle {
         playProxy.value = 0;
         root.deck.loadTrackFromLocationUrl(entry.url, true);
     }
+    // Tracks put in with "Play next" / "Add to queue": they come right after the current one,
+    // in this order, also with SHUFFLE.
+    property int queuedAhead: 0
+    function queueTrack(info, url, playNext) {
+        if (!url)
+            return;
+        const entry = { url: url, info: Object.assign({}, info, { url: url }), row: -1 };
+        if (root.queueIndex < 0 || root.queue.length === 0) {
+            root.queue = [entry];
+            root.queuedAhead = 0;
+            root.playIndex(0);
+            return;
+        }
+        const q = root.queue.slice();
+        const at = root.queueIndex + 1 + (playNext ? 0 : root.queuedAhead);
+        q.splice(at, 0, entry);
+        root.queue = q;
+        root.queuedAhead++;
+    }
     function next(automatic) {
         if (root.queue.length === 0)
             return;
-        if (root.shuffle && root.queue.length > 1) {
+        if (root.queuedAhead > 0 && root.queueIndex + 1 < root.queue.length) {
+            root.queuedAhead--;
+            root.playIndex(root.queueIndex + 1);
+        } else if (root.shuffle && root.queue.length > 1) {
             let i = root.queueIndex;
             while (i === root.queueIndex)
                 i = Math.floor(Math.random() * root.queue.length);
@@ -968,9 +1080,10 @@ Rectangle {
             positionProxy.value = 0;
             return;
         }
-        if (root.queueIndex > 0)
+        if (root.queueIndex > 0) {
+            root.queuedAhead = 0;
             root.playIndex(root.queueIndex - 1);
-        else
+        } else
             positionProxy.value = 0;
     }
     function togglePlay() {
@@ -1134,6 +1247,8 @@ Rectangle {
         id: header
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         height: Math.round(root.u * (root.desktop ? 5.2 : 4.0))
 
@@ -1244,18 +1359,6 @@ Rectangle {
             }
 
             // WLAN SYNC: "Connect phone" on the computer, "Connect to PC" on the phone.
-            DJ.PlayerIcon {
-                color: root.textMain
-                height: Math.round(root.u * 2.1)
-                name: "sync"
-                visible: !root.searchOpen && !root.desktop
-                width: height
-
-                TapHandler {
-                    margin: root.u * 0.5
-                    onTapped: syncDialog.open()
-                }
-            }
             // Size of the rows (and their text) in the library: small, medium, large.
             Row {
                 anchors.verticalCenter: parent.verticalCenter
@@ -1291,6 +1394,29 @@ Rectangle {
                     }
                 }
             }
+            // WLAN SYNC on the phone: "Connect to PC" as an orange round button.
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                color: syncTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent
+                height: Math.round(root.u * 2.4)
+                radius: height / 2
+                visible: !root.searchOpen && !root.desktop
+                width: height
+
+                DJ.PlayerIcon {
+                    anchors.centerIn: parent
+                    color: "#111111"
+                    height: Math.round(parent.height * 0.6)
+                    name: "sync"
+                    width: height
+                }
+                TapHandler {
+                    id: syncTap
+
+                    margin: root.u * 0.4
+                    onTapped: syncDialog.open()
+                }
+            }
             DJ.PlayerIcon {
                 color: root.textMain
                 height: Math.round(root.u * 2.1)
@@ -1321,6 +1447,8 @@ Rectangle {
         id: tabRow
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         clip: true
         height: Math.round(root.u * 2.3)
@@ -1364,6 +1492,8 @@ Rectangle {
         id: sourceLine
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         spacing: Math.round(root.u * 0.4)
 
@@ -1384,8 +1514,9 @@ Rectangle {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             color: root.textDim
+            elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
-            text: (root.sourceName() || "Keine Quelle") + "  ·  " + (root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
+            text: (root.sourceName() || "No source") + "  ·  " + (root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
         }
         TapHandler {
             onTapped: sourceMenu.open()
@@ -1398,6 +1529,8 @@ Rectangle {
         id: crumbBar
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         clip: true
         contentWidth: crumbRow.width
@@ -1476,6 +1609,8 @@ Rectangle {
         id: tableHeader
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         extra: root.historyTab ? "played" : ""
         header: true
@@ -1579,6 +1714,8 @@ Rectangle {
         id: entryView
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
@@ -1682,8 +1819,8 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     color: root.accent
-                    font.pixelSize: Math.round(root.lf * 1.1)
-                    text: "♪"
+                    font.pixelSize: Math.round(root.lf * (entryRow.modelData.isNew ? 1.4 : 1.1))
+                    text: entryRow.modelData.isNew ? "+" : "♪"
                 }
             }
 
@@ -1722,11 +1859,11 @@ Rectangle {
                 }
 
                 Text {
-                    color: root.textMain
+                    color: entryRow.modelData.isNew ? root.textDim : root.textMain
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.lf * 0.95)
                     font.weight: entryRow.pcFolder ? Font.DemiBold : Font.Normal
-                    text: root.entryText(parent.parent.modelData)
+                    text: (root.isFavourite(entryRow.modelData.id) ? "★ " : "") + root.entryText(parent.parent.modelData)
                     width: parent.width
                 }
                 Text {
@@ -1740,6 +1877,18 @@ Rectangle {
                 id: entryTap
 
                 onTapped: root.openEntry(parent.modelData)
+                // Phone: holding a playlist or folder of the rekordbox library: its menu.
+                onLongPressed: {
+                    if (root.playlistEditable(parent.modelData))
+                        playlistActions.openFor(parent.modelData);
+                }
+            }
+            // Computer: a right click on a playlist or folder: its menu.
+            MouseArea {
+                acceptedButtons: Qt.RightButton
+                anchors.fill: parent
+                enabled: root.playlistEditable(parent.modelData)
+                onClicked: playlistActions.openFor(parent.modelData)
             }
         }
     }
@@ -1749,6 +1898,8 @@ Rectangle {
         id: trackView
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
@@ -1907,6 +2058,14 @@ Rectangle {
                 id: rowTap
 
                 onTapped: trackRow.isCurrent ? root.nowPlayingOpen = true : root.playRow(trackRow.index)
+                // Phone: holding a track opens its menu.
+                onLongPressed: trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
+            }
+            // Computer: a right click opens the menu of the track.
+            MouseArea {
+                acceptedButtons: Qt.RightButton
+                anchors.fill: parent
+                onClicked: trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
             }
         }
 
@@ -1953,6 +2112,8 @@ Rectangle {
         id: pcTrackView
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
@@ -2160,6 +2321,13 @@ Rectangle {
 
                 enabled: pcRow.here
                 onTapped: pcRow.isCurrent ? root.nowPlayingOpen = true : root.playPc(pcRow.index)
+                onLongPressed: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
+            }
+            MouseArea {
+                acceptedButtons: Qt.RightButton
+                anchors.fill: parent
+                enabled: pcRow.here
+                onClicked: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
             }
         }
 
@@ -2179,6 +2347,8 @@ Rectangle {
         id: scanCard
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         property int count: 0
         property string file: ""
@@ -2644,6 +2814,8 @@ Rectangle {
         id: sideBar
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryCovered
 
         color: Qt.rgba(0.05, 0.05, 0.06, 0.6 * root.windowOpacity)
         visible: root.desktop
@@ -3158,6 +3330,638 @@ Rectangle {
         id: settingsDialog
 
         player: root
+    }
+
+    // ---- playlists of the rekordbox library: menu, name, delete, "add to playlist" ----
+    component DialogButton: Rectangle {
+        id: dialogButton
+
+        property string text: ""
+        property bool main: false
+        signal clicked
+
+        color: main ? (buttonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (buttonTap.pressed ? "#33333d" : "transparent")
+        height: Math.round(root.u * 2.4)
+        radius: height / 2
+        width: buttonText.implicitWidth + Math.round(root.u * 2)
+
+        Text {
+            id: buttonText
+
+            anchors.centerIn: parent
+            color: dialogButton.main ? "#111111" : "#e0e0e6"
+            font.pixelSize: Math.round(root.f * 0.9)
+            font.weight: dialogButton.main ? Font.DemiBold : Font.Normal
+            text: dialogButton.text
+        }
+        // A MouseArea (not a TapHandler): the click must not reach the list below when the
+        // popup closes.
+        MouseArea {
+            id: buttonTap
+
+            anchors.fill: parent
+            onClicked: dialogButton.clicked()
+        }
+    }
+    component MenuRow: Rectangle {
+        id: menuRow
+
+        property string text: ""
+        property bool danger: false
+        signal clicked
+
+        color: menuTap.pressed || menuTap.containsMouse ? "#33333d" : "transparent"
+        height: Math.round(root.u * 2.6)
+        radius: Math.round(root.u * 0.4)
+        width: parent ? parent.width : 0
+
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: root.u
+            anchors.verticalCenter: parent.verticalCenter
+            color: menuRow.danger ? "#ff6b6b" : root.textMain
+            font.pixelSize: Math.round(root.f * 0.95)
+            text: menuRow.text
+        }
+        MouseArea {
+            id: menuTap
+
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: menuRow.clicked()
+        }
+    }
+
+    // Menu of a track (right click / holding it): play next, queue, playlists.
+    Popup {
+        id: trackMenu
+        // ESC closes it.
+        focus: true
+
+        property var info: ({})
+        property string url: ""
+        readonly property string rekordboxId: trackMenu.opened ? root.rekordboxIdOf(Object.assign({}, info, { url: url })) : ""
+
+        function openFor(i, u) {
+            info = i || ({});
+            url = String(u || "");
+            if (url !== "")
+                open();
+        }
+
+        modal: true
+        parent: Overlay.overlay
+        padding: Math.round(root.u * 0.4)
+        width: Math.round(root.u * 16)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(parent.height * 0.25) : 0
+
+        background: Rectangle {
+            color: "#26262e"
+            radius: Math.round(root.u * 0.6)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#80000000"
+        }
+
+        contentItem: Column {
+            Text {
+                color: root.textMain
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.9)
+                font.weight: Font.DemiBold
+                leftPadding: root.u
+                rightPadding: root.u
+                text: trackMenu.info.title || ""
+                topPadding: Math.round(root.u * 0.4)
+                width: parent.width
+            }
+            Text {
+                bottomPadding: Math.round(root.u * 0.4)
+                color: root.textDim
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.78)
+                leftPadding: root.u
+                rightPadding: root.u
+                text: trackMenu.info.artist || ""
+                visible: text !== ""
+                width: parent.width
+            }
+            MenuRow {
+                text: "Play next"
+                onClicked: {
+                    trackMenu.close();
+                    root.queueTrack(trackMenu.info, trackMenu.url, true);
+                }
+            }
+            MenuRow {
+                text: "Add to queue"
+                onClicked: {
+                    trackMenu.close();
+                    root.queueTrack(trackMenu.info, trackMenu.url, false);
+                }
+            }
+            MenuRow {
+                text: "Add to playlist …"
+                visible: Mixxx.PcSync.playlistsEditable && trackMenu.rekordboxId !== ""
+                onClicked: {
+                    const id = trackMenu.rekordboxId;
+                    const title = trackMenu.info.title || "";
+                    trackMenu.close();
+                    playlistPicker.openFor(id, title);
+                }
+            }
+        }
+    }
+
+    // Menu of a playlist or folder (null: the top level of the library).
+    Popup {
+        id: playlistActions
+        // ESC closes it.
+        focus: true
+
+        property var entry: null
+        readonly property bool isFolder: !entry || !!entry.isFolder
+
+        function openFor(e) {
+            entry = e;
+            open();
+        }
+
+        modal: true
+        parent: Overlay.overlay
+        padding: Math.round(root.u * 0.4)
+        width: Math.round(root.u * 16)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(parent.height * 0.25) : 0
+
+        background: Rectangle {
+            color: "#26262e"
+            radius: Math.round(root.u * 0.6)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#80000000"
+        }
+
+        contentItem: Column {
+            Text {
+                bottomPadding: Math.round(root.u * 0.4)
+                color: root.textDim
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.8)
+                leftPadding: root.u
+                rightPadding: root.u
+                text: playlistActions.entry ? playlistActions.entry.label : "rekordbox library"
+                topPadding: Math.round(root.u * 0.4)
+                width: parent.width
+            }
+            MenuRow {
+                text: root.isFavourite(playlistActions.entry ? playlistActions.entry.id : "") ? "Remove from favourites" : "Add to favourites"
+                visible: !playlistActions.isFolder
+                onClicked: {
+                    playlistActions.close();
+                    root.toggleFavourite(playlistActions.entry.id);
+                }
+            }
+            MenuRow {
+                text: playlistActions.entry ? "New playlist in this folder" : "New playlist"
+                visible: playlistActions.isFolder
+                onClicked: {
+                    playlistActions.close();
+                    nameDialog.ask("playlist", playlistActions.entry ? playlistActions.entry.id : "", "", "");
+                }
+            }
+            MenuRow {
+                text: playlistActions.entry ? "New folder in this folder" : "New folder"
+                visible: playlistActions.isFolder
+                onClicked: {
+                    playlistActions.close();
+                    nameDialog.ask("folder", playlistActions.entry ? playlistActions.entry.id : "", "", "");
+                }
+            }
+            MenuRow {
+                text: "Rename"
+                visible: !!playlistActions.entry
+                onClicked: {
+                    playlistActions.close();
+                    nameDialog.ask("rename", "", playlistActions.entry.id, playlistActions.entry.label);
+                }
+            }
+            MenuRow {
+                danger: true
+                text: "Delete"
+                visible: !!playlistActions.entry
+                onClicked: {
+                    playlistActions.close();
+                    deleteDialog.ask(playlistActions.entry);
+                }
+            }
+        }
+    }
+
+    // The name of a new playlist / folder, or a new name.
+    Popup {
+        id: nameDialog
+        // ESC closes it.
+        focus: true
+
+        // "playlist", "folder" or "rename"
+        property string mode: "playlist"
+        property string parentId: ""
+        property string targetId: ""
+        // A new playlist from "add to playlist": the track goes in at once.
+        property string trackId: ""
+
+        function ask(m, parentId, targetId, name, trackId) {
+            mode = m;
+            nameDialog.parentId = parentId || "";
+            nameDialog.targetId = targetId || "";
+            nameDialog.trackId = trackId || "";
+            nameField.text = name || "";
+            open();
+            nameField.forceActiveFocus();
+            nameField.selectAll();
+        }
+        // Android keeps the word being typed apart (pre-edit) until it is committed.
+        readonly property string currentName: (nameField.text + nameField.preeditText).trim()
+        function accept() {
+            Qt.inputMethod.commit();
+            const name = (nameField.text + nameField.preeditText).trim();
+            if (name === "")
+                return;
+            if (mode === "rename") {
+                Mixxx.PcSync.renamePlaylist(targetId, name);
+            } else {
+                const id = Mixxx.PcSync.createPlaylist(parentId, name, mode === "folder");
+                if (id !== "" && trackId !== "" && mode === "playlist")
+                    Mixxx.PcSync.addToPlaylist(id, trackId);
+                playlistPicker.listsRevision++;
+                // The folder it went into opens.
+                if (parentId !== "") {
+                    const open = Object.assign({}, root.openFolders);
+                    open["pc:" + parentId] = true;
+                    root.openFolders = open;
+                }
+            }
+            close();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 22)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(parent.height * 0.2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.8)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: nameDialog.mode === "rename" ? "Rename" : nameDialog.mode === "folder" ? "New folder" : "New playlist"
+            }
+            TextField {
+                id: nameField
+
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 0.95)
+                inputMethodHints: Qt.ImhNoPredictiveText
+                placeholderText: "Name"
+                placeholderTextColor: "#7a7a86"
+                width: parent.width
+
+                background: Rectangle {
+                    border.color: nameField.activeFocus ? root.accent : Qt.rgba(1, 1, 1, 0.15)
+                    border.width: 1
+                    color: Qt.rgba(1, 1, 1, 0.06)
+                    radius: Math.round(root.u * 0.4)
+                }
+
+                onAccepted: nameDialog.accept()
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: nameDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    opacity: nameDialog.currentName !== "" ? 1 : 0.4
+                    text: nameDialog.mode === "rename" ? "Rename" : "Create"
+                    onClicked: nameDialog.accept()
+                }
+            }
+        }
+    }
+
+    // Deleting a playlist or folder (with everything inside).
+    Popup {
+        id: deleteDialog
+        // ESC closes it.
+        focus: true
+
+        property var entry: null
+
+        function ask(e) {
+            entry = e;
+            open();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 22)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: "Delete “" + (deleteDialog.entry ? deleteDialog.entry.label : "") + "”?"
+                width: parent.width
+            }
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.9)
+                text: deleteDialog.entry && deleteDialog.entry.isFolder
+                    ? "The folder and all playlists in it are deleted in rekordbox. The tracks stay in the collection."
+                    : "The playlist is deleted in rekordbox. The tracks stay in the collection."
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Item {
+                height: Math.round(root.u * 0.3)
+                width: 1
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: deleteDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: "Delete"
+                    onClicked: {
+                        const id = deleteDialog.entry.id;
+                        if (root.pcPlaylist === "id:" + id) {
+                            root.pcPlaylist = "";
+                            root.detail = "";
+                        }
+                        Mixxx.PcSync.deletePlaylist(id);
+                        deleteDialog.close();
+                    }
+                }
+            }
+        }
+    }
+
+    // "Add to playlist": every playlist with a tick where the track is in; a tap puts it in or
+    // takes it out, the star makes a favourite (shown in the song screen).
+    Popup {
+        id: playlistPicker
+        // ESC closes it.
+        focus: true
+
+        property string trackId: ""
+        property string trackTitle: ""
+        // The list is built when the picker opens (and after a new playlist): a write to
+        // rekordbox in between must not move it under the finger.
+        property int listsRevision: 0
+        readonly property var lists: {
+            playlistPicker.listsRevision;
+            return playlistPicker.opened ? Mixxx.PcSync.playlistList() : [];
+        }
+        readonly property var inLists: {
+            root.listRevision;
+            return playlistPicker.opened ? Mixxx.PcSync.playlistsOfTrack(trackId) : [];
+        }
+
+        function openFor(id, title) {
+            trackId = id;
+            trackTitle = title || "";
+            open();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 0.6)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 24)
+        height: Math.min(parent ? parent.height - 4 * root.u : 600, root.u * 34)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Item {
+            Column {
+                id: pickerHead
+
+                spacing: Math.round(root.u * 0.1)
+                width: parent.width
+
+                Text {
+                    color: root.textMain
+                    font.pixelSize: Math.round(root.f * 1.1)
+                    font.weight: Font.DemiBold
+                    leftPadding: Math.round(root.u * 0.6)
+                    text: "Add to playlist"
+                    topPadding: Math.round(root.u * 0.4)
+                }
+                Text {
+                    bottomPadding: Math.round(root.u * 0.5)
+                    color: root.textDim
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.f * 0.8)
+                    leftPadding: Math.round(root.u * 0.6)
+                    rightPadding: Math.round(root.u * 0.6)
+                    text: playlistPicker.trackTitle
+                    width: parent.width
+                }
+            }
+            ListView {
+                id: pickerList
+
+                anchors.bottom: pickerFoot.top
+                anchors.top: pickerHead.bottom
+                clip: true
+                model: playlistPicker.lists
+                width: parent.width
+
+                delegate: Rectangle {
+                    id: pickRow
+
+                    required property var modelData
+                    readonly property bool inside: playlistPicker.inLists.indexOf(Mixxx.PcSync.resolvePlaylistId(modelData.id)) >= 0
+                    readonly property bool fav: !modelData.folder && root.isFavourite(modelData.id)
+
+                    color: !modelData.folder && (pickTap.pressed || pickTap.containsMouse) ? "#2e2e38" : "transparent"
+                    height: Math.round(root.u * 2.5)
+                    radius: Math.round(root.u * 0.35)
+                    width: ListView.view.width
+
+                    Text {
+                        id: pickCheck
+
+                        anchors.left: parent.left
+                        anchors.leftMargin: Math.round(root.u * 0.6) + pickRow.modelData.depth * Math.round(root.u * 1.2)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pickRow.modelData.folder ? "#c98a1e" : (pickRow.inside ? root.accent : Qt.rgba(1, 1, 1, 0.3))
+                        font.pixelSize: Math.round(root.f * (pickRow.modelData.folder ? 0.9 : 1.0))
+                        text: pickRow.modelData.folder ? "▸" : (pickRow.inside ? "✓" : "○")
+                        width: Math.round(root.u * 1.4)
+                    }
+                    Text {
+                        anchors.left: pickCheck.right
+                        anchors.leftMargin: Math.round(root.u * 0.3)
+                        anchors.right: pickStar.left
+                        anchors.rightMargin: Math.round(root.u * 0.4)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pickRow.modelData.folder ? root.textDim : (pickRow.inside ? "#ffffff" : root.textMain)
+                        elide: Text.ElideRight
+                        font.pixelSize: Math.round(root.f * 0.92)
+                        font.weight: pickRow.modelData.folder || pickRow.inside ? Font.DemiBold : Font.Normal
+                        text: pickRow.modelData.name
+                    }
+                    MouseArea {
+                        id: pickTap
+
+                        anchors.fill: parent
+                        enabled: !pickRow.modelData.folder
+                        hoverEnabled: true
+                        onClicked: {
+                            if (pickRow.inside)
+                                Mixxx.PcSync.removeFromPlaylist(pickRow.modelData.id, playlistPicker.trackId);
+                            else
+                                Mixxx.PcSync.addToPlaylist(pickRow.modelData.id, playlistPicker.trackId);
+                        }
+                    }
+                    Text {
+                        id: pickStar
+
+                        anchors.right: parent.right
+                        anchors.rightMargin: Math.round(root.u * 0.6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pickRow.fav ? root.accent : Qt.rgba(1, 1, 1, 0.25)
+                        font.pixelSize: Math.round(root.f * 1.1)
+                        text: pickRow.fav ? "★" : "☆"
+                        visible: !pickRow.modelData.folder
+
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -Math.round(root.u * 0.4)
+                            onClicked: root.toggleFavourite(pickRow.modelData.id)
+                        }
+                    }
+                }
+            }
+            Row {
+                id: pickerFoot
+
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+                topPadding: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "New playlist"
+                    onClicked: nameDialog.ask("playlist", "", "", "", playlistPicker.trackId)
+                }
+                DialogButton {
+                    main: true
+                    text: "Done"
+                    onClicked: playlistPicker.close()
+                }
+            }
+        }
+    }
+
+    // Playlist changes that are not in rekordbox yet (a tap after an error tries again).
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.barHeight + (miniPlayer.visible ? miniPlayer.height : 0) + root.navInset + root.u
+        color: "#e626262e"
+        border.color: Mixxx.PcSync.changesState !== "" && Mixxx.PcSync.changesState !== "waiting" && Mixxx.PcSync.changesState !== "sending" ? "#ff6b6b" : Qt.rgba(1, 1, 1, 0.12)
+        border.width: 1
+        height: changesLabel.implicitHeight + Math.round(root.u * 0.9)
+        radius: height / 2
+        visible: root.changesText !== "" && !root.libraryCovered && !root.nowPlayingOpen
+        width: Math.min(parent.width - 2 * root.u, changesLabel.implicitWidth + Math.round(root.u * 2))
+        z: 20
+
+        Text {
+            id: changesLabel
+
+            anchors.centerIn: parent
+            color: root.textMain
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(root.f * 0.78)
+            text: root.changesText
+            width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.6))
+        }
+        TapHandler {
+            onTapped: Mixxx.PcSync.writeChangesNow()
+        }
     }
 
     // ---- the question before the app closes (BACK at the top, menu > Beenden) ----

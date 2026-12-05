@@ -4165,6 +4165,33 @@ if(QML)
   # FLXXX3 PLAYER mode: stars and comments given in FLXXX3.
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlpcsyncproxy.cpp)
+  # FLXXX3 on the computer: reads and writes the rekordbox library (master.db, SQLCipher 4)
+  # with SQLite3 Multiple Ciphers (lib/sqlite3mc). Its SQLite is hidden behind a dispatch
+  # table, so it does not clash with the SQLite of Mixxx and Qt.
+  if(NOT ANDROID AND NOT IOS)
+    add_library(
+      flxxx3_sqlite3mc
+      STATIC
+      EXCLUDE_FROM_ALL
+      lib/sqlite3mc/sqlite3mc_amalgamation.c
+    )
+    target_include_directories(flxxx3_sqlite3mc SYSTEM PUBLIC lib/sqlite3mc)
+    target_compile_definitions(
+      flxxx3_sqlite3mc
+      PUBLIC
+        SQLITE3MC_USE_DISPATCH_TABLE
+        SQLITE3MC_API_TABLE_PREFIX=flxxx3_sqlite3mc
+      PRIVATE SQLITE_THREADSAFE=1
+    )
+    if(MSVC)
+      target_compile_options(flxxx3_sqlite3mc PRIVATE /w /bigobj)
+    else()
+      target_compile_options(flxxx3_sqlite3mc PRIVATE -w)
+    endif()
+    target_link_libraries(mixxx-qml-lib PRIVATE flxxx3_sqlite3mc)
+    target_sources(mixxx-qml-lib PRIVATE src/qml/rekordboxmasterdb.cpp)
+    target_compile_definitions(mixxx-qml-lib PRIVATE FLXXX3_REKORDBOX_DB)
+  endif()
   # The FLXXX3 product switch for QML (Mixxx.Product.ui).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlproductproxy.cpp)
 

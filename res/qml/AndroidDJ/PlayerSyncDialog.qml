@@ -29,6 +29,8 @@ Popup {
     // Phone, not paired: the address field when no computer was found or the user wants it.
     property bool manualAddress: false
     property string chosenHost: ""
+    // Computer: the list of paired phones (behind a link).
+    property bool showPhones: false
 
     // "waiting" / "searching", "connected", "failed" (the big picture in the middle).
     readonly property string phase: isServer
@@ -152,6 +154,7 @@ Popup {
 
     onOpened: {
         dialog.pairingPage = false;
+        dialog.showPhones = false;
         if (dialog.isServer) {
             dialog.xmlInfo = dialog.sync.checkXml();
             dialog.sync.startWaiting();
@@ -370,9 +373,9 @@ Popup {
                 text: dialog.isServer
                     ? (dialog.phase === "connected"
                        ? (dialog.sync.sessionSyncing ? "Syncing …" : dialog.sync.sessionResult)
-                       : (dialog.sync.serverRunning ? "On the phone: tap ⇄ (Connect to PC) at the top of the library" : (dialog.sync.serverError || "Sync does not start")))
+                       : (dialog.sync.serverRunning ? "Tap “Connect to PC” on your phone" : (dialog.sync.serverError || "Sync does not start")))
                     : (dialog.phase === "failed"
-                       ? (dialog.sync.status !== "" ? dialog.sync.status + "\n" : "") + "On the PC: tap ⇄ (Connect phone). PC and phone in the same WLAN."
+                       ? "Click “Connect phone” on the PC. Both in the same WLAN."
                        : dialog.phase === "connected" ? dialog.sync.status : "")
                 visible: text !== ""
             }
@@ -415,10 +418,11 @@ Popup {
             }
             // Computer: what the phone gets.
             Text {
-                color: dialog.xmlInfo.ok ? "#9a9aa3" : "#e05050"
+                color: "#e05050"
                 font.pixelSize: Math.round(dialog.f * 0.8)
                 horizontalAlignment: Text.AlignHCenter
-                text: dialog.xmlInfo.ok ? "rekordbox.xml: " + dialog.xmlInfo.tracks + " tracks, " + dialog.xmlInfo.playlists + " playlists" : (dialog.xmlInfo.error || "")
+                // Only when something is wrong with the rekordbox collection.
+                text: dialog.xmlInfo.ok ? "" : (dialog.xmlInfo.error || "")
                 visible: dialog.isServer && text !== ""
                 width: parent.width
                 wrapMode: Text.Wrap
@@ -441,15 +445,9 @@ Popup {
             // Computer: the paired phones (small) and a new pairing.
             Column {
                 spacing: Math.round(dialog.u * 0.3)
-                visible: dialog.isServer && dialog.sync.pairedDevices.length > 0
+                visible: dialog.isServer && dialog.showPhones && dialog.sync.pairedDevices.length > 0
                 width: parent.width
 
-                Text {
-                    color: "#7a7a84"
-                    font.pixelSize: Math.round(dialog.f * 0.72)
-                    font.letterSpacing: 1
-                    text: "PAIRED PHONES"
-                }
                 Repeater {
                     model: dialog.sync.pairedDevices
 
@@ -478,7 +476,7 @@ Popup {
                             color: "#d4d4dc"
                             elide: Text.ElideRight
                             font.pixelSize: Math.round(dialog.f * 0.85)
-                            text: (modelData.name || "Phone") + (modelData.lastSeen ? "   ·   last sync " + String(modelData.lastSeen).replace("T", " ").substring(0, 16) : "")
+                            text: modelData.name || "Phone"
                         }
                         LinkText {
                             id: removeLink
@@ -492,18 +490,27 @@ Popup {
                     }
                 }
             }
-            LinkText {
+            Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: dialog.isServer ? "Pair new phone" : "Unpair"
-                danger: !dialog.isServer
-                onClicked: {
-                    if (dialog.isServer) {
-                        dialog.pairingPage = true;
-                        dialog.sync.newPairingCode();
-                        dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
-                    } else {
-                        dialog.sync.unpair();
-                        dialog.startPhonePairing();
+                spacing: Math.round(dialog.u * 1.6)
+
+                LinkText {
+                    text: (dialog.showPhones ? "Hide phones" : "Paired phones") + " (" + dialog.sync.pairedDevices.length + ")"
+                    visible: dialog.isServer && dialog.sync.pairedDevices.length > 0
+                    onClicked: dialog.showPhones = !dialog.showPhones
+                }
+                LinkText {
+                    text: dialog.isServer ? "Pair new phone" : "Unpair"
+                    danger: !dialog.isServer
+                    onClicked: {
+                        if (dialog.isServer) {
+                            dialog.pairingPage = true;
+                            dialog.sync.newPairingCode();
+                            dialog.secondsLeft = dialog.sync.pairingSecondsLeft();
+                        } else {
+                            dialog.sync.unpair();
+                            dialog.startPhonePairing();
+                        }
                     }
                 }
             }

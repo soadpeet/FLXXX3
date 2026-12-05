@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QJSEngine>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
 #include <QQmlEngine>
@@ -76,6 +77,16 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(int matchedCount READ matchedCount NOTIFY libraryChanged)
     Q_PROPERTY(int ambiguousCount READ ambiguousCount NOTIFY libraryChanged)
     Q_PROPERTY(int missingCount READ missingCount NOTIFY libraryChanged)
+    // ---- playlists (rekordbox library from master.db) ----
+    // The playlists can be changed (the collection comes from master.db, not rekordbox.xml).
+    Q_PROPERTY(bool playlistsEditable READ playlistsEditable NOTIFY libraryChanged)
+    // Changes not yet in rekordbox (computer: not yet written; phone: not yet sent).
+    Q_PROPERTY(int pendingChanges READ pendingChanges NOTIFY changesChanged)
+    // "" (all written / sent), "waiting" (computer: rekordbox is open), "sending" (phone),
+    // otherwise an error.
+    Q_PROPERTY(QString changesState READ changesState NOTIFY changesChanged)
+    // Computer: master.db of rekordbox (empty setting: the usual place).
+    Q_PROPERTY(QString dbPath READ dbPath WRITE setDbPath NOTIFY serverChanged)
     QML_NAMED_ELEMENT(PcSync)
     QML_SINGLETON
   public:
@@ -198,7 +209,38 @@ class QmlPcSyncProxy : public QObject {
     /// Finds the fetched tracks among the files of the phone again (after reading in folders).
     Q_INVOKABLE void rematch();
 
-    /// The playlists of the computer as a tree: [{ name, path, folder, count, children }].
+    // ---- playlists ----
+    bool playlistsEditable() const;
+    int pendingChanges() const {
+        return static_cast<int>(m_changes.size());
+    }
+    QString changesState() const {
+        return m_changesState;
+    }
+    QString dbPath() const;
+    void setDbPath(const QString& path);
+
+    /// All playlists and folders in tree order: [{ id, name, folder, depth, count }].
+    Q_INVOKABLE QVariantList playlistList() const;
+    /// The ids of the playlists that hold the track.
+    Q_INVOKABLE QStringList playlistsOfTrack(const QString& trackId) const;
+    /// The id in the collection of the file at `url` ("" if it is not in it).
+    Q_INVOKABLE QString trackIdForUrl(const QString& url) const;
+    /// The id a playlist has now (a new playlist gets its rekordbox id once it is written).
+    Q_INVOKABLE QString resolvePlaylistId(const QString& id) const;
+    /// Playlist changes. They show at once and go to rekordbox: on the computer when rekordbox
+    /// is closed, from the phone when it is connected to the computer.
+    Q_INVOKABLE bool addToPlaylist(const QString& playlistId, const QString& trackId);
+    Q_INVOKABLE bool removeFromPlaylist(const QString& playlistId, const QString& trackId);
+    /// A new playlist or folder in `parentId` ("" top level); returns its (temporary) id.
+    Q_INVOKABLE QString createPlaylist(
+            const QString& parentId, const QString& name, bool folder);
+    Q_INVOKABLE bool renamePlaylist(const QString& playlistId, const QString& name);
+    Q_INVOKABLE bool deletePlaylist(const QString& playlistId);
+    /// Computer: writes the waiting changes now (after an error); phone: sends them.
+    Q_INVOKABLE void writeChangesNow();
+
+    /// The playlists of the computer as a tree: [{ id, name, path, folder, count, children }].
     Q_INVOKABLE QVariantList playlistTree() const;
     /// The tracks of a playlist (`path` from the tree) or of the whole collection ("").
     /// Each: { id, title, artist, album, genre, duration, rating, comment, key, bpm, url
@@ -209,6 +251,7 @@ class QmlPcSyncProxy : public QObject {
     void serverChanged();
     void clientChanged();
     void libraryChanged();
+    void changesChanged();
 
   private:
     // server
@@ -241,6 +284,16 @@ class QmlPcSyncProxy : public QObject {
     void setConnectState(const QString& state);
 
     QString settingsFile(const QString& name) const;
+
+    // playlist changes
+    void addChange(QJsonObject change);
+    bool applyToLibrary(const QJsonObject& change);
+    void loadChanges();
+    void saveChanges();
+    void setChangesState(const QString& state);
+    void writeChanges();  // computer
+    void sendChanges();   // phone
+    bool usesMasterDb() const;
 
     static inline UserSettingsPointer s_pConfig;
 
@@ -287,6 +340,18 @@ class QmlPcSyncProxy : public QObject {
     QString m_localXmlPath;
     QJsonObject m_library;                // what the computer sent
     QHash<QString, QVariantMap> m_matches; // track id -> { url, match }
+
+    // playlist changes
+    QJsonArray m_changes;                 // { uid, op, ... } not yet in rekordbox
+    QHash<QString, QString> m_newIds;     // temporary playlist id -> rekordbox id
+    QString m_changesState;
+    QTimer* m_pWriteTimer = nullptr;      // computer: writes a little after the last change
+    qint64 m_dbStamp = 0;                 // computer: master.db when it was read last
+    qint64 m_writtenStamp = 0;            // computer: master.db after our last write
+    QDateTime m_lastBackup;               // computer
+    bool m_sending = false;               // phone
+    bool m_syncAfterSend = false;         // phone: sync() waits for the changes to go out
+    QStringList m_seenUids;               // computer: changes already taken (no doubles)
     int m_matched = 0;
     int m_ambiguous = 0;
     int m_missing = 0;

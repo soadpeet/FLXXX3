@@ -33,6 +33,9 @@
 #include "library/trackcollectionmanager.h"
 #include "moc_qmlpcsyncproxy.cpp"
 #include "qml/qmllibraryproxy.h"
+#ifdef FLXXX3_REKORDBOX_DB
+#include "qml/rekordboxmasterdb.h"
+#endif
 #include "util/logger.h"
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
@@ -50,6 +53,11 @@ const QByteArray kDiscoverAsk = QByteArrayLiteral("FLXXX3-DISCOVER 1");
 const QByteArray kDiscoverAnswer = QByteArrayLiteral("FLXXX3-HERE 1");
 const ConfigKey kServerKey(QStringLiteral("[FLXXX3]"), QStringLiteral("sync_server"));
 const ConfigKey kXmlKey(QStringLiteral("[FLXXX3]"), QStringLiteral("rekordbox_xml"));
+const ConfigKey kDbKey(QStringLiteral("[FLXXX3]"), QStringLiteral("rekordbox_db"));
+// Playlist changes not yet in rekordbox (computer: not yet written, phone: not yet sent).
+const QString kChangesFile = QStringLiteral("flxxx3_playlist_changes.json");
+constexpr int kKeepSeenUids = 2000;
+constexpr int kBackupMinutes = 10; // at most one backup so often (if only FLXXX3 wrote)
 constexpr int kProtocol = 1;
 constexpr int kPairingSeconds = 5 * 60;
 constexpr int kMaxWrongCodes = 5;
@@ -131,12 +139,44 @@ int starsOfRating(int rating) {
     // Rekordbox: 0, 51, 102, 153, 204, 255
     return std::clamp(static_cast<int>(std::lround(rating / 51.0)), 0, 5);
 }
+// Calls `edit` with the array that holds the playlist `id` and its index there.
+bool editPlaylistNode(QJsonArray& nodes,
+        const QString& id,
+        const std::function<void(QJsonArray&, int)>& edit) {
+    for (int i = 0; i < nodes.size(); ++i) {
+        QJsonObject node = nodes.at(i).toObject();
+        if (node.value(QStringLiteral("id")).toString() == id) {
+            edit(nodes, i);
+            return true;
+        }
+        if (node.value(QStringLiteral("folder")).toBool()) {
+            QJsonArray children = node.value(QStringLiteral("children")).toArray();
+            if (editPlaylistNode(children, id, edit)) {
+                node.insert(QStringLiteral("children"), children);
+                nodes[i] = node;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+QString localFile(const QString& url) {
+    const QUrl parsed(url);
+    QString path = parsed.isLocalFile() ? parsed.toLocalFile() : url;
+    path = QDir::fromNativeSeparators(QDir::cleanPath(path));
+#ifdef _WIN32
+    path = path.toLower();
+#endif
+    return path;
+}
 } // namespace
 
 QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         : QObject(parent) {
     loadClient();
     loadLibrary();
+    loadChanges();
     if (!serverAvailable()) {
         // The phone talks to the computer only while it is connected ("Connect to PC"), not
         // all the time.
@@ -181,6 +221,24 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         }
         // The own collection for the music player (source "rekordbox").
         QTimer::singleShot(2000, this, &QmlPcSyncProxy::loadLocalCollection);
+        // Playlist changes go to rekordbox a moment after the last one (or once rekordbox is
+        // closed).
+        m_pWriteTimer = new QTimer(this);
+        m_pWriteTimer->setSingleShot(true);
+        connect(m_pWriteTimer, &QTimer::timeout, this, &QmlPcSyncProxy::writeChanges);
+        if (!m_changes.isEmpty()) {
+            m_pWriteTimer->start(3000);
+        }
+        // Changes made in rekordbox show up in FLXXX3 (master.db is read again when it
+        // changed).
+        auto* pPollTimer = new QTimer(this);
+        pPollTimer->setInterval(10000);
+        connect(pPollTimer, &QTimer::timeout, this, [this]() {
+            if (usesMasterDb()) {
+                loadLocalCollection();
+            }
+        });
+        pPollTimer->start();
     }
 }
 
@@ -188,6 +246,53 @@ void QmlPcSyncProxy::loadLocalCollection() {
     if (!serverAvailable()) {
         return;
     }
+    // On the computer the paths in the collection are the files themselves.
+    auto findFiles = [this]() {
+        m_matches.clear();
+        m_matched = m_ambiguous = m_missing = 0;
+        for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+            const QJsonObject track = value.toObject();
+            const QString path = track.value(QStringLiteral("path")).toString();
+            QVariantMap match;
+            if (!path.isEmpty() && QFileInfo::exists(path)) {
+                match.insert(QStringLiteral("url"), QUrl::fromLocalFile(path).toString());
+                match.insert(QStringLiteral("match"), QStringLiteral("path"));
+                ++m_matched;
+            } else {
+                match.insert(QStringLiteral("match"), QStringLiteral("missing"));
+                ++m_missing;
+            }
+            m_matches.insert(track.value(QStringLiteral("id")).toString(), match);
+        }
+    };
+#ifdef FLXXX3_REKORDBOX_DB
+    // The rekordbox library itself (master.db) when it is there: playlists can be changed.
+    if (usesMasterDb()) {
+        const qint64 stamp = RekordboxMasterDb::changeStamp(dbPath());
+        if (stamp == m_dbStamp && !m_library.isEmpty()) {
+            return;
+        }
+        QString error;
+        QJsonObject library = RekordboxMasterDb::readLibrary(dbPath(), &error);
+        if (!error.isEmpty()) {
+            kLogger.warning() << "rekordbox library cannot be read:" << error;
+            return;
+        }
+        m_dbStamp = stamp;
+        library.insert(QStringLiteral("protocol"), kProtocol);
+        library.insert(QStringLiteral("pc"), computerName());
+        m_library = library;
+        // What is not yet written stays visible.
+        for (const QJsonValue& change : std::as_const(m_changes)) {
+            applyToLibrary(change.toObject());
+        }
+        findFiles();
+        kLogger.warning() << "rekordbox library (master.db):" << trackCount() << "tracks,"
+                          << playlistCount() << "playlists," << m_missing << "files missing";
+        emit libraryChanged();
+        return;
+    }
+#endif
     const QFileInfo info(xmlPath());
     if (!info.exists()) {
         if (!m_library.isEmpty()) {
@@ -211,23 +316,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
     m_localXmlPath = info.absoluteFilePath();
     m_localXmlTime = info.lastModified();
     m_library = library;
-    m_matches.clear();
-    m_matched = m_ambiguous = m_missing = 0;
-    // On the computer the paths in rekordbox.xml are the files themselves.
-    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
-        const QJsonObject track = value.toObject();
-        const QString path = track.value(QStringLiteral("path")).toString();
-        QVariantMap match;
-        if (!path.isEmpty() && QFileInfo::exists(path)) {
-            match.insert(QStringLiteral("url"), QUrl::fromLocalFile(path).toString());
-            match.insert(QStringLiteral("match"), QStringLiteral("path"));
-            ++m_matched;
-        } else {
-            match.insert(QStringLiteral("match"), QStringLiteral("missing"));
-            ++m_missing;
-        }
-        m_matches.insert(track.value(QStringLiteral("id")).toString(), match);
-    }
+    findFiles();
     kLogger.warning() << "Own rekordbox collection:" << trackCount() << "tracks," << m_matched
                       << "files found," << m_missing << "missing";
     emit libraryChanged();
@@ -837,7 +926,22 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         saveDevices();
         emit serverChanged();
         QString error;
-        const QJsonObject library = readXml(&error);
+        QJsonObject library;
+        if (usesMasterDb()) {
+            // The rekordbox library itself, with the changes not yet written.
+            loadLocalCollection();
+            library = m_library;
+            QJsonObject newIds;
+            for (auto it = m_newIds.constBegin(); it != m_newIds.constEnd(); ++it) {
+                newIds.insert(it.key(), it.value());
+            }
+            library.insert(QStringLiteral("newIds"), newIds);
+            if (library.isEmpty()) {
+                error = QStringLiteral("rekordbox library cannot be read");
+            }
+        } else {
+            library = readXml(&error);
+        }
         if (deviceId == m_sessionDevice) {
             m_sessionSyncing = false;
             m_sessionResult = error.isEmpty()
@@ -852,6 +956,45 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
             return;
         }
         reply(pSocket, 200, library);
+        return;
+    }
+    if (method == "POST" && path == "/flxxx3/changes") {
+        // Playlist changes made on the phone.
+        if (!usesMasterDb()) {
+            reply(pSocket,
+                    409,
+                    QJsonObject{{QStringLiteral("error"),
+                            QStringLiteral("rekordbox library (master.db) not found on the PC")}});
+            return;
+        }
+        loadLocalCollection();
+        const QJsonArray incoming =
+                QJsonDocument::fromJson(body).object().value(QStringLiteral("changes")).toArray();
+        QJsonArray accepted;
+        for (const QJsonValue& value : incoming) {
+            const QJsonObject change = value.toObject();
+            const QString uid = change.value(QStringLiteral("uid")).toString();
+            if (uid.isEmpty()) {
+                continue;
+            }
+            accepted.append(uid);
+            if (m_seenUids.contains(uid)) {
+                continue; // sent twice (the answer got lost)
+            }
+            m_seenUids.append(uid);
+            applyToLibrary(change);
+            m_changes.append(change);
+        }
+        while (m_seenUids.size() > kKeepSeenUids) {
+            m_seenUids.removeFirst();
+        }
+        saveChanges();
+        emit changesChanged();
+        emit libraryChanged();
+        if (m_pWriteTimer && !m_changes.isEmpty()) {
+            m_pWriteTimer->start(2000);
+        }
+        reply(pSocket, 200, QJsonObject{{QStringLiteral("accepted"), accepted}});
         return;
     }
     reply(pSocket, 404, QJsonObject{{QStringLiteral("error"), QStringLiteral("unknown")}});
@@ -1093,6 +1236,16 @@ void QmlPcSyncProxy::sync() {
         setStatus(QStringLiteral("Not paired"), false);
         return;
     }
+    if (!m_changes.isEmpty()) {
+        // The playlist changes of the phone go first; then the collection comes with them.
+        m_syncAfterSend = true;
+        sendChanges();
+        if (m_sending) {
+            setStatus(QStringLiteral("Sending playlist changes …"), true);
+            return;
+        }
+        m_syncAfterSend = false;
+    }
     if (!m_pNetwork) {
         m_pNetwork = new QNetworkAccessManager(this);
     }
@@ -1128,6 +1281,9 @@ void QmlPcSyncProxy::sync() {
             return;
         }
         m_library = doc.object();
+        for (const QJsonValue& change : std::as_const(m_changes)) {
+            applyToLibrary(change.toObject()); // not sent yet: stays visible
+        }
         if (!m_library.value(QStringLiteral("pc")).toString().isEmpty()) {
             m_pcName = m_library.value(QStringLiteral("pc")).toString();
         }
@@ -1270,6 +1426,8 @@ void QmlPcSyncProxy::ping() {
         const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
         if (answer.value(QStringLiteral("sync")).toBool() && !m_busy) {
             sync(); // "Sync now" on the computer
+        } else if (!m_changes.isEmpty()) {
+            sendChanges(); // playlist changes made while not connected
         }
     });
 }
@@ -1443,6 +1601,7 @@ QVariantList QmlPcSyncProxy::playlistTree() const {
                             : prefix + QLatin1Char('/') + QString::number(i);
                     QVariantMap node;
                     node.insert(QStringLiteral("name"), object.value(QStringLiteral("name")).toString());
+                    node.insert(QStringLiteral("id"), object.value(QStringLiteral("id")).toString());
                     node.insert(QStringLiteral("path"), path);
                     const bool folder = object.value(QStringLiteral("folder")).toBool();
                     node.insert(QStringLiteral("folder"), folder);
@@ -1473,6 +1632,17 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         for (const QJsonValue& value : tracks) {
             ids.append(value.toObject().value(QStringLiteral("id")).toString());
         }
+    } else if (path.startsWith(QStringLiteral("id:"))) {
+        // A playlist by its id ("id:<id>"): stays the same when others come or go.
+        QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+        const QString id = resolvePlaylistId(path.mid(3));
+        QJsonObject node;
+        editPlaylistNode(playlists, id, [&](QJsonArray& nodes, int index) {
+            node = nodes.at(index).toObject();
+        });
+        for (const QJsonValue& value : node.value(QStringLiteral("tracks")).toArray()) {
+            ids.append(value.toString());
+        }
     } else {
         QJsonArray nodes = m_library.value(QStringLiteral("playlists")).toArray();
         QJsonObject node;
@@ -1500,6 +1670,442 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         list.append(track);
     }
     return list;
+}
+
+// ============================== playlist changes ==============================
+
+
+bool QmlPcSyncProxy::usesMasterDb() const {
+#ifdef FLXXX3_REKORDBOX_DB
+    return serverAvailable() && QFileInfo::exists(dbPath());
+#else
+    return false;
+#endif
+}
+
+QString QmlPcSyncProxy::dbPath() const {
+    QString path;
+    if (s_pConfig) {
+        path = s_pConfig->getValueString(kDbKey);
+    }
+#ifdef FLXXX3_REKORDBOX_DB
+    if (path.isEmpty()) {
+        path = RekordboxMasterDb::defaultPath();
+    }
+#endif
+    return QDir::fromNativeSeparators(path);
+}
+
+void QmlPcSyncProxy::setDbPath(const QString& path) {
+    if (!s_pConfig) {
+        return;
+    }
+    QString clean = path;
+    if (clean.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        clean = QUrl(clean).toLocalFile();
+    }
+    s_pConfig->setValue(kDbKey, QDir::fromNativeSeparators(clean));
+    m_dbStamp = 0;
+    emit serverChanged();
+    loadLocalCollection();
+}
+
+bool QmlPcSyncProxy::playlistsEditable() const {
+    return m_library.value(QStringLiteral("editable")).toBool();
+}
+
+QVariantList QmlPcSyncProxy::playlistList() const {
+    QVariantList list;
+    std::function<void(const QJsonArray&, int)> walk = [&](const QJsonArray& nodes, int depth) {
+        for (const QJsonValue& value : nodes) {
+            const QJsonObject node = value.toObject();
+            const bool folder = node.value(QStringLiteral("folder")).toBool();
+            QVariantMap entry;
+            entry.insert(QStringLiteral("id"), node.value(QStringLiteral("id")).toString());
+            entry.insert(QStringLiteral("name"), node.value(QStringLiteral("name")).toString());
+            entry.insert(QStringLiteral("folder"), folder);
+            entry.insert(QStringLiteral("depth"), depth);
+            entry.insert(QStringLiteral("count"),
+                    node.value(folder ? QStringLiteral("children") : QStringLiteral("tracks"))
+                            .toArray()
+                            .size());
+            list.append(entry);
+            if (folder) {
+                walk(node.value(QStringLiteral("children")).toArray(), depth + 1);
+            }
+        }
+    };
+    walk(m_library.value(QStringLiteral("playlists")).toArray(), 0);
+    return list;
+}
+
+QStringList QmlPcSyncProxy::playlistsOfTrack(const QString& trackId) const {
+    QStringList ids;
+    if (trackId.isEmpty()) {
+        return ids;
+    }
+    std::function<void(const QJsonArray&)> walk = [&](const QJsonArray& nodes) {
+        for (const QJsonValue& value : nodes) {
+            const QJsonObject node = value.toObject();
+            if (node.value(QStringLiteral("folder")).toBool()) {
+                walk(node.value(QStringLiteral("children")).toArray());
+            } else if (node.value(QStringLiteral("tracks")).toArray().contains(trackId)) {
+                ids.append(node.value(QStringLiteral("id")).toString());
+            }
+        }
+    };
+    walk(m_library.value(QStringLiteral("playlists")).toArray());
+    return ids;
+}
+
+QString QmlPcSyncProxy::trackIdForUrl(const QString& url) const {
+    if (url.isEmpty()) {
+        return QString();
+    }
+    const QString wanted = localFile(url);
+    for (auto it = m_matches.constBegin(); it != m_matches.constEnd(); ++it) {
+        const QString matchUrl = it.value().value(QStringLiteral("url")).toString();
+        if (!matchUrl.isEmpty() && localFile(matchUrl) == wanted) {
+            return it.key();
+        }
+    }
+    return QString();
+}
+
+QString QmlPcSyncProxy::resolvePlaylistId(const QString& id) const {
+    if (m_newIds.contains(id)) {
+        return m_newIds.value(id);
+    }
+    return m_library.value(QStringLiteral("newIds")).toObject().value(id).toString(id);
+}
+
+bool QmlPcSyncProxy::addToPlaylist(const QString& playlistId, const QString& trackId) {
+    if (!playlistsEditable() || playlistId.isEmpty() || trackId.isEmpty()) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("add")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)},
+            {QStringLiteral("track"), trackId}});
+    return true;
+}
+
+bool QmlPcSyncProxy::removeFromPlaylist(const QString& playlistId, const QString& trackId) {
+    if (!playlistsEditable() || playlistId.isEmpty() || trackId.isEmpty()) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("remove")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)},
+            {QStringLiteral("track"), trackId}});
+    return true;
+}
+
+QString QmlPcSyncProxy::createPlaylist(const QString& parentId, const QString& name, bool folder) {
+    if (!playlistsEditable() || name.trimmed().isEmpty()) {
+        return QString();
+    }
+    const QString id = QStringLiteral("new-") + randomHex(8);
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("create")},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("parent"), parentId.isEmpty() ? QString() : resolvePlaylistId(parentId)},
+            {QStringLiteral("name"), name.trimmed()},
+            {QStringLiteral("folder"), folder}});
+    return id;
+}
+
+bool QmlPcSyncProxy::renamePlaylist(const QString& playlistId, const QString& name) {
+    if (!playlistsEditable() || playlistId.isEmpty() || name.trimmed().isEmpty()) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("rename")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)},
+            {QStringLiteral("name"), name.trimmed()}});
+    return true;
+}
+
+bool QmlPcSyncProxy::deletePlaylist(const QString& playlistId) {
+    if (!playlistsEditable() || playlistId.isEmpty()) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("delete")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)}});
+    return true;
+}
+
+void QmlPcSyncProxy::writeChangesNow() {
+    if (serverAvailable()) {
+        writeChanges();
+    } else {
+        sendChanges();
+    }
+}
+
+void QmlPcSyncProxy::addChange(QJsonObject change) {
+    if (!change.contains(QStringLiteral("uid"))) {
+        change.insert(QStringLiteral("uid"), randomHex(8));
+    }
+    if (!applyToLibrary(change)) {
+        return; // nothing changes (already in the playlist, playlist gone, ...)
+    }
+    m_changes.append(change);
+    if (serverAvailable()) {
+        m_seenUids.append(change.value(QStringLiteral("uid")).toString());
+    } else {
+        saveLibrary();
+    }
+    saveChanges();
+    emit changesChanged();
+    emit libraryChanged();
+    if (serverAvailable()) {
+        if (m_pWriteTimer) {
+            m_pWriteTimer->start(2000);
+        }
+    } else if (m_pcOnline) {
+        sendChanges();
+    }
+}
+
+// The change in the collection in memory (shows at once). False: nothing to change.
+bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
+    const QString op = change.value(QStringLiteral("op")).toString();
+    QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+    QString playlist = change.value(QStringLiteral("playlist")).toString();
+    // A playlist made earlier may have its rekordbox id by now.
+    const QString resolved = resolvePlaylistId(playlist);
+    bool changed = false;
+    if (op == QLatin1String("add") || op == QLatin1String("remove")) {
+        const QString track = change.value(QStringLiteral("track")).toString();
+        auto edit = [&](QJsonArray& nodes, int index) {
+            QJsonObject node = nodes.at(index).toObject();
+            if (node.value(QStringLiteral("folder")).toBool()) {
+                return;
+            }
+            QJsonArray tracks = node.value(QStringLiteral("tracks")).toArray();
+            if (op == QLatin1String("add")) {
+                if (tracks.contains(track)) {
+                    return;
+                }
+                tracks.append(track);
+            } else {
+                for (int i = tracks.size() - 1; i >= 0; --i) {
+                    if (tracks.at(i).toString() == track) {
+                        tracks.removeAt(i);
+                        changed = true;
+                    }
+                }
+                if (!changed) {
+                    return;
+                }
+            }
+            changed = true;
+            node.insert(QStringLiteral("tracks"), tracks);
+            nodes[index] = node;
+        };
+        if (!editPlaylistNode(playlists, playlist, edit) && resolved != playlist) {
+            editPlaylistNode(playlists, resolved, edit);
+        }
+    } else if (op == QLatin1String("create")) {
+        QJsonObject node;
+        const bool folder = change.value(QStringLiteral("folder")).toBool();
+        node.insert(QStringLiteral("id"), change.value(QStringLiteral("id")).toString());
+        node.insert(QStringLiteral("name"), change.value(QStringLiteral("name")).toString());
+        node.insert(QStringLiteral("folder"), folder);
+        node.insert(folder ? QStringLiteral("children") : QStringLiteral("tracks"), QJsonArray());
+        const QString parent = change.value(QStringLiteral("parent")).toString();
+        if (parent.isEmpty() || parent == QLatin1String("root")) {
+            playlists.append(node);
+            changed = true;
+        } else {
+            auto edit = [&](QJsonArray& nodes, int index) {
+                QJsonObject folderNode = nodes.at(index).toObject();
+                if (!folderNode.value(QStringLiteral("folder")).toBool()) {
+                    return;
+                }
+                QJsonArray children = folderNode.value(QStringLiteral("children")).toArray();
+                children.append(node);
+                folderNode.insert(QStringLiteral("children"), children);
+                nodes[index] = folderNode;
+                changed = true;
+            };
+            if (!editPlaylistNode(playlists, parent, edit)) {
+                editPlaylistNode(playlists, resolvePlaylistId(parent), edit);
+            }
+        }
+    } else if (op == QLatin1String("rename")) {
+        const QString name = change.value(QStringLiteral("name")).toString();
+        auto edit = [&](QJsonArray& nodes, int index) {
+            QJsonObject node = nodes.at(index).toObject();
+            if (node.value(QStringLiteral("name")).toString() == name) {
+                return;
+            }
+            node.insert(QStringLiteral("name"), name);
+            nodes[index] = node;
+            changed = true;
+        };
+        if (!editPlaylistNode(playlists, playlist, edit) && resolved != playlist) {
+            editPlaylistNode(playlists, resolved, edit);
+        }
+    } else if (op == QLatin1String("delete")) {
+        auto edit = [&](QJsonArray& nodes, int index) {
+            nodes.removeAt(index);
+            changed = true;
+        };
+        if (!editPlaylistNode(playlists, playlist, edit) && resolved != playlist) {
+            editPlaylistNode(playlists, resolved, edit);
+        }
+    }
+    if (changed) {
+        m_library.insert(QStringLiteral("playlists"), playlists);
+    }
+    return changed;
+}
+
+void QmlPcSyncProxy::loadChanges() {
+    const QJsonObject root = readJsonFile(settingsFile(kChangesFile));
+    m_changes = root.value(QStringLiteral("changes")).toArray();
+    m_newIds.clear();
+    const QJsonObject newIds = root.value(QStringLiteral("newIds")).toObject();
+    for (auto it = newIds.constBegin(); it != newIds.constEnd(); ++it) {
+        m_newIds.insert(it.key(), it.value().toString());
+    }
+    m_seenUids.clear();
+    for (const QJsonValue& uid : root.value(QStringLiteral("seen")).toArray()) {
+        m_seenUids.append(uid.toString());
+    }
+}
+
+void QmlPcSyncProxy::saveChanges() {
+    QJsonObject newIds;
+    for (auto it = m_newIds.constBegin(); it != m_newIds.constEnd(); ++it) {
+        newIds.insert(it.key(), it.value());
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), kProtocol);
+    root.insert(QStringLiteral("changes"), m_changes);
+    root.insert(QStringLiteral("newIds"), newIds);
+    root.insert(QStringLiteral("seen"), QJsonArray::fromStringList(m_seenUids));
+    writeJsonFile(settingsFile(kChangesFile), root);
+}
+
+void QmlPcSyncProxy::setChangesState(const QString& state) {
+    if (state == m_changesState) {
+        return;
+    }
+    m_changesState = state;
+    emit changesChanged();
+}
+
+// Computer: the waiting changes into master.db (only while rekordbox is closed).
+void QmlPcSyncProxy::writeChanges() {
+#ifdef FLXXX3_REKORDBOX_DB
+    if (m_changes.isEmpty()) {
+        setChangesState(QString());
+        return;
+    }
+    if (!usesMasterDb()) {
+        setChangesState(QStringLiteral("rekordbox library (master.db) not found"));
+        return;
+    }
+    if (RekordboxMasterDb::rekordboxRunning()) {
+        // Written once rekordbox is closed.
+        setChangesState(QStringLiteral("waiting"));
+        m_pWriteTimer->start(5000);
+        return;
+    }
+    // A backup when someone else (rekordbox) changed the library since our last write, and at
+    // least every few minutes.
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const bool backup = !m_lastBackup.isValid() ||
+            RekordboxMasterDb::changeStamp(dbPath()) != m_writtenStamp ||
+            m_lastBackup.secsTo(now) > kBackupMinutes * 60;
+    QString error;
+    const int count = static_cast<int>(m_changes.size());
+    if (!RekordboxMasterDb::applyChanges(dbPath(), m_changes, backup, &m_newIds, &error)) {
+        // No new try by itself (each try makes a backup): "write now" in the player.
+        setChangesState(error.isEmpty() ? QStringLiteral("cannot write to rekordbox") : error);
+        return;
+    }
+    if (backup) {
+        m_lastBackup = now;
+    }
+    m_writtenStamp = RekordboxMasterDb::changeStamp(dbPath());
+    m_changes = QJsonArray();
+    saveChanges();
+    kLogger.warning() << count << "playlist changes written to rekordbox";
+    setChangesState(QString());
+    emit changesChanged();
+    m_dbStamp = 0;
+    loadLocalCollection();
+#endif
+}
+
+// Phone: the changes to the computer.
+void QmlPcSyncProxy::sendChanges() {
+    if (m_sending || m_changes.isEmpty() || m_token.isEmpty() || m_host.isEmpty()) {
+        return;
+    }
+    if (!m_pNetwork) {
+        m_pNetwork = new QNetworkAccessManager(this);
+    }
+    m_sending = true;
+    setChangesState(QStringLiteral("sending"));
+    QNetworkRequest request(
+            QUrl(QStringLiteral("http://%1:%2/flxxx3/changes").arg(m_host).arg(m_port)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setTransferTimeout(15000);
+    // At most what fits into one request of the computer.
+    QJsonArray batch;
+    int bytes = 0;
+    for (const QJsonValue& change : std::as_const(m_changes)) {
+        bytes += static_cast<int>(
+                QJsonDocument(change.toObject()).toJson(QJsonDocument::Compact).size());
+        if (bytes > kMaxRequestBytes - 1024) {
+            break;
+        }
+        batch.append(change);
+    }
+    const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("changes"), batch}})
+                                    .toJson(QJsonDocument::Compact);
+    QNetworkReply* pReply = m_pNetwork->post(request, body);
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
+        pReply->deleteLater();
+        m_sending = false;
+        const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
+        if (code == 200) {
+            QSet<QString> accepted;
+            for (const QJsonValue& uid : answer.value(QStringLiteral("accepted")).toArray()) {
+                accepted.insert(uid.toString());
+            }
+            QJsonArray rest;
+            for (const QJsonValue& change : std::as_const(m_changes)) {
+                if (!accepted.contains(
+                            change.toObject().value(QStringLiteral("uid")).toString())) {
+                    rest.append(change);
+                }
+            }
+            m_changes = rest;
+            saveChanges();
+            setChangesState(QString());
+            emit changesChanged();
+            if (!m_changes.isEmpty() && !accepted.isEmpty()) {
+                sendChanges(); // the next part
+                return;
+            }
+        } else {
+            setChangesState(code == 0 ? QString()
+                                      : QStringLiteral("PC: ") +
+                            answer.value(QStringLiteral("error")).toString());
+        }
+        if (m_syncAfterSend) {
+            m_syncAfterSend = false;
+            if (code == 200) {
+                sync();
+            } else {
+                setStatus(QStringLiteral("Playlist changes could not be sent"), false);
+            }
+        }
+    });
 }
 
 } // namespace qml
