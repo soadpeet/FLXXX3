@@ -116,6 +116,8 @@ Rectangle {
     }
 
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: list
 
         // True while an entry is being selected by a tap.

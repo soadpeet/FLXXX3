@@ -33,6 +33,8 @@ Item {
     }
 
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: popup
 
         closePolicy: Popup.CloseOnEscape

@@ -36,11 +36,31 @@ void QmlStreamOutputProxy::setDevice(const QString& device) {
     }
     m_device = device;
     StreamOutput::setDevice(s_pConfig, device);
+    if (!m_active) {
+        // Remembered for the DJ mode, not running now.
+        StreamOutput::stop();
+    }
     m_status = StreamOutput::status();
     emit changed();
 #else
     Q_UNUSED(device);
 #endif
+}
+
+void QmlStreamOutputProxy::setActive(bool active) {
+    if (active == m_active) {
+        return;
+    }
+    m_active = active;
+#ifdef FLXXX3_STREAM_OUTPUT
+    if (!active) {
+        StreamOutput::stop();
+    } else if (!m_device.isEmpty()) {
+        StreamOutput::setDevice(nullptr, m_device);
+    }
+    m_status = StreamOutput::status();
+#endif
+    emit changed();
 }
 
 void QmlStreamOutputProxy::refreshDevices() {

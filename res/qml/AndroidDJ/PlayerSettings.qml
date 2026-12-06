@@ -8,10 +8,12 @@ import "." as DJ
 // PLAYER mode: settings of the music player (⋮ > Utility).
 // - which infos of a track are shown, in the library and on the song screen (or the same in both)
 // - which texts can be changed right on the song screen (at most 3)
-// - Automix (the function comes later) and the matching keys
-// - the rows of the former menu: source, sync, music folders, rescan, DJ mode, quit.
+// - the matching keys; on the computer the transparency of the window
+// - mode, start mode, music folders, rescan (the source: phone only, computer: sidebar).
 // Every change is saved at once (Mixxx.Config android settings).
 Popup {
+    // ESC closes it (keyboard focus while open).
+    focus: true
     id: dialog
 
     // The PlayerView (colours, units, settings).
@@ -351,14 +353,14 @@ Popup {
                 spacing: Math.round(dialog.u * 0.2)
                 width: content.colWidth
 
-                // ---- mode: DJ view, music player, preparation (comes later) ----
+                // ---- mode: DJ view or music player ----
                 SectionTitle {
                     text: "Mode"
                 }
                 Row {
                     id: modeRow
 
-                    readonly property real tileWidth: (width - 2 * spacing) / 3
+                    readonly property real tileWidth: (width - spacing) / 2
 
                     spacing: Math.round(dialog.u * 0.7)
                     width: parent.width
@@ -366,8 +368,7 @@ Popup {
                     Repeater {
                         model: [
                             { id: "dj", t: "DJ", icon: "◉◉" },
-                            { id: "player", t: "Player", icon: "♫" },
-                            { id: "prep", t: "Prepare", icon: "☰" }]
+                            { id: "player", t: "Player", icon: "♫" }]
 
                         Rectangle {
                             id: modeTile
@@ -444,7 +445,9 @@ Popup {
                 SectionTitle {
                     text: "Library"
                 }
+                // Computer: the source is chosen in the sidebar (Source).
                 ActionRow {
+                    visible: !dialog.player.desktop
                     action: "source"
                     hint: dialog.player.sourceName() || "No source"
                     text: "Choose source"
@@ -612,15 +615,6 @@ Popup {
                     text: "Playback"
                 }
                 SwitchRow {
-                    checked: dialog.player.automix
-                    hint: "Transitions between tracks (coming soon)"
-                    text: "Automix"
-                    onClicked: {
-                        dialog.player.automix = !dialog.player.automix;
-                        dialog.player.saveSettings();
-                    }
-                }
-                SwitchRow {
                     checked: dialog.player.showKeys
                     hint: "Highlights keys in the library that match the playing track (Camelot). The key must be shown in the library."
                     text: "Show matching keys"
@@ -634,16 +628,6 @@ Popup {
                 SectionTitle {
                     text: "Window"
                     visible: dialog.player.desktop
-                }
-                // The set also to a second playback device (virtual audio cable for OBS).
-                ActionRow {
-                    readonly property string streamState: Mixxx.StreamOutput.status
-
-                    action: "streamOutput"
-                    hint: Mixxx.StreamOutput.device === "" ? "Off – for OBS: send the sound to a virtual audio cable"
-                        : Mixxx.StreamOutput.device + (streamState === "running" ? "  ·  on" : (streamState !== "" && streamState !== "starting" ? "  ·  " + streamState : ""))
-                    text: "Stream output (OBS)"
-                    visible: dialog.player.desktop && Mixxx.StreamOutput.available
                 }
                 // Transparency of the window: a thin bar like the volume in the player bar.
                 Item {

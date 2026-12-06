@@ -11,6 +11,8 @@ import QtQuick.Controls 2.12
 // sensitivity and limits are in ADVANCED SETTINGS > JOGWHEEL.) The settings are saved and used by
 // the FLX4 and FLX10 scripts. The window closes itself a moment after the last touch.
 Popup {
+    // ESC closes it (keyboard focus while open).
+    focus: true
     id: root
 
     // Size unit of the texts and controls.

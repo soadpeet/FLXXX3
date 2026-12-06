@@ -161,6 +161,41 @@ bool editPlaylistNode(QJsonArray& nodes,
     return false;
 }
 
+// Track ids of a playlist; of a folder: those of all playlists inside, each once, in the order
+// of the playlists.
+void collectTracks(const QJsonObject& node, QStringList* pIds) {
+    if (!node.value(QStringLiteral("folder")).toBool()) {
+        for (const QJsonValue& value : node.value(QStringLiteral("tracks")).toArray()) {
+            pIds->append(value.toString());
+        }
+        return;
+    }
+    QSet<QString> seen(pIds->cbegin(), pIds->cend());
+    QStringList inside;
+    for (const QJsonValue& child : node.value(QStringLiteral("children")).toArray()) {
+        collectTracks(child.toObject(), &inside);
+    }
+    for (const QString& id : std::as_const(inside)) {
+        if (!seen.contains(id)) {
+            seen.insert(id);
+            pIds->append(id);
+        }
+    }
+}
+
+// Whether `id` is `node` or lies inside it.
+bool containsPlaylist(const QJsonObject& node, const QString& id) {
+    if (node.value(QStringLiteral("id")).toString() == id) {
+        return true;
+    }
+    for (const QJsonValue& child : node.value(QStringLiteral("children")).toArray()) {
+        if (containsPlaylist(child.toObject(), id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QString localFile(const QString& url) {
     const QUrl parsed(url);
     QString path = parsed.isLocalFile() ? parsed.toLocalFile() : url;
@@ -1640,9 +1675,7 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         editPlaylistNode(playlists, id, [&](QJsonArray& nodes, int index) {
             node = nodes.at(index).toObject();
         });
-        for (const QJsonValue& value : node.value(QStringLiteral("tracks")).toArray()) {
-            ids.append(value.toString());
-        }
+        collectTracks(node, &ids);
     } else {
         QJsonArray nodes = m_library.value(QStringLiteral("playlists")).toArray();
         QJsonObject node;
@@ -1651,9 +1684,7 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
             node = nodes.at(step.toInt()).toObject();
             nodes = node.value(QStringLiteral("children")).toArray();
         }
-        for (const QJsonValue& value : node.value(QStringLiteral("tracks")).toArray()) {
-            ids.append(value.toString());
-        }
+        collectTracks(node, &ids);
     }
     QVariantList list;
     for (const QString& id : std::as_const(ids)) {
@@ -1822,6 +1853,18 @@ bool QmlPcSyncProxy::renamePlaylist(const QString& playlistId, const QString& na
     return true;
 }
 
+bool QmlPcSyncProxy::movePlaylist(
+        const QString& playlistId, const QString& parentId, const QString& beforeId) {
+    if (!playlistsEditable() || playlistId.isEmpty()) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("move")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)},
+            {QStringLiteral("parent"), parentId.isEmpty() ? QString() : resolvePlaylistId(parentId)},
+            {QStringLiteral("before"), beforeId.isEmpty() ? QString() : resolvePlaylistId(beforeId)}});
+    return true;
+}
+
 bool QmlPcSyncProxy::deletePlaylist(const QString& playlistId) {
     if (!playlistsEditable() || playlistId.isEmpty()) {
         return false;
@@ -1943,6 +1986,58 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
         };
         if (!editPlaylistNode(playlists, playlist, edit) && resolved != playlist) {
             editPlaylistNode(playlists, resolved, edit);
+        }
+    } else if (op == QLatin1String("move")) {
+        // Into another folder ("" = top level) and / or to another place: before `before`
+        // ("" = at the end).
+        const QString id = resolved;
+        const QString parent = resolvePlaylistId(change.value(QStringLiteral("parent")).toString());
+        const QString before = resolvePlaylistId(change.value(QStringLiteral("before")).toString());
+        QJsonObject node;
+        editPlaylistNode(playlists, id, [&](QJsonArray& nodes, int index) {
+            node = nodes.at(index).toObject();
+        });
+        const bool toRoot = parent.isEmpty() || parent == QLatin1String("root");
+        bool parentOk = toRoot;
+        if (!toRoot) {
+            editPlaylistNode(playlists, parent, [&](QJsonArray& nodes, int index) {
+                parentOk = nodes.at(index).toObject().value(QStringLiteral("folder")).toBool();
+            });
+        }
+        // Not into itself or a folder inside it, not before itself.
+        if (node.isEmpty() || !parentOk || (!toRoot && containsPlaylist(node, parent)) ||
+                before == id) {
+            return false;
+        }
+        QJsonArray moved = playlists;
+        editPlaylistNode(moved, id, [&](QJsonArray& nodes, int index) {
+            nodes.removeAt(index);
+        });
+        auto insertInto = [&](QJsonArray& nodes) {
+            int at = nodes.size();
+            for (int i = 0; i < nodes.size(); ++i) {
+                if (!before.isEmpty() &&
+                        nodes.at(i).toObject().value(QStringLiteral("id")).toString() == before) {
+                    at = i;
+                    break;
+                }
+            }
+            nodes.insert(at, node);
+        };
+        if (toRoot) {
+            insertInto(moved);
+        } else {
+            editPlaylistNode(moved, parent, [&](QJsonArray& nodes, int index) {
+                QJsonObject folderNode = nodes.at(index).toObject();
+                QJsonArray children = folderNode.value(QStringLiteral("children")).toArray();
+                insertInto(children);
+                folderNode.insert(QStringLiteral("children"), children);
+                nodes[index] = folderNode;
+            });
+        }
+        if (moved != playlists) {
+            playlists = moved;
+            changed = true;
         }
     } else if (op == QLatin1String("delete")) {
         auto edit = [&](QJsonArray& nodes, int index) {

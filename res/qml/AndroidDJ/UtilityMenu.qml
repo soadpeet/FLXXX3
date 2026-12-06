@@ -652,11 +652,11 @@ Rectangle {
                     }
                 }
                 // STREAM OUTPUT (Windows): the set also to a second playback device, e.g. a
-                // virtual audio cable that OBS records (the main output usually runs over ASIO).
+                // virtual audio cable for streaming (the main output usually runs over ASIO).
                 Item { height: root.u * 0.3; width: 1; visible: Mixxx.StreamOutput.available }
                 DJ.FieldLabel {
                     font.pixelSize: root.u * 0.85
-                    text: "STREAM OUTPUT (OBS)"
+                    text: "STREAM OUTPUT"
                     visible: Mixxx.StreamOutput.available
                 }
                 Rectangle {

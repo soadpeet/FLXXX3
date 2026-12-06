@@ -178,6 +178,8 @@ Rectangle {
     }
 
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: win
 
         closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape

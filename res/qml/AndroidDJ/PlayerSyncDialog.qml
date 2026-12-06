@@ -12,6 +12,8 @@ import "." as DJ
 //   phone:    "Connect to PC" -> looks for the computer (animation)
 //   both:     a check when connected, then "Sync now" (on either side).
 Popup {
+    // ESC closes it (keyboard focus while open).
+    focus: true
     id: dialog
 
     // The PlayerView (colours, units, device name).

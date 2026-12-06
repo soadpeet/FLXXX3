@@ -623,6 +623,8 @@ Rectangle {
 
     // ---- Folder picker ----
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: folderPicker
 
         closePolicy: Popup.CloseOnEscape
@@ -760,6 +762,8 @@ Rectangle {
 
     // ---- Confirm removing a folder ----
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: confirmRemove
 
         closePolicy: Popup.CloseOnEscape

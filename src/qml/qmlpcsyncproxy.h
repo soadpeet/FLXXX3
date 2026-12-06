@@ -236,6 +236,9 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE QString createPlaylist(
             const QString& parentId, const QString& name, bool folder);
     Q_INVOKABLE bool renamePlaylist(const QString& playlistId, const QString& name);
+    // Into the folder `parentId` ("" = top level), before `beforeId` ("" = at the end).
+    Q_INVOKABLE bool movePlaylist(
+            const QString& playlistId, const QString& parentId, const QString& beforeId);
     Q_INVOKABLE bool deletePlaylist(const QString& playlistId);
     /// Computer: writes the waiting changes now (after an error); phone: sends them.
     Q_INVOKABLE void writeChangesNow();

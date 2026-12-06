@@ -220,7 +220,8 @@ struct PlaylistXmlNode {
 void updatePlaylistsXml(const QString& dbPath,
         const QHash<QString, QPair<QString, int>>& created, // id -> (parent, attribute)
         const QSet<QString>& deleted,
-        const QSet<QString>& touched) {
+        const QSet<QString>& touched,
+        const QHash<QString, QString>& moved) { // id -> new parent
     const QString path = QFileInfo(dbPath).dir().filePath(QStringLiteral("masterPlaylists6.xml"));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -241,6 +242,11 @@ void updatePlaylistsXml(const QString& dbPath,
     QSet<QString> touchedHex;
     for (const QString& id : touched) {
         touchedHex.insert(hex(id));
+    }
+    QHash<QString, QString> movedHex;
+    for (auto it = moved.constBegin(); it != moved.constEnd(); ++it) {
+        movedHex.insert(hex(it.key()), hex(it.value()));
+        touchedHex.insert(hex(it.key()));
     }
     const QString now = QString::number(QDateTime::currentMSecsSinceEpoch());
 
@@ -265,6 +271,9 @@ void updatePlaylistsXml(const QString& dbPath,
                     if (attribute.name() == QLatin1String("Timestamp") &&
                             touchedHex.contains(id)) {
                         writer.writeAttribute(QStringLiteral("Timestamp"), now);
+                    } else if (attribute.name() == QLatin1String("ParentId") &&
+                            movedHex.contains(id)) {
+                        writer.writeAttribute(QStringLiteral("ParentId"), movedHex.value(id));
                     } else {
                         writer.writeAttribute(attribute.name().toString(),
                                 attribute.value().toString());
@@ -490,6 +499,7 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
     QHash<QString, QPair<QString, int>> createdXml;
     QSet<QString> deletedXml;
     QSet<QString> touchedXml;
+    QHash<QString, QString> movedXml;
     {
         Database db;
         if (!db.open(dbPath, pError)) {
@@ -694,6 +704,95 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 }
                 touchedXml.insert(playlist);
                 ++applied;
+            } else if (op == QLatin1String("move")) {
+                // Into another folder ("" = top level) and / or before another entry ("" = at
+                // the end). Seq counts all entries of a folder (folders and playlists).
+                QString parent = realId(change.value(QStringLiteral("parent")).toString());
+                if (parent.isEmpty()) {
+                    parent = QStringLiteral("root");
+                }
+                const QString before = realId(change.value(QStringLiteral("before")).toString());
+                QString oldParent;
+                qint64 oldSeq = 0;
+                {
+                    Statement query(db,
+                            "SELECT ParentID, Seq FROM djmdPlaylist WHERE ID = ? AND "
+                            "rb_local_deleted = 0 AND Attribute IN (0, 1)");
+                    query.text(1, playlist);
+                    if (!query.next()) {
+                        continue;
+                    }
+                    oldParent = query.textAt(0);
+                    oldSeq = query.integerAt(1);
+                }
+                if (parent != QLatin1String("root") && attributeOf(parent) != 1) {
+                    continue; // the folder is gone
+                }
+                // Not into itself or a folder inside it.
+                bool inside = false;
+                for (QString up = parent; up != QLatin1String("root") && !up.isEmpty();) {
+                    if (up == playlist) {
+                        inside = true;
+                        break;
+                    }
+                    Statement query(db, "SELECT ParentID FROM djmdPlaylist WHERE ID = ?");
+                    query.text(1, up);
+                    up = query.next() ? query.textAt(0) : QString();
+                }
+                if (inside || before == playlist) {
+                    continue;
+                }
+                const qint64 moveUsn = ++usn;
+                // Close the gap at the old place.
+                Statement closeGap(db,
+                        "UPDATE djmdPlaylist SET Seq = Seq - 1, updated_at = ?, rb_local_usn = ? "
+                        "WHERE ParentID = ? AND Seq > ? AND ID != ? AND rb_local_deleted = 0");
+                closeGap.text(1, now).integer(2, moveUsn).text(3, oldParent).integer(4, oldSeq).text(
+                        5, playlist);
+                if (!closeGap.run()) {
+                    return fail(closeGap.error());
+                }
+                qint64 seq = -1;
+                if (!before.isEmpty()) {
+                    Statement query(db,
+                            "SELECT Seq FROM djmdPlaylist WHERE ID = ? AND ParentID = ? AND "
+                            "rb_local_deleted = 0");
+                    query.text(1, before).text(2, parent);
+                    if (query.next()) {
+                        seq = query.integerAt(0);
+                    }
+                }
+                if (seq >= 0) {
+                    Statement makeRoom(db,
+                            "UPDATE djmdPlaylist SET Seq = Seq + 1, updated_at = ?, "
+                            "rb_local_usn = ? WHERE ParentID = ? AND Seq >= ? AND ID != ? AND "
+                            "rb_local_deleted = 0");
+                    makeRoom.text(1, now).integer(2, moveUsn).text(3, parent).integer(4, seq).text(
+                            5, playlist);
+                    if (!makeRoom.run()) {
+                        return fail(makeRoom.error());
+                    }
+                } else {
+                    Statement query(db,
+                            "SELECT COALESCE(MAX(Seq), 0) + 1 FROM djmdPlaylist WHERE "
+                            "ParentID = ? AND ID != ? AND rb_local_deleted = 0");
+                    query.text(1, parent).text(2, playlist);
+                    seq = query.next() ? query.integerAt(0) : 1;
+                }
+                Statement update(db,
+                        "UPDATE djmdPlaylist SET ParentID = ?, Seq = ?, updated_at = ?, "
+                        "rb_local_usn = ? WHERE ID = ?");
+                update.text(1, parent).integer(2, seq).text(3, now).integer(4, ++usn).text(
+                        5, playlist);
+                if (!update.run()) {
+                    return fail(update.error());
+                }
+                if (parent != oldParent) {
+                    movedXml.insert(playlist, parent);
+                } else {
+                    touchedXml.insert(playlist);
+                }
+                ++applied;
             } else if (op == QLatin1String("delete")) {
                 QString parent;
                 qint64 seq = 0;
@@ -751,7 +850,7 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
         kLogger.info() << "rekordbox library:" << applied << "of" << changes.size()
                        << "changes written";
     }
-    updatePlaylistsXml(dbPath, createdXml, deletedXml, touchedXml);
+    updatePlaylistsXml(dbPath, createdXml, deletedXml, touchedXml, movedXml);
     return true;
 }
 

@@ -806,6 +806,8 @@ Rectangle {
 
     // Rename a preset (hold it): name and touch keyboard.
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: renamePopup
 
         anchors.centerIn: parent
@@ -894,6 +896,8 @@ Rectangle {
 
     // Asks before a preset is deleted.
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: deleteConfirm
 
         anchors.centerIn: parent
@@ -935,6 +939,8 @@ Rectangle {
     }
 
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: resetConfirm
 
         anchors.centerIn: parent

@@ -196,6 +196,8 @@ Item {
 
     // Choose effect and beat for the selected slot.
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: editor
 
         closePolicy: Popup.CloseOnEscape
@@ -352,6 +354,8 @@ Item {
 
     // Confirmation before a preset is deleted.
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: confirmDelete
 
         closePolicy: Popup.CloseOnEscape

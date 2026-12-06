@@ -609,6 +609,30 @@ Item {
             }
         }
     }
+    // The stream output (Windows) only runs in the DJ mode, not in the music player.
+    Binding {
+        property: "active"
+        target: Mixxx.StreamOutput
+        value: !root.playerMode
+    }
+    // Computer keyboard: ESC closes ADVANCED SETTINGS, UTILITY or the library (like BACK);
+    // an open popup closes itself first.
+    Shortcut {
+        enabled: !root.playerMode && (root.advancedOpen || root.utilityOpen || root.browserOpen)
+            && !(Overlay.overlay && Overlay.overlay.visibleChildren.length > 0)
+        sequence: "Esc"
+        onActivated: {
+            if (root.advancedOpen) {
+                root.advancedOpen = false;
+            } else if (root.utilityOpen) {
+                root.utilityOpen = false;
+            } else if (root.browserOpen) {
+                browserIdle.stop();
+                root.closingAfterLoad = false;
+                root.browserOpen = false;
+            }
+        }
+    }
     // The controller's BROWSE knob (rotate/press) and the LOAD buttons.
     Mixxx.ControlProxy {
         group: "[Library]"
@@ -1695,6 +1719,8 @@ Item {
     }
     // Long press on a library button (CDJ view): on which side should it open?
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: sidePicker
 
         property string buttonName: ""
@@ -1755,6 +1781,8 @@ Item {
     }
     // INFO of the track of a deck (the "i" in the header of the CDJ view).
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: infoPopup
 
         readonly property var panel: root.infoDeck >= 1 ? root.deckPanelAt(root.infoDeck - 1) : deckPanel1
@@ -1821,6 +1849,8 @@ Item {
         }
     }
     Popup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: quitDialog
 
         anchors.centerIn: parent

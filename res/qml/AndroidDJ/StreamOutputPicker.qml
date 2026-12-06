@@ -3,8 +3,8 @@ import Mixxx 1.0 as Mixxx
 import QtQuick 2.12
 import QtQuick.Controls 2.12
 
-// UTILITY > STREAM OUTPUT (Windows): choose the playback device that gets the set in addition
-// to the main output, e.g. a virtual audio cable that OBS records. OFF stops it.
+// UTILITY > STREAM OUTPUT (Windows, DJ mode): choose the playback device that gets the set in
+// addition to the main output, e.g. a virtual audio cable for streaming. OFF stops it.
 Item {
     id: root
 
@@ -16,6 +16,8 @@ Item {
     }
 
     Skin.FitPopup {
+        // ESC closes it (keyboard focus while open).
+        focus: true
         id: popup
 
         closePolicy: Popup.CloseOnEscape
@@ -41,7 +43,7 @@ Item {
             Text {
                 color: "#9a9a9a"
                 font.pixelSize: 15
-                text: "The set (as recorded) also goes to this device. In OBS add it as audio source,\ne.g. a virtual audio cable (its recording side)."
+                text: "The set (as recorded) also goes to this device, e.g. a virtual audio cable.\nIn the streaming software choose the recording side of the cable as audio source."
                 width: parent.width
                 wrapMode: Text.Wrap
             }

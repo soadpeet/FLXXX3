@@ -9,6 +9,8 @@ import QtQuick.Controls 2.12
 // (direct sunlight). The same setting is in the UTILITY menu. The window closes
 // itself a moment after the last touch.
 Popup {
+    // ESC closes it (keyboard focus while open).
+    focus: true
     id: root
 
     readonly property real u: Math.max(7, Math.floor(Math.min(root.width / 24, root.height / 9)))

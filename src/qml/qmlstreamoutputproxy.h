@@ -11,7 +11,8 @@
 namespace mixxx {
 namespace qml {
 
-/// FLXXX3, UTILITY > STREAM OUTPUT: the second output of the set for OBS (Windows only, see
+/// FLXXX3, UTILITY > STREAM OUTPUT (DJ mode): the second output of the set, e.g. for streaming
+/// (Windows only, see
 /// soundio/flxxx3streamoutput.h). On other platforms `available` is false.
 class QmlStreamOutputProxy : public QObject {
     Q_OBJECT
@@ -20,6 +21,9 @@ class QmlStreamOutputProxy : public QObject {
     Q_PROPERTY(QString device READ device WRITE setDevice NOTIFY changed)
     // "" (off), "starting", "running", or an error text.
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    // Only the DJ mode sends the set out (the music player does not): false stops the output
+    // without forgetting the device.
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY changed)
     QML_NAMED_ELEMENT(StreamOutput)
     QML_SINGLETON
   public:
@@ -44,6 +48,10 @@ class QmlStreamOutputProxy : public QObject {
     QString status() const {
         return m_status;
     }
+    bool active() const {
+        return m_active;
+    }
+    void setActive(bool active);
     // Reads the playback devices again (a virtual cable installed meanwhile).
     Q_INVOKABLE void refreshDevices();
 
@@ -58,6 +66,7 @@ class QmlStreamOutputProxy : public QObject {
     QStringList m_devices;
     QString m_device;
     QString m_status;
+    bool m_active = true;
     QTimer m_timer;
 };
 
