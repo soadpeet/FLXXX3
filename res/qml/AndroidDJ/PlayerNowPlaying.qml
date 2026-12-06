@@ -587,7 +587,7 @@ Rectangle {
                     Text {
                         anchors.centerIn: parent
                         color: parent.index < starRow.shown ? root.player.accent : Qt.rgba(1, 1, 1, 0.18)
-                        font.pixelSize: Math.round(root.f * 2.0)
+                        font.pixelSize: Math.round(Math.min(root.f * 2.0, parent.height * 0.85))
                         text: "★"
                     }
                     TapHandler {

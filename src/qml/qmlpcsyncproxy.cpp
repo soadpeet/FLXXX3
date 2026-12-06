@@ -1,5 +1,12 @@
 #include "qml/qmlpcsyncproxy.h"
 
+#include <QDesktopServices>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shobjidl.h>
+// objbase.h makes "interface" a keyword; the code below uses it as a name.
+#undef interface
+#endif
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +17,7 @@
 #include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSet>
@@ -59,6 +67,8 @@ const ConfigKey kDbKey(QStringLiteral("[FLXXX3]"), QStringLiteral("rekordbox_db"
 const QString kChangesFile = QStringLiteral("flxxx3_playlist_changes.json");
 // Computer: what the import of rekordbox data took over last (track -> stamp).
 const QString kImportStampsFile = QStringLiteral("flxxx3_rekordbox_import.json");
+// Computer: files taken out of FLXXX3 (duplicates): they do not show in the library.
+const QString kHiddenFilesFile = QStringLiteral("flxxx3_hidden_files.json");
 // Computer: from this many changes on (a deleted playlist counts its tracks) they are written
 // to master.db only after a confirmation.
 constexpr int kConfirmWeight = 20;
@@ -260,8 +270,9 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         if (m_serverEnabled) {
             startServer();
         }
-        // The own collection for the music player (source "rekordbox").
-        QTimer::singleShot(2000, this, &QmlPcSyncProxy::loadLocalCollection);
+        // The own collection for the music player (source "rekordbox"): right after the
+        // window is up (reading master.db takes about 0.4 s).
+        QTimer::singleShot(300, this, &QmlPcSyncProxy::loadLocalCollection);
         // Playlist changes go to rekordbox a moment after the last one (or once rekordbox is
         // closed).
         m_pWriteTimer = new QTimer(this);
@@ -1776,6 +1787,12 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             return key.startsWith(root);
         });
     };
+    // Files taken out of FLXXX3 (they stay in rekordbox and on the disk).
+    QSet<QString> hidden;
+    for (const QJsonValue& value :
+            readJsonFile(settingsFile(kHiddenFilesFile)).value(QStringLiteral("files")).toArray()) {
+        hidden.insert(value.toString());
+    }
     // rekordbox colours 1..8 (Pink, Red, Orange, Yellow, Green, Aqua, Blue, Purple).
     static const int kColors[] = {
             0xf870f8, 0xf02828, 0xff8c00, 0xf0dc00, 0x30d040, 0x20d0d0, 0x3070ff, 0x9640e0};
@@ -1859,6 +1876,16 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
         }
     } else {
         kLogger.warning() << "Music folders cannot be read" << query.lastError().text();
+    }
+    if (!hidden.isEmpty()) {
+        QJsonArray shown;
+        for (const QJsonValue& value : std::as_const(tracks)) {
+            const QString path = value.toObject().value(QStringLiteral("path")).toString();
+            if (path.isEmpty() || !hidden.contains(RekordboxFeature::localKey(path))) {
+                shown.append(value);
+            }
+        }
+        tracks = shown;
     }
     pLibrary->insert(QStringLiteral("tracks"), tracks);
 
@@ -1954,6 +1981,11 @@ QString QmlPcSyncProxy::describeChange(const QJsonObject& change) const {
     if (op == QLatin1String("move")) {
         return QStringLiteral("Move ") + nameOf(playlist) + QStringLiteral(" to ") +
                 nameOf(change.value(QStringLiteral("parent")).toString());
+    }
+    if (op == QLatin1String("deleteTrack")) {
+        return QStringLiteral("Delete ") +
+                trackOf(change.value(QStringLiteral("track")).toString()) +
+                QStringLiteral(" from the rekordbox collection (and all playlists)");
     }
     if (op == QLatin1String("delete")) {
         const QJsonObject node = nodeOf(playlist);
@@ -2095,6 +2127,334 @@ QStringList QmlPcSyncProxy::playlistsOfTrack(const QString& trackId) const {
     return ids;
 }
 
+QVariantList QmlPcSyncProxy::missingFiles() const {
+    QVariantList list;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        if (m_matches.value(id).value(QStringLiteral("match")).toString() != QLatin1String("missing")) {
+            continue;
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("title"), track.value(QStringLiteral("title")).toString());
+        entry.insert(QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString());
+        entry.insert(QStringLiteral("path"),
+                QDir::toNativeSeparators(track.value(QStringLiteral("path")).toString()));
+        list.append(entry);
+    }
+    return list;
+}
+
+QVariantList QmlPcSyncProxy::checkList(const QString& kind) const {
+    QVariantList list;
+    // Not in rekordbox: is a file of the same name in rekordbox somewhere else (a copy)?
+    QHash<QString, QString> rekordboxByName;
+    if (kind == QLatin1String("own")) {
+        for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+            const QJsonObject track = value.toObject();
+            if (track.value(QStringLiteral("own")).toBool()) {
+                continue;
+            }
+            const QString path = track.value(QStringLiteral("path")).toString();
+            if (!path.isEmpty()) {
+                rekordboxByName.insert(QFileInfo(path).fileName().toLower(), path);
+            }
+        }
+    }
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        const bool missing = m_matches.value(id).value(QStringLiteral("match")).toString() ==
+                QLatin1String("missing");
+        bool wanted = false;
+        if (kind == QLatin1String("missing")) {
+            wanted = missing;
+        } else if (kind == QLatin1String("outside")) {
+            wanted = track.value(QStringLiteral("outside")).toBool() && !missing;
+        } else if (kind == QLatin1String("own")) {
+            wanted = track.value(QStringLiteral("own")).toBool();
+        }
+        if (!wanted) {
+            continue;
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("title"), track.value(QStringLiteral("title")).toString());
+        entry.insert(QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString());
+        entry.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
+        entry.insert(QStringLiteral("id"), id);
+        entry.insert(QStringLiteral("rekordbox"), !track.value(QStringLiteral("own")).toBool());
+        const QString other = rekordboxByName.value(QFileInfo(path).fileName().toLower());
+        if (!other.isEmpty()) {
+            entry.insert(QStringLiteral("rekordboxPath"), QDir::toNativeSeparators(other));
+        }
+        list.append(entry);
+    }
+    std::sort(list.begin(), list.end(), [](const QVariant& a, const QVariant& b) {
+        return a.toMap().value(QStringLiteral("path")).toString().compare(
+                       b.toMap().value(QStringLiteral("path")).toString(), Qt::CaseInsensitive) < 0;
+    });
+    return list;
+}
+
+QVariantList QmlPcSyncProxy::duplicates() const {
+    // Only letters and digits, lower case: "Join Me!" and "join me" are the same.
+    auto normalized = [](const QString& text) {
+        QString out;
+        for (const QChar ch : text.toLower()) {
+            if (ch.isLetterOrNumber()) {
+                out.append(ch);
+            }
+        }
+        return out;
+    };
+    struct File {
+        QString path;
+        QString title;
+        QString artist;
+        bool rekordbox;
+    };
+    QList<File> files;
+    QSet<QString> seenPaths;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        // Only the music folders of FLXXX3 (not rekordbox tracks elsewhere on the disk).
+        if (path.isEmpty() || track.value(QStringLiteral("outside")).toBool() ||
+                !QFileInfo::exists(path)) {
+            continue;
+        }
+        const QString key = RekordboxFeature::localKey(path);
+        if (seenPaths.contains(key)) {
+            continue;
+        }
+        seenPaths.insert(key);
+        files.append({path,
+                track.value(QStringLiteral("title")).toString(),
+                track.value(QStringLiteral("artist")).toString(),
+                !track.value(QStringLiteral("own")).toBool()});
+    }
+    // Groups: files with the same name (without the ending) or the same artist and title.
+    QList<int> parent(files.size());
+    for (int i = 0; i < files.size(); ++i) {
+        parent[i] = i;
+    }
+    std::function<int(int)> find = [&](int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    QHash<QString, int> firstWith;
+    auto join = [&](const QString& key, int i) {
+        if (key.isEmpty()) {
+            return;
+        }
+        auto it = firstWith.constFind(key);
+        if (it == firstWith.constEnd()) {
+            firstWith.insert(key, i);
+        } else {
+            parent[find(i)] = find(it.value());
+        }
+    };
+    for (int i = 0; i < files.size(); ++i) {
+        const File& file = files.at(i);
+        join(QStringLiteral("f:") + normalized(QFileInfo(file.path).completeBaseName()), i);
+        const QString artist = normalized(file.artist);
+        const QString title = normalized(file.title);
+        if (!artist.isEmpty() && !title.isEmpty()) {
+            join(QStringLiteral("t:") + artist + QLatin1Char('|') + title, i);
+        }
+    }
+    QHash<int, QList<int>> groups;
+    for (int i = 0; i < files.size(); ++i) {
+        groups[find(i)].append(i);
+    }
+    QVariantList list;
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+        if (it.value().size() < 2) {
+            continue;
+        }
+        QVariantList members;
+        QString title;
+        QString artist;
+        for (const int i : it.value()) {
+            const File& file = files.at(i);
+            if (title.isEmpty() || (file.rekordbox && !file.title.isEmpty())) {
+                title = file.title;
+                artist = file.artist;
+            }
+            QVariantMap entry;
+            entry.insert(QStringLiteral("path"), QDir::toNativeSeparators(file.path));
+            entry.insert(QStringLiteral("size"), QFileInfo(file.path).size());
+            entry.insert(QStringLiteral("rekordbox"), file.rekordbox);
+            members.append(entry);
+        }
+        QVariantMap group;
+        group.insert(QStringLiteral("title"), title);
+        group.insert(QStringLiteral("artist"), artist);
+        group.insert(QStringLiteral("files"), members);
+        list.append(group);
+    }
+    std::sort(list.begin(), list.end(), [](const QVariant& a, const QVariant& b) {
+        const QVariantMap x = a.toMap();
+        const QVariantMap y = b.toMap();
+        const int byArtist = x.value(QStringLiteral("artist")).toString().compare(
+                y.value(QStringLiteral("artist")).toString(), Qt::CaseInsensitive);
+        if (byArtist != 0) {
+            return byArtist < 0;
+        }
+        return x.value(QStringLiteral("title")).toString().compare(
+                       y.value(QStringLiteral("title")).toString(), Qt::CaseInsensitive) < 0;
+    });
+    return list;
+}
+
+int QmlPcSyncProxy::deleteTracks(const QStringList& trackIds) {
+    const int before = m_changes.size();
+    kLogger.warning() << "Delete from the rekordbox collection:" << trackIds;
+    QStringList ownPaths;
+    for (const QString& id : trackIds) {
+        if (id.startsWith(QLatin1String("fx:"))) {
+            // Only in the library of FLXXX3 (not in rekordbox): taken out of FLXXX3.
+            for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+                const QJsonObject track = value.toObject();
+                if (track.value(QStringLiteral("id")).toString() == id) {
+                    ownPaths.append(track.value(QStringLiteral("path")).toString());
+                }
+            }
+        } else if (!id.isEmpty() && playlistsEditable()) {
+            addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("deleteTrack")},
+                    {QStringLiteral("track"), id}});
+        }
+    }
+    for (const QString& path : std::as_const(ownPaths)) {
+        removeFile(path, false);
+    }
+    return static_cast<int>(m_changes.size() - before) + static_cast<int>(ownPaths.size());
+}
+
+QStringList QmlPcSyncProxy::pickFolders() const {
+    QStringList result;
+#ifdef Q_OS_WIN
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IFileOpenDialog* pDialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,
+                nullptr,
+                CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(&pDialog)))) {
+        DWORD options = 0;
+        pDialog->GetOptions(&options);
+        pDialog->SetOptions(
+                options | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM);
+        pDialog->SetTitle(L"Choose music folders (several with Ctrl)");
+        if (SUCCEEDED(pDialog->Show(GetActiveWindow()))) {
+            IShellItemArray* pItems = nullptr;
+            if (SUCCEEDED(pDialog->GetResults(&pItems))) {
+                DWORD count = 0;
+                pItems->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* pItem = nullptr;
+                    if (FAILED(pItems->GetItemAt(i, &pItem))) {
+                        continue;
+                    }
+                    PWSTR pPath = nullptr;
+                    if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pPath))) {
+                        result.append(QDir::fromNativeSeparators(QString::fromWCharArray(pPath)));
+                        CoTaskMemFree(pPath);
+                    }
+                    pItem->Release();
+                }
+                pItems->Release();
+            }
+        }
+        pDialog->Release();
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+#endif
+    return result;
+}
+
+QString QmlPcSyncProxy::removeFile(const QString& pathOrUrl, bool fromDisk) {
+    return removeFiles(QStringList{pathOrUrl}, fromDisk);
+}
+
+QString QmlPcSyncProxy::removeFiles(const QStringList& pathsOrUrls, bool fromDisk) {
+    const QString filePath = settingsFile(kHiddenFilesFile);
+    QJsonObject root = readJsonFile(filePath);
+    QJsonArray files = root.value(QStringLiteral("files")).toArray();
+    QStringList errors;
+    int done = 0;
+    for (const QString& pathOrUrl : pathsOrUrls) {
+        QString path = pathOrUrl;
+        if (path.startsWith(QLatin1String("file:"))) {
+            path = QUrl(path).toLocalFile();
+        }
+        if (path.isEmpty()) {
+            continue;
+        }
+        if (fromDisk && QFileInfo::exists(path)) {
+            // Into the recycle bin (it can be brought back from there).
+            QFile file(path);
+            if (!file.moveToTrash()) {
+                kLogger.warning() << "File cannot be moved to the recycle bin:" << path
+                                  << file.errorString();
+                errors.append(QDir::toNativeSeparators(path) + QStringLiteral(": ") +
+                        file.errorString());
+                continue;
+            }
+        }
+        const QString key = RekordboxFeature::localKey(path);
+        if (!files.contains(key)) {
+            files.append(key);
+        }
+        ++done;
+        kLogger.warning() << (fromDisk ? "Moved to the recycle bin:" : "Taken out of FLXXX3:")
+                          << path;
+    }
+    if (done > 0) {
+        root.insert(QStringLiteral("files"), files);
+        writeJsonFile(filePath, root);
+        // Read again at once (also when master.db did not change), once for all files.
+        m_dbStamp = 0;
+        m_foldersStamp = 0;
+        loadLocalCollection();
+    }
+    if (errors.isEmpty()) {
+        return QString();
+    }
+    return QStringLiteral("Not moved to the recycle bin:\n") + errors.join(QLatin1Char('\n'));
+}
+
+void QmlPcSyncProxy::revealFile(const QString& pathOrUrl) const {
+    QString path = pathOrUrl;
+    if (path.startsWith(QLatin1String("file:"))) {
+        path = QUrl(path).toLocalFile();
+    }
+    if (path.isEmpty()) {
+        return;
+    }
+    const QFileInfo info(path);
+#ifdef Q_OS_WIN
+    // Explorer with the file marked; if the file is gone, its folder.
+    QProcess process;
+    process.setProgram(QStringLiteral("explorer.exe"));
+    if (info.exists()) {
+        process.setNativeArguments(QStringLiteral("/select,\"%1\"")
+                                           .arg(QDir::toNativeSeparators(info.absoluteFilePath())));
+    } else {
+        process.setNativeArguments(QStringLiteral("\"%1\"")
+                                           .arg(QDir::toNativeSeparators(info.absolutePath())));
+    }
+    process.startDetached();
+#else
+    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+#endif
+}
+
 QString QmlPcSyncProxy::trackIdForUrl(const QString& url) const {
     if (url.isEmpty()) {
         return QString();
@@ -2223,6 +2583,44 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
     // A playlist made earlier may have its rekordbox id by now.
     const QString resolved = resolvePlaylistId(playlist);
     bool changed = false;
+    if (op == QLatin1String("deleteTrack")) {
+        // Out of the collection and out of every playlist.
+        const QString track = change.value(QStringLiteral("track")).toString();
+        QJsonArray tracks = m_library.value(QStringLiteral("tracks")).toArray();
+        for (int i = tracks.size() - 1; i >= 0; --i) {
+            if (tracks.at(i).toObject().value(QStringLiteral("id")).toString() == track) {
+                tracks.removeAt(i);
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return false;
+        }
+        m_library.insert(QStringLiteral("tracks"), tracks);
+        std::function<void(QJsonArray&)> strip = [&](QJsonArray& nodes) {
+            for (int i = 0; i < nodes.size(); ++i) {
+                QJsonObject node = nodes.at(i).toObject();
+                QJsonArray children = node.value(QStringLiteral("children")).toArray();
+                if (!children.isEmpty()) {
+                    strip(children);
+                    node.insert(QStringLiteral("children"), children);
+                }
+                if (node.contains(QStringLiteral("tracks"))) {
+                    QJsonArray list = node.value(QStringLiteral("tracks")).toArray();
+                    for (int j = list.size() - 1; j >= 0; --j) {
+                        if (list.at(j).toString() == track) {
+                            list.removeAt(j);
+                        }
+                    }
+                    node.insert(QStringLiteral("tracks"), list);
+                }
+                nodes[i] = node;
+            }
+        };
+        strip(playlists);
+        m_library.insert(QStringLiteral("playlists"), playlists);
+        return true;
+    }
     if (op == QLatin1String("add") || op == QLatin1String("remove")) {
         const QString track = change.value(QStringLiteral("track")).toString();
         auto edit = [&](QJsonArray& nodes, int index) {
@@ -2413,7 +2811,11 @@ void QmlPcSyncProxy::writeChanges() {
         setChangesState(QStringLiteral("confirm"));
         return;
     }
-    if (RekordboxMasterDb::rekordboxRunning()) {
+    // rekordbox only has its own master.db open (a copy for a test can be written).
+    const bool ownDb = QFileInfo(dbPath()).absoluteFilePath().compare(
+                               QFileInfo(RekordboxMasterDb::defaultPath()).absoluteFilePath(),
+                               Qt::CaseInsensitive) == 0;
+    if (ownDb && RekordboxMasterDb::rekordboxRunning()) {
         // Written once rekordbox is closed.
         setChangesState(QStringLiteral("waiting"));
         m_pWriteTimer->start(5000);

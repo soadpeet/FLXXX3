@@ -232,6 +232,27 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE QVariantList playlistList() const;
     /// The ids of the playlists that hold the track.
     Q_INVOKABLE QStringList playlistsOfTrack(const QString& trackId) const;
+    /// The tracks of the collection whose file is not on the disk: [{ title, artist, path }].
+    Q_INVOKABLE QVariantList missingFiles() const;
+    /// Lists for the library check: kind "missing" (file not on the disk), "outside" (in rekordbox,
+    /// the file is outside the music folders) or "own" (in the music folders, not in rekordbox).
+    /// [{ title, artist, path }]
+    Q_INVOKABLE QVariantList checkList(const QString& kind) const;
+    /// Tracks that are there more than once (same file name or same artist and title, in
+    /// different files): [{ title, artist, files: [{ path, size, rekordbox }] }].
+    Q_INVOKABLE QVariantList duplicates() const;
+    /// Shows the file in the file manager (Windows: Explorer with the file marked).
+    Q_INVOKABLE void revealFile(const QString& pathOrUrl) const;
+    /// Takes a file out of the library of FLXXX3; `fromDisk`: also into the recycle bin.
+    /// It stays in rekordbox. Returns an error text ("" when done).
+    Q_INVOKABLE QString removeFile(const QString& pathOrUrl, bool fromDisk);
+    // Several files at once (the collection is read again once).
+    Q_INVOKABLE QString removeFiles(const QStringList& pathsOrUrls, bool fromDisk);
+    /// Deletes tracks from the rekordbox collection (master.db, with all playlists); written
+    /// like the playlist changes (backup first, only while rekordbox is closed).
+    Q_INVOKABLE int deleteTracks(const QStringList& trackIds);
+    /// Computer (Windows): the folder picker of Windows, several folders at once.
+    Q_INVOKABLE QStringList pickFolders() const;
     /// The id in the collection of the file at `url` ("" if it is not in it).
     Q_INVOKABLE QString trackIdForUrl(const QString& url) const;
     /// The id a playlist has now (a new playlist gets its rekordbox id once it is written).

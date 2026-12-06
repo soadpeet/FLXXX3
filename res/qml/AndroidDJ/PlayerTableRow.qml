@@ -30,106 +30,161 @@ Item {
     readonly property color dimColor: header ? "#8a8a94" : (isCurrent ? Qt.lighter(player.accent, 1.25) : "#a6a6b0")
     readonly property real textSize: Math.round(f * (header ? 0.68 : 0.78))
 
+    // Every column alike: text from the left, the same inset in the header and the rows (room
+    // for the grip at the edge), cut with "…" before the next column.
+    readonly property real padL: Math.round(player.u * 0.6)
+    readonly property real padR: Math.round(player.u * 0.5)
+
     component Cell: Text {
-        property real cellX: 0
-        property real cellWidth: 0
+        property string column: ""
 
         anchors.verticalCenter: parent.verticalCenter
         color: row.dimColor
         elide: Text.ElideRight
-        font.pixelSize: row.textSize
         font.letterSpacing: row.header ? 0.6 : 0
-        width: cellWidth
-        x: cellX
+        font.pixelSize: row.textSize
+        leftPadding: row.padL
+        rightPadding: row.padR
+        visible: row.cols[column] > 0
+        width: row.cols[column] || 0
+        x: row.cols[column + "X"] || 0
     }
 
     // Number, or a speaker for the current track.
-    Cell {
-        cellWidth: row.cols.num
-        cellX: row.cols.numX
-        horizontalAlignment: Text.AlignRight
-        rightPadding: Math.round(row.player.lu * 0.6)
-        text: row.header ? "#" : (row.isCurrent ? (row.player.playing ? "▶" : "❚❚") : String(row.number))
+    Text {
+        anchors.verticalCenter: parent.verticalCenter
         color: row.isCurrent ? row.player.accent : (row.header ? row.dimColor : "#6e6e78")
+        font.pixelSize: row.textSize
+        horizontalAlignment: Text.AlignRight
+        rightPadding: Math.round(row.player.u * 0.2)
+        text: row.header ? "#" : (row.isCurrent ? (row.player.playing ? "▶" : "❚❚") : String(row.number))
+        width: row.cols.num
+        x: row.cols.numX
     }
     Cell {
-        cellWidth: row.cols.title
-        cellX: row.cols.titleX
+        column: "title"
         color: row.mainColor
         font.weight: row.header ? Font.Normal : (row.isCurrent ? Font.DemiBold : Font.Normal)
         text: row.header ? "TITLE" : row.player.fieldOf(row.info, "title")
     }
     Cell {
-        cellWidth: row.cols.artist
-        cellX: row.cols.artistX
+        column: "artist"
         text: row.header ? "ARTIST" : row.player.fieldOf(row.info, "artist")
-        visible: row.cols.artist > 0
     }
     Cell {
-        cellWidth: row.cols.album
-        cellX: row.cols.albumX
+        column: "album"
         text: row.header ? (row.extra !== "" ? "PLAYED" : "ALBUM") : (row.extra !== "" ? row.extra : row.player.fieldOf(row.info, "album"))
-        visible: row.cols.album > 0
     }
     Cell {
-        cellWidth: row.cols.genre
-        cellX: row.cols.genreX
+        column: "genre"
         text: row.header ? "GENRE" : row.player.fieldOf(row.info, "genre")
-        visible: row.cols.genre > 0
     }
     Cell {
-        cellWidth: row.cols.bpm
-        cellX: row.cols.bpmX
-        horizontalAlignment: Text.AlignRight
-        rightPadding: Math.round(row.player.lu * 0.6)
-        text: row.header ? "BPM" : (row.bpm > 0 ? String(Math.round(row.bpm)) : "")
-        visible: row.cols.bpm > 0
-    }
-    Cell {
-        cellWidth: row.cols.year
-        cellX: row.cols.yearX
+        column: "year"
         text: row.header ? "YEAR" : String(row.info.year || "")
-        visible: row.cols.year > 0
+    }
+    Cell {
+        column: "bpm"
+        text: row.header ? "BPM" : (row.bpm > 0 ? String(Math.round(row.bpm)) : "")
     }
     // The key: matching the current track (settings: matching keys) highlighted.
-    Rectangle {
-        anchors.verticalCenter: parent.verticalCenter
-        color: row.keyMatch ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
-        height: Math.round(row.player.lu * 1.3)
-        radius: Math.round(row.player.lu * 0.25)
+    Item {
+        height: row.height
         visible: row.cols.key > 0
-        width: Math.max(0, row.cols.key - Math.round(row.player.lu * 0.4))
+        width: row.cols.key
         x: row.cols.keyX
 
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            color: row.keyMatch ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
+            height: Math.round(row.player.lu * 1.3)
+            radius: Math.round(row.player.lu * 0.25)
+            visible: !row.header
+            width: keyLabel.implicitWidth + 2 * Math.round(row.player.u * 0.3)
+            x: row.padL - Math.round(row.player.u * 0.3)
+        }
         Text {
-            anchors.centerIn: parent
+            id: keyLabel
+
+            anchors.verticalCenter: parent.verticalCenter
             color: row.keyMatch ? "#6ee59c" : row.dimColor
+            elide: Text.ElideRight
             font.letterSpacing: row.header ? 0.6 : 0
             font.pixelSize: row.textSize
             font.weight: row.keyMatch ? Font.Bold : Font.Normal
             text: row.header ? "KEY" : row.keyText
+            width: Math.max(0, parent.width - row.padL - row.padR)
+            x: row.padL
         }
     }
     Cell {
-        cellWidth: row.cols.time
-        cellX: row.cols.timeX
-        horizontalAlignment: Text.AlignRight
-        rightPadding: Math.round(row.player.lu * 0.8)
+        column: "time"
         text: row.header ? "TIME" : (row.info.duration > 0 ? row.player.timeText(row.info.duration) : "")
-        visible: row.cols.time > 0
     }
-    Cell {
-        cellWidth: row.cols.rating
-        cellX: row.cols.ratingX
-        color: row.header ? row.dimColor : row.player.accent
-        font.pixelSize: row.header ? row.textSize : Math.round(row.f * 0.62)
-        text: row.header ? "RATING" : (row.stars > 0 ? "★".repeat(row.stars) : "")
+    // Rating: five stars, each in its own place (a click sets the number, the same again removes).
+    Item {
+        id: ratingCell
+
+        property int hot: -1
+        readonly property real starW: Math.max(1, Math.min(Math.round(row.f * 1.0), (row.cols.rating - row.padL - row.padR) / 5))
+
+        height: row.height
         visible: row.cols.rating > 0
+        width: row.cols.rating
+        x: row.cols.ratingX
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            color: row.dimColor
+            elide: Text.ElideRight
+            font.letterSpacing: 0.6
+            font.pixelSize: row.textSize
+            text: "RATING"
+            visible: row.header
+            width: Math.max(0, parent.width - row.padL - row.padR)
+            x: row.padL
+        }
+        Row {
+            id: starRow
+
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !row.header
+            x: row.padL
+
+            Repeater {
+                model: 5
+
+                Item {
+                    id: starSlot
+
+                    required property int index
+
+                    height: ratingCell.height
+                    width: ratingCell.starW
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: ratingCell.hot >= 0 && starSlot.index <= ratingCell.hot ? Qt.lighter(row.player.accent, 1.3)
+                            : (starSlot.index < row.stars ? row.player.accent : (ratingCell.hot >= 0 ? Qt.rgba(1, 1, 1, 0.16) : "transparent"))
+                        font.pixelSize: Math.round(ratingCell.starW * 0.8)
+                        text: "★"
+                    }
+                }
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            enabled: !row.header && row.here && row.cols.rating > 0
+            hoverEnabled: true
+            onClicked: mouse => row.player.setRatingFor(row.info, Math.max(0, Math.min(4, Math.floor((mouse.x - row.padL) / ratingCell.starW))) + 1)
+            onExited: ratingCell.hot = -1
+            onPositionChanged: mouse => ratingCell.hot = Math.max(0, Math.min(4, Math.floor((mouse.x - row.padL) / ratingCell.starW)))
+        }
     }
     Cell {
-        cellWidth: row.cols.comment
-        cellX: row.cols.commentX
+        column: "comment"
         text: row.header ? "COMMENT" : row.player.fieldOf(row.info, "comment")
-        visible: row.cols.comment > 0
     }
 }

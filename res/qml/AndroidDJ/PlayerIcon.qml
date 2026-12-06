@@ -10,12 +10,15 @@ Canvas {
     property string name: "play"
     property color color: "#ffffff"
     property real lineWidth: Math.max(1.5, width * 0.085)
+    // volume: 0 = off (a cross), 1 to 3 curved lines
+    property int level: 1
 
     implicitHeight: 24
     implicitWidth: 24
 
     onColorChanged: requestPaint()
     onNameChanged: requestPaint()
+    onLevelChanged: requestPaint()
     onHeightChanged: requestPaint()
     onWidthChanged: requestPaint()
 
@@ -162,9 +165,16 @@ Canvas {
             c.lineTo(w * 0.12, h * 0.62);
             c.closePath();
             c.fill();
-            c.beginPath();
-            c.arc(w * 0.52, h * 0.5, w * 0.24, -0.8, 0.8);
-            c.stroke();
+            if (root.level <= 0) {
+                line([0.64, 0.36, 0.92, 0.64]);
+                line([0.92, 0.36, 0.64, 0.64]);
+            } else {
+                for (let k = 1; k <= Math.min(3, root.level); ++k) {
+                    c.beginPath();
+                    c.arc(w * 0.4, h * 0.5, w * (0.1 + 0.12 * k), -0.8, 0.8);
+                    c.stroke();
+                }
+            }
             break;
         case "sync":
             // two arrows: to the other device and back

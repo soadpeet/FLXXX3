@@ -39,7 +39,12 @@ Rectangle {
 
     // ---- computer: a desktop player (side bar, track table, bar at the bottom) ----
     readonly property bool desktop: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
-    readonly property real sideWidth: desktop ? Math.round(u * 13) : 0
+    // Computer: the user drags the right edge of the sidebar (in units, saved).
+    property real sideUnits: {
+        const v = Number(Mixxx.Config.androidSetting("player_side_width", ""));
+        return v >= 9 && v <= 32 ? v : 13;
+    }
+    readonly property real sideWidth: desktop ? Math.round(u * sideUnits) : 0
     readonly property real barHeight: desktop ? Math.round(u * 6.2) : 0
     // The columns of the track table for a row `w` wide: widths and x of each.
     // Computer: the columns of the table (a right click on the column names chooses them).
@@ -69,29 +74,57 @@ Rectangle {
                                                   : (rowSize === "s" ? 0.82 : (rowSize === "l" ? 1.22 : 1))
     readonly property real lu: u * rowScale
     readonly property real lf: f * rowScale
+    // ---- computer: the columns of the track table ----
+    // Every column has its own width (in row units, the user drags it in the header); the last
+    // column shown takes the rest of the row. Too narrow a window: all get narrower alike.
+    readonly property var columnOrder: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "comment"]
+    readonly property var columnDefaults: ({ title: 16, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, comment: 12 })
+    property var colWidths: {
+        const o = {};
+        String(Mixxx.Config.androidSetting("player_col_widths", "")).split(";").forEach(p => {
+            const kv = p.split("=");
+            if (kv.length === 2 && Number(kv[1]) > 0)
+                o[kv[0]] = Number(kv[1]);
+        });
+        return o;
+    }
+    function columnUnits(k) {
+        return root.colWidths[k] || root.columnDefaults[k];
+    }
+    function setColumnWidth(k, units, save) {
+        const o = Object.assign({}, root.colWidths);
+        o[k] = Math.max(2.2, Math.min(60, units));
+        root.colWidths = o;
+        if (save)
+            Mixxx.Config.setAndroidSetting("player_col_widths", Object.keys(o).map(x => x + "=" + o[x].toFixed(2)).join(";"));
+    }
+    function shownColumns() {
+        return root.columnOrder.filter(k => k === "title" || root.tableCols.indexOf(k) >= 0);
+    }
     function columns(w) {
         const u = root.lu;
-        const on = id => root.tableCols.indexOf(id) >= 0;
+        const vis = root.shownColumns();
+        const last = vis[vis.length - 1];
         const c = { num: Math.round(u * 2.6) };
-        const fixed = { year: 3.6, bpm: 3.4, key: 3.4, time: 3.8, rating: 5.0 };
+        let others = 0;
+        for (const k of vis) {
+            if (k !== last)
+                others += u * root.columnUnits(k);
+        }
+        // The last column keeps at least this much; otherwise all others get narrower alike.
+        const minLast = u * 4;
+        const room = w - c.num - minLast;
+        const scale = others > room && others > 0 ? Math.max(0.2, room / others) : 1;
         let used = c.num;
-        for (const k in fixed) {
-            c[k] = on(k) ? Math.round(u * fixed[k]) : 0;
+        for (const k of root.columnOrder) {
+            c[k] = vis.indexOf(k) >= 0 && k !== last ? Math.round(u * root.columnUnits(k) * scale) : 0;
             used += c[k];
         }
-        const rest = Math.max(0, w - used);
-        // Every chosen column is always there; in a small window the text columns get
-        // narrower (the texts are cut with "…").
-        const weights = { title: 0.34, artist: 0.25, album: 0.22, genre: 0.17, comment: 0.3 };
-        let sum = 0;
-        for (const k in weights) {
-            weights[k] = k === "title" || on(k) ? weights[k] : 0;
-            sum += weights[k];
-        }
-        for (const k in weights)
-            c[k] = Math.floor(rest * weights[k] / sum);
+        c[last] = Math.max(0, Math.round(w - used));
+        c.last = last;
+        c.scale = scale;
         let x = 0;
-        for (const k of ["num", "title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "comment"]) {
+        for (const k of ["num"].concat(root.columnOrder)) {
             c[k + "X"] = x;
             x += c[k];
         }
@@ -100,6 +133,8 @@ Rectangle {
     // The big title of the desktop header ("tracks", "playlists", a playlist name).
     function desktopTitle() {
         const t = root.headerTitle();
+        if (t === "Library" && root.tab === "check")
+            return "Library check";
         if (t === "Library") {
             const tab = root.tabs.find(x => x.id === root.tab);
             return tab ? tab.t : "Library";
@@ -107,7 +142,7 @@ Rectangle {
         return t;
     }
     function tabIcon(id) {
-        return { tracks: "note", playlists: "list", artists: "person", albums: "disc", folders: "folder", history: "clock" }[id] || "note";
+        return { tracks: "note", playlists: "list", artists: "person", albums: "disc", folders: "folder", history: "clock", queue: "list" }[id] || "note";
     }
 
     // ---- colours ----
@@ -166,9 +201,9 @@ Rectangle {
     property string tab: "tracks"
     readonly property var tabs: root.pcSource ? [
         { id: "tracks", t: "All Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
-        { id: "albums", t: "Albums" }, { id: "history", t: "History" }] : [
+        { id: "albums", t: "Albums" }, { id: "queue", t: "Queue" }, { id: "history", t: "History" }] : [
         { id: "tracks", t: "All Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
-        { id: "albums", t: "Albums" }, { id: "folders", t: "Folders" }, { id: "history", t: "History" }]
+        { id: "albums", t: "Albums" }, { id: "folders", t: "Folders" }, { id: "queue", t: "Queue" }, { id: "history", t: "History" }]
     // Sections of the library that are shown (right click on the sidebar / hold the tabs).
     property var hiddenTabs: String(Mixxx.Config.androidSetting("player_hidden_tabs", "")).split(",").filter(s => s !== "")
     readonly property var shownTabs: {
@@ -373,6 +408,11 @@ Rectangle {
 
     // ---- listening history (all sources): the last 500 tracks heard ----
     readonly property bool historyTab: root.tab === "history" && !root.searchOpen
+    // The queue: the tracks that were started from a list and those put in later.
+    readonly property bool queueTab: root.tab === "queue" && !root.searchOpen
+    // Computer: the check of the library (what rekordbox and the music folders do not share).
+    readonly property bool checkTab: root.tab === "check" && !root.searchOpen
+    readonly property bool specialTab: root.queueTab || root.checkTab
     property int historyRevision: 0
     readonly property var historyTracks: {
         root.historyRevision;
@@ -433,6 +473,8 @@ Rectangle {
     }
     readonly property var entries: {
         root.listRevision;
+        if (root.tab === "queue" || root.tab === "check")
+            return [];
         if (root.pcSource)
             return root.pcEntries;
         if (!root.browse)
@@ -725,7 +767,7 @@ Rectangle {
             root.host.chooseSource(root.host.chosenSource, root.lib.sourceTitle);
     }
     function selectTab(id) {
-        if (id === "history" || root.pcSource) {
+        if (id === "history" || id === "queue" || id === "check" || root.pcSource) {
             root.searchOpen = false;
             root.detail = "";
             root.pcStack = [];
@@ -1098,6 +1140,11 @@ Rectangle {
     property var queue: []
     property int queueIndex: -1
     readonly property var current: queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex].info : null
+    // The last track of the queue has played to the end: the queue shows nothing any more
+    // (the track stays in the player).
+    property bool queueDone: false
+    // The first entry of the queue that still counts (the current one, then what comes).
+    readonly property int queueStart: queueDone ? queue.length : Math.max(0, queueIndex)
     property bool nowPlayingOpen: false
     onPrepChanged: {
         if (root.prep) {
@@ -1151,10 +1198,10 @@ Rectangle {
     readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
     // Something covers the library (a dialog, a menu, the song screen): nothing below may react
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
-    readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened
+    readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || movePicker.opened || sectionMenu.opened || reviewDialog.opened
+        || movePicker.opened || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
@@ -1232,7 +1279,7 @@ Rectangle {
         root.queue = list;
         root.queueIndex = start;
     }
-    function playIndex(i) {
+    function playIndex(i, noPlay) {
         if (i < 0 || i >= root.queue.length)
             return;
         const entry = root.queue[i];
@@ -1240,13 +1287,14 @@ Rectangle {
         if (root.tracklist && entry.row >= 0 && entry.row < root.tracklist.rowCount() && String(root.tracklist.getUrl(entry.row)) === entry.url && root.tracklist.getTrack)
             root.tracklist.getTrack(entry.row);
         root.queueIndex = i;
+        root.queueDone = false;
         root.endHandled = false;
         root.historyAdded = false;
         // The waveform sketch of the next track is made in the background a little later:
         // it is then there at once.
         prepareNext.restart();
         playProxy.value = 0;
-        root.deck.loadTrackFromLocationUrl(entry.url, !root.prep);
+        root.deck.loadTrackFromLocationUrl(entry.url, !root.prep && !noPlay);
     }
     // Tracks put in with "Play next" / "Add to queue": they come right after the current one,
     // in this order, also with SHUFFLE.
@@ -1255,7 +1303,7 @@ Rectangle {
         if (!url)
             return;
         const entry = { url: url, info: Object.assign({}, info, { url: url }), row: -1 };
-        if (root.queueIndex < 0 || root.queue.length === 0) {
+        if (root.queueIndex < 0 || root.queue.length === 0 || root.queueDone) {
             root.queue = [entry];
             root.queuedAhead = 0;
             root.playIndex(0);
@@ -1282,6 +1330,7 @@ Rectangle {
             root.playIndex(root.queueIndex + 1);
         } else if (automatic) {
             playProxy.value = 0;
+            root.queueDone = true;
         }
     }
     function previous() {
@@ -1295,6 +1344,230 @@ Rectangle {
             root.playIndex(root.queueIndex - 1);
         } else
             positionProxy.value = 0;
+    }
+    // Computer (Windows): music folders from the folder picker of Windows (several at once).
+    function pickMusicFolders() {
+        const picked = Mixxx.PcSync.pickFolders();
+        if (picked.length === 0)
+            return;
+        folderDialog.selected = picked;
+        folderDialog.addSelected();
+    }
+    // ---- computer: how many songs (shown after the entries of the sidebar) ----
+    readonly property int allTrackCount: root.pcSource ? root.pcAll.filter(t => t.url !== "").length : 0
+    readonly property int historyCount: {
+        root.historyRevision;
+        return root.desktop ? Mixxx.TrackNotes.history().length : 0;
+    }
+    function sideCount(id) {
+        if (id === "tracks")
+            return root.pcSource ? String(root.allTrackCount) : "";
+        if (id === "queue")
+            return root.queueIndex >= 0 && root.queue.length > root.queueStart ? String(root.queue.length - root.queueStart) : "";
+        if (id === "history")
+            return root.historyCount > 0 ? String(root.historyCount) : "";
+        return "";
+    }
+    // Songs in a music folder (the library of FLXXX3).
+    function folderTrackCount(path) {
+        const key = String(path).replace(/\\/g, "/").toLowerCase().replace(/\/$/, "") + "/";
+        let n = 0;
+        for (const t of root.pcAll) {
+            if (t.url === "")
+                continue;
+            let p = decodeURIComponent(String(t.url).replace(/^file:\/\/\/?/, "")).toLowerCase();
+            if (p.startsWith(key))
+                n++;
+        }
+        return n;
+    }
+
+    // ---- computer: the check of the library ----
+    // "missing" (rekordbox knows it, the file is gone), "outside" (outside the music folders),
+    // "own" (in the music folders, not in rekordbox)
+    property string checkKind: "missing"
+    property var checkLists: ({ missing: [], outside: [], own: [], dupes: [] })
+    property int dupeGroups: 0
+    function refreshCheck() {
+        // Duplicates: a line per track, then a line per file of it.
+        const groups = Mixxx.PcSync.duplicates();
+        const dupes = [];
+        groups.forEach(g => {
+            dupes.push({ type: "group", title: g.title, artist: g.artist, count: g.files.length });
+            g.files.forEach(f => dupes.push({ type: "file", path: f.path, size: f.size, rekordbox: f.rekordbox }));
+        });
+        root.dupeGroups = groups.length;
+        root.checkSel = {};
+        root.checkLists = {
+            dupes: dupes,
+            // Only files (not streaming tracks like "soundcloud:tracks:…").
+            missing: Mixxx.PcSync.checkList("missing").filter(t => /^([A-Za-z]:[\\\/]|\\\\|\/)/.test(t.path)),
+            outside: Mixxx.PcSync.checkList("outside"),
+            own: Mixxx.PcSync.checkList("own")
+        };
+    }
+    // The ticked rows of the check (key: the path, else the id).
+    property var checkSel: ({})
+    readonly property int checkSelCount: Object.keys(checkSel).length
+    onCheckKindChanged: checkSel = {}
+    function checkKey(t) {
+        return t.path || t.id || "";
+    }
+    function checkToggle(t) {
+        const k = root.checkKey(t);
+        if (k === "" || t.type === "group")
+            return;
+        const o = Object.assign({}, root.checkSel);
+        if (o[k])
+            delete o[k];
+        else
+            o[k] = true;
+        root.checkSel = o;
+    }
+    function checkSelectAll() {
+        const o = {};
+        (root.checkLists[root.checkKind] || []).forEach(t => {
+            if (t.type !== "group" && root.checkKey(t) !== "")
+                o[root.checkKey(t)] = true;
+        });
+        root.checkSel = o;
+    }
+    function checkSelected() {
+        return (root.checkLists[root.checkKind] || []).filter(t => t.type !== "group" && root.checkSel[root.checkKey(t)]);
+    }
+    // Delete: missing tracks from rekordbox (or FLXXX3), files from FLXXX3 or the disk.
+    function checkDelete(list) {
+        if (!list || list.length === 0)
+            return;
+        if (root.checkKind === "missing")
+            rbDeleteDialog.ask(list);
+        else
+            removeDialog.ask(list);
+    }
+    function fileUrlOf(path) {
+        // "%", "#" and "?" are part of the file name, not of the URL.
+        const p = String(path || "").replace(/\\/g, "/").replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+        if (p === "")
+            return "";
+        return p.startsWith("//") ? "file:" + p : "file:///" + p.replace(/^\/+/, "");
+    }
+    // A track of the check as the player takes it (title, artist, url).
+    function checkInfo(e) {
+        const url = root.fileUrlOf(e.path);
+        const file = String(e.path || "").substring(Math.max(String(e.path || "").lastIndexOf("\\"), String(e.path || "").lastIndexOf("/")) + 1);
+        return { title: e.title || file, artist: e.artist || "", url: url };
+    }
+    // Play a track of the check (the queue: the playable tracks of the list from there on).
+    function playCheck(t) {
+        if (!t || t.type === "group" || root.checkKind === "missing")
+            return;
+        const list = [];
+        let start = -1;
+        // (The rows get copies of the entries: compared by path.)
+        const key = root.checkKey(t);
+        (root.checkLists[root.checkKind] || []).forEach(e => {
+            if (e.type === "group" || !e.path)
+                return;
+            if (root.checkKey(e) === key)
+                start = list.length;
+            const info = root.checkInfo(e);
+            list.push({ url: info.url, info: info, row: -1 });
+        });
+        if (start < 0)
+            return;
+        root.queue = list;
+        root.queuedAhead = 0;
+        root.playIndex(start);
+    }
+    function openCheck(kind) {
+        if (kind)
+            root.checkKind = kind;
+        if (root.searchOpen)
+            root.closeSearch();
+        root.nowPlayingOpen = false;
+        root.refreshCheck();
+        root.selectTab("check");
+    }
+    Connections {
+        function onLibraryChanged() {
+            if (root.checkTab)
+                root.refreshCheck();
+        }
+
+        target: Mixxx.PcSync
+    }
+
+    // ---- computer: drag a track from the library onto the player bar ----
+    property string selectedUrl: ""
+    property bool dragging: false
+    property bool dragOverBar: false
+    property string dragLabel: ""
+    property point dragPoint: Qt.point(0, 0)
+    function dragBegin(label) {
+        root.dragLabel = String(label || "");
+        root.dragging = true;
+    }
+    function dragMove(scenePoint) {
+        const p = root.mapFromItem(null, scenePoint.x, scenePoint.y);
+        root.dragPoint = p;
+        root.dragOverBar = p.y >= root.height - root.barHeight;
+    }
+    function dragEnd(info, url) {
+        const over = root.dragOverBar;
+        root.dragging = false;
+        root.dragOverBar = false;
+        if (over)
+            root.dropTrack(info, url);
+    }
+    // Dropped on the bar: with a track loaded it goes to the queue, otherwise it is loaded
+    // (not started).
+    function dropTrack(info, url) {
+        url = String(url || "");
+        if (url === "")
+            return;
+        if (root.current && !root.queueDone) {
+            root.queueTrack(info, url, false);
+            return;
+        }
+        root.queue = [{ url: url, info: Object.assign({}, info, { url: url }), row: -1 }];
+        root.queuedAhead = 0;
+        root.playIndex(0, true);
+    }
+    function removeFromQueue(i) {
+        if (i < 0 || i >= root.queue.length || i === root.queueIndex)
+            return;
+        const q = root.queue.slice();
+        q.splice(i, 1);
+        if (i < root.queueIndex)
+            root.queueIndex--;
+        else if (root.queuedAhead > 0 && i <= root.queueIndex + root.queuedAhead)
+            root.queuedAhead--;
+        root.queue = q;
+    }
+    function clearQueueAhead() {
+        if (root.queueIndex < 0)
+            return;
+        root.queue = root.queue.slice(0, root.queueIndex + 1);
+        root.queuedAhead = 0;
+    }
+    // Computer: the wheel scrolls the lists (dragging with the mouse does not).
+    function wheelScroll(view, event) {
+        const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 120 * root.lu * 5;
+        const min = view.originY - view.topMargin;
+        const max = Math.max(min, view.originY + view.contentHeight - view.height + view.bottomMargin);
+        view.contentY = Math.max(min, Math.min(max, view.contentY - dy));
+    }
+    // A click on the stars of a row.
+    function setRatingFor(info, stars) {
+        if (!info || !info.url)
+            return;
+        Mixxx.TrackNotes.setNote(info, stars === root.ratingOf(info) ? 0 : stars, root.fieldOf(info, "comment"));
+    }
+    // Space: play / pause (not in PREPARATION, the deck has its own key there).
+    Shortcut {
+        enabled: root.desktop && !root.prep && !root.popupOpen && !!root.current
+        sequence: "Space"
+        onActivated: root.togglePlay()
     }
     function togglePlay() {
         if (root.current)
@@ -1747,7 +2020,7 @@ Rectangle {
             color: root.textDim
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
-            text: (root.sourceName() || "No source") + "  ·  " + (root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
+            text: (root.sourceName() || "No source") + "  ·  " + (root.checkTab ? Mixxx.PcSync.trackCount + " tracks in rekordbox, " + Mixxx.PcSync.matchedCount + " found on the disk" : root.queueTab ? (root.queue.length - root.queueStart) + " tracks" : root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
         }
         TapHandler {
             onTapped: sourceMenu.open()
@@ -1873,6 +2146,53 @@ Rectangle {
                 columnMenu.open();
             }
         }
+        // Drag the edge between two column names to change the width (the line follows the
+        // mouse; the columns to the right move along, the last one takes the rest).
+        Repeater {
+            model: root.columnOrder
+
+            Item {
+                id: grip
+
+                required property string modelData
+                property real startX: 0
+                property real startUnits: 0
+
+                height: parent.height
+                visible: tableHeader.cols[modelData] > 0 && tableHeader.cols.last !== modelData
+                width: Math.round(root.u * 0.9)
+                x: tableHeader.cols[modelData + "X"] + tableHeader.cols[modelData] - Math.round(width / 2)
+                z: 2
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: gripArea.pressed ? root.accent : (gripArea.containsMouse ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.12))
+                    height: Math.round(parent.height * 0.5)
+                    width: gripArea.pressed || gripArea.containsMouse ? 2 : 1
+                }
+                MouseArea {
+                    id: gripArea
+
+                    acceptedButtons: Qt.LeftButton
+                    anchors.fill: parent
+                    cursorShape: Qt.SplitHCursor
+                    hoverEnabled: true
+                    preventStealing: true
+                    onPositionChanged: mouse => {
+                        if (!pressed)
+                            return;
+                        const x = mapToItem(tableHeader, mouse.x, 0).x;
+                        root.setColumnWidth(grip.modelData, grip.startUnits + (x - grip.startX) / (root.lu * tableHeader.cols.scale), false);
+                    }
+                    onPressed: mouse => {
+                        grip.startX = mapToItem(tableHeader, mouse.x, 0).x;
+                        grip.startUnits = tableHeader.cols[grip.modelData] / (root.lu * tableHeader.cols.scale);
+                    }
+                    onReleased: root.setColumnWidth(grip.modelData, root.columnUnits(grip.modelData), true)
+                }
+            }
+        }
         Popup {
             // ESC closes it (keyboard focus while open).
             focus: true
@@ -1952,8 +2272,14 @@ Rectangle {
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
+        interactive: !root.desktop
         model: root.entries
-        visible: !root.showTracks
+        visible: !root.showTracks && !root.specialTab
+
+        WheelHandler {
+            enabled: root.desktop
+            onWheel: event => root.wheelScroll(entryView, event)
+        }
 
         // Free space below the list: hold / right click for a new playlist or folder at the
         // top level (rekordbox library).
@@ -2155,8 +2481,14 @@ Rectangle {
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
-        model: root.showTracks && !root.pcSource && !root.historyTab ? root.tracklist : null
-        visible: root.showTracks && !root.pcSource && !root.historyTab
+        interactive: !root.desktop
+        model: root.showTracks && !root.pcSource && !root.historyTab && !root.specialTab ? root.tracklist : null
+
+        WheelHandler {
+            enabled: root.desktop
+            onWheel: event => root.wheelScroll(trackView, event)
+        }
+        visible: root.showTracks && !root.pcSource && !root.historyTab && !root.specialTab
 
         anchors {
             bottom: parent.bottom
@@ -2176,9 +2508,10 @@ Rectangle {
             required property var cover_art
             readonly property var info: root.listRevision >= 0 && root.tracklist ? root.tracklist.rowInfo(index) : ({})
             readonly property bool isCurrent: root.current && root.tracklist && String(root.tracklist.getUrl(index)) === root.current.url
+            readonly property bool selected: root.desktop && root.selectedUrl !== "" && !!root.tracklist && String(root.tracklist.getUrl(index)) === root.selectedUrl
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(info, "") : ["", ""]
 
-            color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index)
+            color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index, selected)
                                 : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
@@ -2288,6 +2621,7 @@ Rectangle {
                 readonly property int n: root.showLib.indexOf("rating") >= 0 && Mixxx.TrackNotes.revision >= 0 && trackRow.info.url ? root.ratingOf(trackRow.info) : 0
 
                 color: root.accent
+                font.letterSpacing: Math.round(root.lf * 0.12)
                 font.pixelSize: Math.round(root.lf * 0.52)
                 text: n > 0 ? "★".repeat(n) : ""
 
@@ -2308,15 +2642,42 @@ Rectangle {
             TapHandler {
                 id: rowTap
 
-                onTapped: trackRow.isCurrent ? root.nowPlayingOpen = true : root.playRow(trackRow.index)
+                // Computer: a click marks the track, a double click loads it.
+                onTapped: {
+                    if (root.desktop)
+                        root.selectedUrl = String(root.tracklist.getUrl(trackRow.index));
+                    else if (trackRow.isCurrent)
+                        root.nowPlayingOpen = true;
+                    else
+                        root.playRow(trackRow.index);
+                }
+                onDoubleTapped: {
+                    if (!root.desktop)
+                        return;
+                    if (trackRow.isCurrent)
+                        root.nowPlayingOpen = true;
+                    else
+                        root.playRow(trackRow.index);
+                }
                 // Phone: holding a track opens its menu.
                 onLongPressed: trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
+            }
+            // Computer: drag the track onto the player bar (empty: it loads, playing: queue).
+            DragHandler {
+                acceptedButtons: Qt.LeftButton
+                enabled: root.desktop
+                target: null
+                onActiveChanged: active ? root.dragBegin(trackRow.texts[0]) : root.dragEnd(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
+                onCentroidChanged: {
+                    if (active)
+                        root.dragMove(centroid.scenePosition);
+                }
             }
             // Computer: a right click opens the menu of the track.
             MouseArea {
                 acceptedButtons: Qt.RightButton
                 anchors.fill: parent
-                onClicked: trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
+                onClicked: mouse => trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)), parent, mouse.x, mouse.y)
             }
         }
 
@@ -2369,8 +2730,14 @@ Rectangle {
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
-        model: root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? root.pcTracks : [])
-        visible: root.historyTab || (root.showTracks && root.pcSource)
+        interactive: !root.desktop
+        model: root.specialTab ? [] : root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? root.pcTracks : [])
+        visible: !root.specialTab && (root.historyTab || (root.showTracks && root.pcSource))
+
+        WheelHandler {
+            enabled: root.desktop
+            onWheel: event => root.wheelScroll(pcTrackView, event)
+        }
 
         anchors {
             bottom: parent.bottom
@@ -2441,11 +2808,12 @@ Rectangle {
             required property var modelData
             readonly property bool here: modelData.url !== ""
             readonly property bool isCurrent: here && root.current && root.current.url === modelData.url
+            readonly property bool selected: root.desktop && here && root.selectedUrl !== "" && root.selectedUrl === modelData.url
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
                 [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
                  here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
 
-            color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index)
+            color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index, selected)
                                 : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
@@ -2548,6 +2916,7 @@ Rectangle {
                 readonly property int n: root.showLib.indexOf("rating") < 0 ? 0 : Mixxx.TrackNotes.revision >= 0 && pcRow.here ? root.ratingOf(pcRow.modelData) : (pcRow.modelData.rating || 0)
 
                 color: root.accent
+                font.letterSpacing: Math.round(root.lf * 0.12)
                 font.pixelSize: Math.round(root.lf * 0.52)
                 text: n > 0 ? "★".repeat(n) : ""
 
@@ -2571,14 +2940,39 @@ Rectangle {
                 id: pcTap
 
                 enabled: pcRow.here
-                onTapped: pcRow.isCurrent ? root.nowPlayingOpen = true : root.playPc(pcRow.index)
+                onTapped: {
+                    if (root.desktop)
+                        root.selectedUrl = pcRow.modelData.url;
+                    else if (pcRow.isCurrent)
+                        root.nowPlayingOpen = true;
+                    else
+                        root.playPc(pcRow.index);
+                }
+                onDoubleTapped: {
+                    if (!root.desktop)
+                        return;
+                    if (pcRow.isCurrent)
+                        root.nowPlayingOpen = true;
+                    else
+                        root.playPc(pcRow.index);
+                }
                 onLongPressed: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
+            }
+            DragHandler {
+                acceptedButtons: Qt.LeftButton
+                enabled: root.desktop && pcRow.here
+                target: null
+                onActiveChanged: active ? root.dragBegin(pcRow.texts[0]) : root.dragEnd(pcRow.modelData, pcRow.modelData.url)
+                onCentroidChanged: {
+                    if (active)
+                        root.dragMove(centroid.scenePosition);
+                }
             }
             MouseArea {
                 acceptedButtons: Qt.RightButton
                 anchors.fill: parent
                 enabled: pcRow.here
-                onClicked: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
+                onClicked: mouse => trackMenu.openFor(pcRow.modelData, pcRow.modelData.url, parent, mouse.x, mouse.y)
             }
         }
 
@@ -2589,6 +2983,580 @@ Rectangle {
             text: root.searchOpen ? "Nothing found" : root.historyTab ? "Nothing played yet"
                 : (root.sideTree && root.tab === "playlists" ? (root.pcPlaylist === "" ? "Choose a playlist or folder on the left" : "No tracks in it") : "No tracks on this device")
             visible: pcTrackView.count === 0
+        }
+    }
+
+    // ================= the queue =================
+    ListView {
+        id: queueView
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryBlocked
+
+        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        clip: true
+        interactive: !root.desktop
+        model: root.queueTab ? root.queue.slice(root.queueStart) : []
+        visible: root.queueTab
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: root.barHeight
+            left: parent.left
+            leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
+            right: parent.right
+            rightMargin: root.desktop ? Math.round(root.u * 0.8) : 0
+            top: root.desktop ? crumbBar.bottom : crumbBar.bottom
+            topMargin: Math.round(root.u * (root.desktop ? 0.6 : 0.5))
+        }
+
+        onVisibleChanged: {
+            if (visible && root.queueIndex >= 0)
+                Qt.callLater(() => queueView.positionViewAtIndex(Math.max(0, root.queueIndex - 1), ListView.Beginning));
+        }
+
+        WheelHandler {
+            enabled: root.desktop
+            onWheel: event => root.wheelScroll(queueView, event)
+        }
+        header: Item {
+            height: Math.round(root.u * 3.2)
+            width: ListView.view.width
+
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: Math.round(root.u * 0.8)
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.85)
+                text: (root.queue.length - root.queueStart) + (root.queue.length - root.queueStart === 1 ? " track in the queue" : " tracks in the queue")
+            }
+            Rectangle {
+                color: clearQueueTap.pressed ? "#2a2a32" : root.card
+                height: Math.round(root.u * 2.2)
+                radius: height / 2
+                visible: root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length
+                width: clearQueueText.implicitWidth + Math.round(root.u * 1.8)
+
+                anchors {
+                    right: parent.right
+                    rightMargin: Math.round(root.u * 0.8)
+                    verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    id: clearQueueText
+
+                    anchors.centerIn: parent
+                    color: root.textMain
+                    font.pixelSize: Math.round(root.f * 0.8)
+                    text: "Clear"
+                }
+                MouseArea {
+                    id: clearQueueTap
+
+                    anchors.fill: parent
+                    onClicked: root.clearQueueAhead()
+                }
+            }
+        }
+        delegate: Rectangle {
+            id: queueRow
+
+            required property int index
+            required property var modelData
+            // Played tracks are not shown: the queue starts with the current one.
+            readonly property int qi: index + root.queueStart
+            readonly property bool isCurrent: qi === root.queueIndex
+            readonly property bool past: false
+
+            color: root.desktop ? root.rowColor(isCurrent, queueHover.hovered, index, false) : (isCurrent ? "#1a1420" : "transparent")
+            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            opacity: past ? 0.45 : 1
+            radius: root.desktop ? Math.round(root.lu * 0.3) : 0
+            width: ListView.view.width
+
+            HoverHandler {
+                id: queueHover
+
+                cursorShape: Qt.PointingHandCursor
+            }
+            Text {
+                id: queueNumber
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                color: queueRow.isCurrent ? root.accent : "#6e6e78"
+                font.pixelSize: Math.round(root.lf * 0.78)
+                horizontalAlignment: Text.AlignRight
+                text: queueRow.isCurrent ? (root.playing ? "▶" : "❚❚") : String(queueRow.index)
+                width: Math.round(root.lu * 3.2)
+            }
+            Text {
+                anchors.left: queueNumber.right
+                anchors.leftMargin: Math.round(root.lu * 0.8)
+                anchors.right: queueRemove.left
+                anchors.rightMargin: Math.round(root.lu * 0.5)
+                anchors.verticalCenter: parent.verticalCenter
+                color: queueRow.isCurrent ? root.accent : root.textMain
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.lf * 0.82)
+                font.weight: queueRow.isCurrent ? Font.DemiBold : Font.Normal
+                text: root.fieldOf(queueRow.modelData.info, "title") + (root.fieldOf(queueRow.modelData.info, "artist") !== "" ? "   ·   " + root.fieldOf(queueRow.modelData.info, "artist") : "")
+            }
+            Text {
+                id: queueRemove
+
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(root.lu * 0.8)
+                anchors.verticalCenter: parent.verticalCenter
+                color: removeTap.containsMouse ? "#ff6b6b" : "#8a8a94"
+                font.pixelSize: Math.round(root.lf * 0.9)
+                text: "✕"
+                visible: !queueRow.isCurrent
+
+                MouseArea {
+                    id: removeTap
+
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(root.lu * 0.5)
+                    hoverEnabled: true
+                    onClicked: root.removeFromQueue(queueRow.qi)
+                }
+            }
+            TapHandler {
+                onTapped: {
+                    if (!root.desktop && !queueRow.isCurrent) {
+                        root.queuedAhead = 0;
+                        root.playIndex(queueRow.qi);
+                    }
+                }
+                onDoubleTapped: {
+                    if (root.desktop && !queueRow.isCurrent) {
+                        root.queuedAhead = 0;
+                        root.playIndex(queueRow.qi);
+                    }
+                }
+            }
+        }
+        Text {
+            anchors.centerIn: parent
+            color: root.textDim
+            font.pixelSize: Math.round(root.lf * 0.9)
+            text: "The queue is empty. Drag a track onto the player bar, or use “Add to queue”."
+            visible: root.queue.length === root.queueStart
+        }
+    }
+
+    // ================= library check (computer) =================
+    Item {
+        id: checkView
+        // Computer: hidden while the song screen covers it (it is see-through there).
+        opacity: root.libraryCovered ? 0 : 1
+        // Hidden under the song screen: no clicks either.
+        enabled: !root.libraryBlocked
+        visible: root.checkTab
+
+        readonly property var shown: root.checkLists[root.checkKind] || []
+        // A box to tick, then title, artist and (the most room) the path.
+        readonly property var cols: {
+            const w = checkList.width;
+            const b = Math.round(root.lu * 2.2);
+            const t = Math.round((w - b) * 0.25);
+            const a = Math.round((w - b) * 0.17);
+            return { box: b, title: t, artist: a, path: Math.max(0, w - b - t - a) };
+        }
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: root.barHeight
+            left: parent.left
+            leftMargin: root.sideWidth + Math.round(root.u * 0.8)
+            right: parent.right
+            rightMargin: Math.round(root.u * 0.8)
+            top: crumbBar.bottom
+            topMargin: Math.round(root.u * 0.6)
+        }
+
+        // The three lists, like the tabs of the library.
+        Row {
+            id: checkKinds
+
+            spacing: Math.round(root.u * 0.45)
+            x: Math.round(root.u * 0.4)
+
+            Repeater {
+                model: [{ id: "missing", t: "Missing files" }, { id: "outside", t: "Outside the music folders" }, { id: "own", t: "Not in rekordbox" }, { id: "dupes", t: "Duplicates" }]
+
+                Rectangle {
+                    id: kindChip
+
+                    required property var modelData
+                    readonly property bool active: root.checkKind === modelData.id
+
+                    color: active ? root.accent : (kindHover.hovered ? Qt.rgba(1, 1, 1, 0.12) : root.card)
+                    height: Math.round(root.u * 2.1)
+                    radius: height / 2
+                    width: kindRow.implicitWidth + Math.round(root.u * 1.6)
+
+                    Row {
+                        id: kindRow
+
+                        anchors.centerIn: parent
+                        spacing: Math.round(root.u * 0.5)
+
+                        Text {
+                            color: kindChip.active ? "#111111" : root.textMain
+                            font.pixelSize: Math.round(root.f * 0.78)
+                            font.weight: kindChip.active ? Font.DemiBold : Font.Normal
+                            text: kindChip.modelData.t
+                        }
+                        Text {
+                            color: kindChip.active ? "#111111" : root.textDim
+                            font.pixelSize: Math.round(root.f * 0.78)
+                            text: kindChip.modelData.id === "dupes" ? root.dupeGroups : (root.checkLists[kindChip.modelData.id] || []).length
+                        }
+                    }
+                    HoverHandler {
+                        id: kindHover
+
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: root.checkKind = kindChip.modelData.id
+                    }
+                }
+            }
+        }
+        Text {
+            id: checkHint
+
+            color: root.textDim
+            font.pixelSize: Math.round(root.f * 0.72)
+            text: (root.checkKind === "missing" ? "rekordbox knows these tracks, but the file is not on the disk any more. They can be deleted from rekordbox."
+                : root.checkKind === "outside" ? "In rekordbox and on the disk, but outside your music folders: they show only in playlists."
+                : root.checkKind === "own" ? "In your music folders, but not in rekordbox: FLXXX3 analyses them itself. Orange: a copy of a file rekordbox has in another folder."
+                : "Tracks that are in your music folders more than once: the same file name or the same artist and title. Orange: the file is in rekordbox.")
+                + (root.checkKind === "missing" ? "   Click: tick.  Double click: open the folder.  Right click: more."
+                                                : "   Click: tick.  Double click: play.  Right click: more.")
+            width: parent.width
+            wrapMode: Text.Wrap
+            x: Math.round(root.u * 0.4)
+
+            anchors.top: checkKinds.bottom
+            anchors.topMargin: Math.round(root.u * 0.7)
+        }
+        // Tick all / none, delete the ticked ones.
+        Row {
+            id: checkTools
+
+            spacing: Math.round(root.u * 0.45)
+            x: Math.round(root.u * 0.4)
+            visible: checkView.shown.length > 0
+
+            anchors.top: checkHint.bottom
+            anchors.topMargin: Math.round(root.u * 0.6)
+
+            ToolChip {
+                text: "Select all"
+                onClicked: root.checkSelectAll()
+            }
+            ToolChip {
+                text: "Select none"
+                visible: root.checkSelCount > 0
+                onClicked: root.checkSel = {}
+            }
+            ToolChip {
+                danger: true
+                text: (root.checkKind === "missing" ? "Delete " : "Remove ") + root.checkSelCount + " …"
+                visible: root.checkSelCount > 0
+                onClicked: root.checkDelete(root.checkSelected())
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.75)
+                leftPadding: Math.round(root.u * 0.3)
+                text: root.checkSelCount + " selected"
+                visible: root.checkSelCount > 0
+            }
+        }
+        // Column names, like the track table.
+        Item {
+            id: checkHeader
+
+            height: Math.round(root.lu * 2.2)
+            width: checkList.width
+
+            anchors.top: checkTools.visible ? checkTools.bottom : checkHint.bottom
+            anchors.topMargin: Math.round(root.u * 0.6)
+
+            Repeater {
+                model: [{ t: "TITLE", k: "title", x: 0 }, { t: "ARTIST", k: "artist", x: 1 }, { t: "PATH", k: "path", x: 2 }]
+
+                Text {
+                    required property var modelData
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#8a8a94"
+                    font.letterSpacing: 0.6
+                    font.pixelSize: Math.round(root.lf * 0.68)
+                    leftPadding: Math.round(root.u * 0.6)
+                    text: modelData.t
+                    x: checkView.cols.box + (modelData.x === 0 ? 0 : (modelData.x === 1 ? checkView.cols.title : checkView.cols.title + checkView.cols.artist))
+                }
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                color: Qt.rgba(1, 1, 1, 0.08)
+                height: 1
+                width: parent.width
+            }
+        }
+        ListView {
+            id: checkList
+
+            bottomMargin: root.u
+            clip: true
+            interactive: false
+            model: checkView.shown
+
+            anchors {
+                bottom: parent.bottom
+                left: parent.left
+                right: parent.right
+                top: checkHeader.bottom
+                topMargin: Math.round(root.u * 0.2)
+            }
+
+            WheelHandler {
+                onWheel: event => root.wheelScroll(checkList, event)
+            }
+            delegate: Rectangle {
+                id: checkRow
+
+                required property int index
+                required property var modelData
+
+                // A copy of a rekordbox track (same file name, other folder): a second line says where.
+                readonly property string other: modelData.rekordboxPath || ""
+                // Duplicates: a line for the track, then one per file.
+                readonly property bool isGroup: modelData.type === "group"
+                readonly property bool isFile: modelData.type === "file"
+                readonly property bool ticked: !isGroup && !!root.checkSel[root.checkKey(modelData)]
+
+                color: isGroup ? Qt.rgba(1, 1, 1, 0.07) : root.rowColor(false, checkHover.hovered, index, ticked)
+                height: Math.round(root.lu * (other !== "" ? 3.6 : 2.4))
+                radius: Math.round(root.lu * 0.3)
+                width: ListView.view.width
+
+                HoverHandler {
+                    id: checkHover
+
+                    cursorShape: checkRow.isGroup ? Qt.ArrowCursor : Qt.PointingHandCursor
+                }
+                // The box to tick.
+                Rectangle {
+                    border.color: checkRow.ticked ? root.accent : Qt.rgba(1, 1, 1, 0.35)
+                    border.width: 1
+                    color: checkRow.ticked ? root.accent : "transparent"
+                    height: Math.round(root.lu * 1.05)
+                    radius: Math.round(height * 0.22)
+                    visible: !checkRow.isGroup
+                    width: height
+                    x: Math.round((checkView.cols.box - width) / 2) + (checkRow.isFile ? Math.round(root.u * 0.5) : 0)
+
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: "#111111"
+                        font.pixelSize: Math.round(parent.height * 0.8)
+                        font.weight: Font.Bold
+                        text: "✓"
+                        visible: checkRow.ticked
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: checkRow.isFile ? (checkRow.modelData.rekordbox ? root.accent : root.textDim) : "#f2f2f5"
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.lf * (checkRow.isFile ? 0.72 : 0.78))
+                    font.weight: checkRow.isGroup ? Font.DemiBold : Font.Normal
+                    leftPadding: Math.round(root.u * (checkRow.isFile ? 1.2 : 0.6))
+                    rightPadding: Math.round(root.u * 0.5)
+                    text: checkRow.isFile ? (checkRow.modelData.rekordbox ? "in rekordbox" : "only in the folder") + "  ·  " + (checkRow.modelData.size / 1048576).toFixed(1) + " MB"
+                                          : (checkRow.modelData.title || "")
+                    width: checkView.cols.title + (checkRow.isGroup ? checkView.cols.box : 0)
+                    x: checkRow.isGroup ? 0 : checkView.cols.box
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#a6a6b0"
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.lf * 0.78)
+                    leftPadding: Math.round(root.u * 0.6)
+                    rightPadding: Math.round(root.u * 0.5)
+                    text: checkRow.isFile ? "" : (checkRow.modelData.artist || "")
+                    width: checkView.cols.artist
+                    x: checkView.cols.box + checkView.cols.title
+                }
+                Column {
+                    id: pathColumn
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.round(root.lu * 0.15)
+                    width: checkView.cols.path
+                    x: checkView.cols.box + checkView.cols.title + checkView.cols.artist
+
+                    Text {
+                        id: pathText
+
+                        color: "#8c8c96"
+                        elide: Text.ElideMiddle
+                        font.pixelSize: Math.round(root.lf * 0.72)
+                        leftPadding: Math.round(root.u * 0.6)
+                        rightPadding: Math.round(root.u * 0.5)
+                        text: checkRow.isGroup ? checkRow.modelData.count + " files" : (checkRow.modelData.path || "")
+                        width: parent.width
+                    }
+                    Text {
+                        color: root.accent
+                        elide: Text.ElideMiddle
+                        font.pixelSize: Math.round(root.lf * 0.68)
+                        leftPadding: Math.round(root.u * 0.6)
+                        rightPadding: Math.round(root.u * 0.5)
+                        text: "Copy – rekordbox uses the one in " + checkRow.other.substring(0, checkRow.other.lastIndexOf("\\"))
+                        visible: checkRow.other !== ""
+                        width: parent.width
+                    }
+                }
+                // The whole path when it does not fit.
+                ToolTip {
+                    delay: 600
+                    text: (checkRow.modelData.path || "") + (checkRow.other !== "" ? "\nrekordbox: " + checkRow.other : "")
+                    visible: checkHover.hovered && !checkRow.isGroup && !root.popupOpen && (pathText.truncated || checkRow.other !== "")
+                }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onDoubleTapped: {
+                        if (checkRow.isGroup)
+                            return;
+                        // The first click of it ticked the row: undo that.
+                        root.checkToggle(checkRow.modelData);
+                        if (root.checkKind === "missing")
+                            Mixxx.PcSync.revealFile(checkRow.modelData.path);
+                        else
+                            root.playCheck(checkRow.modelData);
+                    }
+                    onSingleTapped: root.checkToggle(checkRow.modelData)
+                }
+                // Drag onto the player bar: loaded (nothing loaded) or into the queue.
+                DragHandler {
+                    acceptedButtons: Qt.LeftButton
+                    enabled: !checkRow.isGroup && root.checkKind !== "missing" && !!checkRow.modelData.path
+                    target: null
+                    onActiveChanged: {
+                        const info = root.checkInfo(checkRow.modelData);
+                        if (active)
+                            root.dragBegin(info.title);
+                        else
+                            root.dragEnd(info, info.url);
+                    }
+                    onCentroidChanged: {
+                        if (active)
+                            root.dragMove(centroid.scenePosition);
+                    }
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: eventPoint => {
+                        if (!checkRow.isGroup)
+                            checkMenu.openFor(checkRow.modelData, checkRow, eventPoint.position.x, eventPoint.position.y);
+                    }
+                }
+            }
+            Text {
+                anchors.centerIn: parent
+                color: root.textDim
+                font.pixelSize: Math.round(root.lf * 0.9)
+                text: root.checkKind === "missing" ? "No file is missing." : (root.checkKind === "outside" ? "All rekordbox tracks are in your music folders." : root.checkKind === "own" ? "Every track of your music folders is in rekordbox." : "No track is there twice.")
+                visible: checkList.count === 0
+            }
+        }
+        LibScroll {
+            view: checkList
+        }
+    }
+
+    // Computer: a bar at the right of a list, to drag (the list itself does not scroll by dragging).
+    component LibScroll: ScrollBar {
+        id: libBar
+
+        required property Flickable view
+
+        enabled: !root.libraryBlocked
+        minimumSize: 0.06
+        opacity: root.libraryCovered ? 0 : 1
+        orientation: Qt.Vertical
+        policy: ScrollBar.AlwaysOn
+        position: view.visibleArea.yPosition
+        size: view.visibleArea.heightRatio
+        visible: root.desktop && view.visible && size < 0.999
+        width: Math.round(root.u * 0.6)
+
+        anchors {
+            bottom: view.bottom
+            left: view.right
+            leftMargin: Math.round(root.u * 0.1)
+            top: view.top
+        }
+        background: Rectangle {
+            color: Qt.rgba(1, 1, 1, 0.05)
+            radius: width / 2
+        }
+        contentItem: Rectangle {
+            color: libBar.pressed ? root.accent : (libBar.hovered ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.32))
+            implicitWidth: Math.round(root.u * 0.6)
+            radius: width / 2
+        }
+        onPositionChanged: if (pressed) libBar.view.contentY = libBar.view.originY - libBar.view.topMargin + position * (libBar.view.contentHeight + libBar.view.topMargin + libBar.view.bottomMargin)
+    }
+    LibScroll {
+        view: entryView
+    }
+    LibScroll {
+        view: trackView
+    }
+    LibScroll {
+        view: pcTrackView
+    }
+    LibScroll {
+        view: queueView
+    }
+
+    // The track that is being dragged.
+    Rectangle {
+        color: "#cc26262e"
+        height: Math.round(root.u * 2.2)
+        radius: Math.round(root.u * 0.4)
+        visible: root.dragging
+        width: ghostText.implicitWidth + Math.round(root.u * 1.4)
+        x: root.dragPoint.x + Math.round(root.u * 0.8)
+        y: root.dragPoint.y + Math.round(root.u * 0.4)
+        z: 500
+
+        border.color: root.accent
+        border.width: 1
+        Text {
+            id: ghostText
+
+            anchors.centerIn: parent
+            color: "#ffffff"
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(root.f * 0.8)
+            text: root.dragLabel
         }
     }
 
@@ -2948,9 +3916,11 @@ Rectangle {
     // ================= computer: side bar and bar at the bottom =================
     // A row of the track table: the current track orange, the one under the mouse lighter,
     // every second row a touch lighter.
-    function rowColor(isCurrent, hovered, index) {
+    function rowColor(isCurrent, hovered, index, selected) {
         if (isCurrent)
             return Qt.rgba(1, 0.48, 0.1, hovered ? 0.2 : 0.14);
+        if (selected)
+            return Qt.rgba(0.4, 0.58, 1, hovered ? 0.3 : 0.24);
         if (hovered)
             return Qt.rgba(1, 1, 1, 0.07);
         return index % 2 ? Qt.rgba(1, 1, 1, 0.025) : "transparent";
@@ -2969,6 +3939,8 @@ Rectangle {
         property string icon: ""
         property alias text: sideText.text
         property bool active: false
+        // How many songs (small, at the right).
+        property string count: ""
         signal clicked
 
         color: active ? Qt.rgba(1, 0.48, 0.1, 0.14) : (sideHover.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
@@ -3001,12 +3973,23 @@ Rectangle {
 
             anchors.left: sideIcon.right
             anchors.leftMargin: Math.round(root.u * 0.7)
-            anchors.right: parent.right
+            anchors.right: sideCountText.left
+            anchors.rightMargin: Math.round(root.u * 0.3)
             anchors.verticalCenter: parent.verticalCenter
             color: sideItem.active ? "#ffffff" : "#c8c8d0"
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
             font.weight: sideItem.active ? Font.DemiBold : Font.Normal
+        }
+        Text {
+            id: sideCountText
+
+            anchors.right: parent.right
+            anchors.rightMargin: Math.round(root.u * 0.6)
+            anchors.verticalCenter: parent.verticalCenter
+            color: sideItem.active ? Qt.lighter(root.accent, 1.2) : "#6e6e78"
+            font.pixelSize: Math.round(root.f * 0.65)
+            text: sideItem.count
         }
         HoverHandler {
             id: sideHover
@@ -3052,14 +4035,25 @@ Rectangle {
         Text {
             anchors.left: treeArrow.right
             anchors.leftMargin: Math.round(root.u * 0.4)
-            anchors.right: parent.right
-            anchors.rightMargin: Math.round(root.u * 0.4)
+            anchors.right: treeCount.left
+            anchors.rightMargin: Math.round(root.u * 0.3)
             anchors.verticalCenter: parent.verticalCenter
             color: treeRow.active ? "#ffffff" : "#c8c8d0"
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.75)
             font.weight: treeRow.active || treeRow.modelData.isFolder ? Font.DemiBold : Font.Normal
             text: (root.isFavourite(treeRow.modelData.id) ? "\u2605 " : "") + treeRow.modelData.label
+        }
+        // How many songs are in it.
+        Text {
+            id: treeCount
+
+            anchors.right: parent.right
+            anchors.rightMargin: Math.round(root.u * 0.6)
+            anchors.verticalCenter: parent.verticalCenter
+            color: treeRow.active ? Qt.lighter(root.accent, 1.2) : "#6e6e78"
+            font.pixelSize: Math.round(root.f * 0.62)
+            text: treeRow.modelData.count > 0 ? String(treeRow.modelData.count) : ""
         }
         // Drop marks: a line above / below.
         Rectangle {
@@ -3254,6 +4248,7 @@ Rectangle {
                     SideItem {
                         active: root.tab === sideSection.modelData.id && !root.searchOpen
                             && !(root.sideTree && sideSection.modelData.id === "playlists" && root.pcPlaylist !== "")
+                        count: root.sideCount(sideSection.modelData.id)
                         icon: root.tabIcon(sideSection.modelData.id)
                         text: sideSection.modelData.t
                         onClicked: {
@@ -3311,6 +4306,44 @@ Rectangle {
                 onClicked: settingsDialog.open()
             }
         }
+        // The right edge: drag it to make the sidebar wider or narrower.
+        MouseArea {
+            id: sideGrip
+
+            property real startX: 0
+            property real startUnits: 0
+
+            cursorShape: Qt.SplitHCursor
+            height: parent.height
+            hoverEnabled: true
+            width: Math.round(root.u * 0.8)
+            x: parent.width - Math.round(width / 2)
+            z: 10
+
+            onDoubleClicked: {
+                root.sideUnits = 13;
+                Mixxx.Config.setAndroidSetting("player_side_width", "13");
+            }
+            onPositionChanged: mouse => {
+                if (!pressed)
+                    return;
+                const gx = mapToItem(root, mouse.x, 0).x;
+                root.sideUnits = Math.max(9, Math.min(32, startUnits + (gx - startX) / root.u));
+            }
+            onPressed: mouse => {
+                startX = mapToItem(root, mouse.x, 0).x;
+                startUnits = root.sideUnits;
+            }
+            onReleased: Mixxx.Config.setAndroidSetting("player_side_width", root.sideUnits.toFixed(2))
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: sideGrip.pressed ? root.accent : Qt.rgba(1, 1, 1, 0.25)
+                height: parent.height
+                visible: sideGrip.containsMouse || sideGrip.pressed
+                width: 2
+            }
+        }
     }
 
     Rectangle {
@@ -3335,6 +4368,21 @@ Rectangle {
             color: Qt.rgba(1, 1, 1, 0.07)
             height: 1
             width: parent.width
+        }
+        // While a track is dragged: the bar lights up as the target.
+        Rectangle {
+            anchors.fill: parent
+            color: root.accent
+            opacity: root.dragging ? (root.dragOverBar ? 0.28 : 0.1) : 0
+            visible: root.dragging
+
+            Text {
+                anchors.centerIn: parent
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 0.9)
+                text: root.current ? "Drop: add to queue" : "Drop: load the track"
+                visible: root.dragOverBar
+            }
         }
         // A click anywhere on the free space of the bar opens / closes the song screen.
         MouseArea {
@@ -3523,6 +4571,17 @@ Rectangle {
         }
 
         // ---- right: key, BPM and the volume ----
+        // The wheel near the volume changes it (not only right on the slider).
+        Item {
+            height: parent.height
+            width: Math.round(root.u * 13)
+
+            anchors.right: parent.right
+
+            WheelHandler {
+                onWheel: event => volumeProxy.value = Math.max(0, Math.min(1, volumeProxy.value + (event.angleDelta.y / 120) * 0.05))
+            }
+        }
         Row {
             spacing: Math.round(root.u * 0.9)
 
@@ -3550,6 +4609,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 color: "#c8c8d0"
                 height: Math.round(root.u * 1.2)
+                level: volumeProxy.value <= 0.001 ? 0 : (volumeProxy.value < 0.34 ? 1 : (volumeProxy.value < 0.67 ? 2 : 3))
                 name: "volume"
                 width: height
             }
@@ -3594,7 +4654,7 @@ Rectangle {
                             volumeProxy.value = Math.max(0, Math.min(1, mouse.x / width));
                     }
                     onPressed: mouse => volumeProxy.value = Math.max(0, Math.min(1, mouse.x / width))
-                    onWheel: wheel => volumeProxy.value = Math.max(0, Math.min(1, volumeProxy.value + (wheel.angleDelta.y > 0 ? 0.05 : -0.05)))
+                    onWheel: wheel => volumeProxy.value = Math.max(0, Math.min(1, volumeProxy.value + (wheel.angleDelta.y / 120) * 0.05))
                 }
             }
         }
@@ -3778,6 +4838,36 @@ Rectangle {
             onClicked: dialogButton.clicked()
         }
     }
+    // A small round button of the library check.
+    component ToolChip: Rectangle {
+        id: chip
+
+        property string text: ""
+        property bool danger: false
+        signal clicked
+
+        color: chipTap.containsMouse ? (danger ? "#5a1d24" : Qt.rgba(1, 1, 1, 0.12)) : root.card
+        height: Math.round(root.u * 2.1)
+        radius: height / 2
+        width: chipText.implicitWidth + Math.round(root.u * 1.6)
+
+        Text {
+            id: chipText
+
+            anchors.centerIn: parent
+            color: chipTap.containsMouse && chip.danger ? "#ffb3bb" : root.textMain
+            font.pixelSize: Math.round(root.f * 0.78)
+            text: chip.text
+        }
+        MouseArea {
+            id: chipTap
+
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            onClicked: chip.clicked()
+        }
+    }
     component MenuRow: Rectangle {
         id: menuRow
 
@@ -3817,19 +4907,24 @@ Rectangle {
         property string url: ""
         readonly property string rekordboxId: trackMenu.opened ? root.rekordboxIdOf(Object.assign({}, info, { url: url })) : ""
 
-        function openFor(i, u) {
+        // Computer: where it was clicked (-1: in the middle).
+        property real atX: -1
+        property real atY: -1
+
+        function openFor(i, u, item, mx, my) {
             info = i || ({});
             url = String(u || "");
-            if (url !== "")
-                open();
+            if (url === "")
+                return;
+            root.openMenuAt(trackMenu, item, mx || 0, my || 0);
         }
 
         modal: true
         parent: Overlay.overlay
-        padding: Math.round(root.u * 0.4)
-        width: Math.round(root.u * 16)
-        x: parent ? Math.round((parent.width - width) / 2) : 0
-        y: parent ? Math.round(parent.height * 0.25) : 0
+        padding: Math.round(root.u * (root.desktop ? 0.25 : 0.4))
+        width: Math.round(root.u * (root.desktop ? 12 : 16))
+        x: parent ? (atX >= 0 ? Math.round(Math.min(atX, parent.width - width - 4)) : Math.round((parent.width - width) / 2)) : 0
+        y: parent ? (atY >= 0 ? Math.round(Math.max(4, Math.min(atY, parent.height - height - 4))) : Math.round(parent.height * 0.25)) : 0
 
         background: Rectangle {
             color: "#26262e"
@@ -3841,7 +4936,7 @@ Rectangle {
             }
         }
         Overlay.modal: Rectangle {
-            color: "#80000000"
+            color: root.desktop ? "transparent" : "#80000000"
         }
 
         contentItem: Column {
@@ -3879,6 +4974,24 @@ Rectangle {
                 onClicked: {
                     trackMenu.close();
                     root.queueTrack(trackMenu.info, trackMenu.url, false);
+                }
+            }
+            MenuRow {
+                text: "Show in folder"
+                visible: root.desktop
+                onClicked: {
+                    const u = trackMenu.url;
+                    trackMenu.close();
+                    Mixxx.PcSync.revealFile(u);
+                }
+            }
+            MenuRow {
+                text: "Edit info …"
+                onClicked: {
+                    const i = trackMenu.info;
+                    const u = trackMenu.url;
+                    trackMenu.close();
+                    infoDialog.openFor(i, u);
                 }
             }
             MenuRow {
@@ -4323,6 +5436,401 @@ Rectangle {
                     opacity: nameDialog.currentName !== "" ? 1 : 0.4
                     text: nameDialog.mode === "rename" ? "Rename" : "Create"
                     onClicked: nameDialog.accept()
+                }
+            }
+        }
+    }
+
+    // Right click on a track of the library check: play, show in folder, delete.
+    Popup {
+        id: checkMenu
+        // ESC closes it.
+        focus: true
+
+        property var entry: ({})
+        // Delete works on all ticked rows when this one is ticked too.
+        readonly property var targets: {
+            const k = root.checkKey(entry);
+            if (root.checkSel[k] && root.checkSelCount > 1)
+                return root.checkSelected();
+            return [entry];
+        }
+        property real atX: -1
+        property real atY: -1
+
+        function openFor(e, item, mx, my) {
+            entry = e;
+            root.openMenuAt(checkMenu, item, mx || 0, my || 0);
+        }
+
+        modal: true
+        parent: Overlay.overlay
+        padding: Math.round(root.u * 0.25)
+        width: Math.round(root.u * 12)
+        x: parent ? (atX >= 0 ? Math.round(Math.min(atX, parent.width - width - 4)) : Math.round((parent.width - width) / 2)) : 0
+        y: parent ? (atY >= 0 ? Math.round(Math.max(4, Math.min(atY, parent.height - height - 4))) : Math.round(parent.height * 0.25)) : 0
+
+        background: Rectangle {
+            color: "#26262e"
+            radius: Math.round(root.u * 0.6)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "transparent"
+        }
+
+        contentItem: Column {
+            MenuRow {
+                text: "Play"
+                visible: root.checkKind !== "missing"
+                onClicked: {
+                    const e = checkMenu.entry;
+                    checkMenu.close();
+                    root.playCheck(e);
+                }
+            }
+            MenuRow {
+                text: "Show in folder"
+                onClicked: {
+                    const p = checkMenu.entry.path;
+                    checkMenu.close();
+                    Mixxx.PcSync.revealFile(p);
+                }
+            }
+            MenuRow {
+                text: (checkMenu.targets.length > 1 ? (root.checkKind === "missing" ? "Delete " : "Remove ") + checkMenu.targets.length + " ticked …"
+                                                    : (root.checkKind === "missing" ? "Delete …" : "Remove …"))
+                onClicked: {
+                    const list = checkMenu.targets;
+                    checkMenu.close();
+                    root.checkDelete(list);
+                }
+            }
+        }
+    }
+
+    // Missing files: delete the tracks from the rekordbox collection (master.db).
+    Popup {
+        id: rbDeleteDialog
+        // ESC closes it.
+        focus: true
+
+        property var tracks: []
+        readonly property int inRekordbox: tracks.filter(t => t.rekordbox).length
+
+        function ask(list) {
+            tracks = list || [];
+            if (tracks.length > 0)
+                open();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 30)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: rbDeleteDialog.tracks.length === 1 ? (rbDeleteDialog.inRekordbox === 1 ? "Delete this track from rekordbox?" : "Remove this track from FLXXX3?")
+                    : "Delete " + rbDeleteDialog.tracks.length + " missing tracks?"
+            }
+            Text {
+                color: root.textDim
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.8)
+                maximumLineCount: 6
+                text: rbDeleteDialog.tracks.slice(0, 5).map(t => (t.artist ? t.artist + " – " : "") + t.title).join("\n")
+                    + (rbDeleteDialog.tracks.length > 5 ? "\n… and " + (rbDeleteDialog.tracks.length - 5) + " more" : "")
+                width: parent.width
+            }
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.8)
+                text: (rbDeleteDialog.inRekordbox > 0
+                       ? (rbDeleteDialog.inRekordbox === 1 ? "The track in rekordbox is" : rbDeleteDialog.inRekordbox + " tracks in rekordbox are")
+                         + " deleted from the rekordbox collection and from all playlists (with their cues). "
+                         + "A backup of master.db is made first. It is written when rekordbox is closed."
+                       : "")
+                    + (rbDeleteDialog.tracks.length > rbDeleteDialog.inRekordbox
+                       ? (rbDeleteDialog.inRekordbox > 0 ? "\n" : "")
+                         + (rbDeleteDialog.tracks.length - rbDeleteDialog.inRekordbox === 1 ? "The track that is" : (rbDeleteDialog.tracks.length - rbDeleteDialog.inRekordbox) + " tracks that are")
+                         + " only in FLXXX3 (not in rekordbox) " + (rbDeleteDialog.tracks.length - rbDeleteDialog.inRekordbox === 1 ? "is" : "are") + " taken out of FLXXX3."
+                       : "")
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: rbDeleteDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: rbDeleteDialog.inRekordbox > 0 ? "Delete" : "Remove"
+                    onClicked: {
+                        Mixxx.PcSync.deleteTracks(rbDeleteDialog.tracks.map(t => t.id));
+                        rbDeleteDialog.close();
+                        root.refreshCheck();
+                    }
+                }
+            }
+        }
+    }
+
+    // Duplicates: remove one file, only from FLXXX3 or also from the disk (recycle bin).
+    Popup {
+        id: removeDialog
+        // ESC closes it.
+        focus: true
+
+        property var files: []
+        readonly property int inRekordbox: files.filter(f => f.rekordbox).length
+        property string error: ""
+
+        function ask(list) {
+            files = list || [];
+            error = "";
+            if (files.length > 0)
+                open();
+        }
+        function remove(fromDisk) {
+            const result = Mixxx.PcSync.removeFiles(files.map(f => f.path), fromDisk);
+            root.refreshCheck();
+            if (result !== "") {
+                error = result;
+                return;
+            }
+            close();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 30)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: removeDialog.files.length === 1 ? "Remove this file?" : "Remove " + removeDialog.files.length + " files?"
+            }
+            Text {
+                color: root.textDim
+                elide: Text.ElideMiddle
+                font.pixelSize: Math.round(root.f * 0.75)
+                maximumLineCount: 6
+                text: removeDialog.files.slice(0, 5).map(f => f.path || "").join("\n")
+                    + (removeDialog.files.length > 5 ? "\n… and " + (removeDialog.files.length - 5) + " more" : "")
+                width: parent.width
+            }
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.8)
+                text: (removeDialog.files.length === 1 ? "Only from FLXXX3: the file stays on the disk" : "Only from FLXXX3: the files stay on the disk")
+                    + (removeDialog.inRekordbox > 0 ? " and in rekordbox" : "") + ", FLXXX3 does not show "
+                    + (removeDialog.files.length === 1 ? "it" : "them") + " any more.\n"
+                    + "Delete " + (removeDialog.files.length === 1 ? "file: it goes" : "files: they go")
+                    + " into the Windows recycle bin (they can be brought back from there)."
+                    + (removeDialog.inRekordbox > 0 ? " rekordbox then misses " + (removeDialog.inRekordbox === 1 ? "this file." : removeDialog.inRekordbox + " of them.") : "")
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: "#ff6b6b"
+                font.pixelSize: Math.round(root.f * 0.78)
+                text: removeDialog.error
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: removeDialog.close()
+                }
+                DialogButton {
+                    text: removeDialog.files.length === 1 ? "Delete file" : "Delete files"
+                    onClicked: removeDialog.remove(true)
+                }
+                DialogButton {
+                    main: true
+                    text: "Only from FLXXX3"
+                    onClicked: removeDialog.remove(false)
+                }
+            }
+        }
+    }
+
+    // Edit the infos of a track right in the library.
+    Popup {
+        id: infoDialog
+        // ESC closes it.
+        focus: true
+
+        property var track: ({})
+        readonly property var names: [{ id: "title", t: "Title" }, { id: "artist", t: "Artist" }, { id: "album", t: "Album" },
+            { id: "genre", t: "Genre" }, { id: "comment", t: "Comment" }]
+
+        function openFor(info, url) {
+            track = Object.assign({}, info, { url: String(url || "") });
+            open();
+            for (let i = 0; i < names.length; ++i) {
+                const item = infoRepeater.itemAt(i);
+                if (item)
+                    item.field.text = root.fieldOf(track, names[i].id);
+            }
+            const first = infoRepeater.itemAt(0);
+            if (first) {
+                first.field.forceActiveFocus();
+                first.field.selectAll();
+            }
+        }
+        function save() {
+            Qt.inputMethod.commit();
+            for (let i = 0; i < names.length; ++i) {
+                const item = infoRepeater.itemAt(i);
+                if (!item)
+                    continue;
+                const text = (item.field.text + item.field.preeditText).trim();
+                const name = names[i].id;
+                if (text === root.fieldOf(track, name))
+                    continue;
+                if (name === "comment")
+                    Mixxx.TrackNotes.setNote(track, root.ratingOf(track), text);
+                else
+                    Mixxx.TrackNotes.setField(track, name, text);
+            }
+            close();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 26)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(root.u, (parent.height - height) / 3)) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.7)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: "Edit info"
+            }
+            Repeater {
+                id: infoRepeater
+
+                model: infoDialog.names
+
+                Column {
+                    id: infoCell
+
+                    required property var modelData
+                    property alias field: infoField
+
+                    spacing: Math.round(root.u * 0.2)
+                    width: parent ? parent.width : 0
+
+                    Text {
+                        color: root.textDim
+                        font.pixelSize: Math.round(root.f * 0.7)
+                        text: infoCell.modelData.t.toUpperCase()
+                    }
+                    TextField {
+                        id: infoField
+
+                        color: "#ffffff"
+                        font.pixelSize: Math.round(root.f * 0.9)
+                        inputMethodHints: Qt.ImhNoPredictiveText
+                        selectByMouse: true
+                        width: parent.width
+
+                        background: Rectangle {
+                            border.color: infoField.activeFocus ? root.accent : Qt.rgba(1, 1, 1, 0.15)
+                            border.width: 1
+                            color: Qt.rgba(1, 1, 1, 0.06)
+                            radius: Math.round(root.u * 0.4)
+                        }
+
+                        onAccepted: infoDialog.save()
+                    }
+                }
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: infoDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: "Save"
+                    onClicked: infoDialog.save()
                 }
             }
         }
@@ -4994,6 +6502,25 @@ Rectangle {
                 width: parent.width
                 wrapMode: Text.Wrap
             }
+            Row {
+                spacing: Math.round(root.u * 0.3)
+                visible: root.oneLibrary && folderDialog.page === "list"
+
+                DialogButton {
+                    text: "Check library …"
+                    onClicked: {
+                        folderDialog.close();
+                        root.openCheck("missing");
+                    }
+                }
+                DialogButton {
+                    text: "Find duplicates …"
+                    onClicked: {
+                        folderDialog.close();
+                        root.openCheck("dupes");
+                    }
+                }
+            }
             ListView {
                 clip: true
                 height: Math.min(contentHeight, Math.round(root.u * 16))
@@ -5049,9 +6576,23 @@ Rectangle {
                             bottom: parent.bottom
                             left: folderCheck.right
                             leftMargin: Math.round(root.u * 0.6)
-                            right: openArrow.left
+                            right: folderSongs.left
                             rightMargin: Math.round(root.u * 0.4)
                             top: parent.top
+                        }
+                    }
+                    // Music folders: how many songs are in it.
+                    Text {
+                        id: folderSongs
+
+                        color: root.textDim
+                        font.pixelSize: Math.round(root.f * 0.72)
+                        text: folderDialog.page === "list" && root.pcSource ? root.folderTrackCount(folderRow.text) + " songs" : ""
+                        width: text !== "" ? implicitWidth + Math.round(root.u * 0.4) : 0
+
+                        anchors {
+                            right: openArrow.left
+                            verticalCenter: parent.verticalCenter
                         }
                     }
                     // Browser: the arrow (and the name) goes into the folder.
@@ -5105,12 +6646,14 @@ Rectangle {
                     model: folderDialog.page === "list"
                            ? (folderDialog.selected.length > 0
                               ? [{ t: folderDialog.removeArmed ? "Really remove" : "Remove " + folderDialog.selected.length, a: "remove" }, { t: "Deselect", a: "none" }]
-                              : [{ t: "Add folder", a: "add" }, { t: "Close", a: "close" }])
+                              : (root.desktop && Qt.platform.os === "windows"
+                                 ? [{ t: "Add folders …", a: "explorer" }, { t: "Browse here", a: "add" }, { t: "Close", a: "close" }]
+                                 : [{ t: "Add folder", a: "add" }, { t: "Close", a: "close" }]))
                            : [{ t: folderDialog.selected.length > 0 ? "Add " + folderDialog.selected.length : "Use this folder", a: "take" }, { t: "Cancel", a: "list" }]
 
                     Rectangle {
                         required property var modelData
-                        readonly property bool main: modelData.a === "add" || modelData.a === "take" || modelData.a === "remove"
+                        readonly property bool main: modelData.a === "explorer" || (modelData.a === "add" && !(root.desktop && Qt.platform.os === "windows")) || modelData.a === "take" || modelData.a === "remove"
 
                         color: modelData.a === "remove" ? (folderButtonTap.pressed ? "#8a2e38" : "#b33a46")
                              : main ? (folderButtonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (folderButtonTap.pressed ? "#33333d" : "transparent")
@@ -5135,6 +6678,9 @@ Rectangle {
                                 const a = parent.modelData.a;
                                 if (a === "close")
                                     folderDialog.close();
+                                else if (a === "explorer")
+                                    // Later, from the page: choosing rebuilds these buttons.
+                                    Qt.callLater(root.pickMusicFolders);
                                 else if (a === "add")
                                     folderDialog.browse(folderDialog.ownStorage.path);
                                 else if (a === "list")

@@ -14,6 +14,7 @@
 #include <QXmlStreamWriter>
 #include <algorithm>
 #include <functional>
+#include <tuple>
 
 // SQLite3 Multiple Ciphers (lib/sqlite3mc) behind its dispatch table: sqlite3_* here are
 // calls into that SQLite, not into the one of Mixxx.
@@ -527,7 +528,10 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
     if (changes.isEmpty()) {
         return true;
     }
-    if (rekordboxRunning()) {
+    // rekordbox only has its own master.db open (a copy for a test can be written).
+    const bool ownDb = QFileInfo(dbPath).absoluteFilePath().compare(
+                               QFileInfo(defaultPath()).absoluteFilePath(), Qt::CaseInsensitive) == 0;
+    if (ownDb && rekordboxRunning()) {
         *pError = QStringLiteral("rekordbox is running");
         return false;
     }
@@ -579,6 +583,33 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
             return query.next() ? static_cast<int>(query.integerAt(0)) : -1;
         };
         int applied = 0;
+        // The tables that refer to a track (ContentID), for deleting tracks.
+        QStringList contentTables;
+        bool contentTablesRead = false;
+        auto readContentTables = [&]() {
+            contentTablesRead = true;
+            QStringList tables;
+            {
+                Statement query(db, "SELECT name FROM sqlite_master WHERE type = 'table'");
+                while (query.next()) {
+                    tables.append(query.textAt(0));
+                }
+            }
+            for (const QString& table : std::as_const(tables)) {
+                if (table == QLatin1String("djmdSongPlaylist") ||
+                        table == QLatin1String("djmdContent")) {
+                    continue;
+                }
+                const QByteArray sql = "PRAGMA table_info(\"" + table.toUtf8() + "\")";
+                Statement info(db, sql.constData());
+                while (info.next()) {
+                    if (info.textAt(1) == QLatin1String("ContentID")) {
+                        contentTables.append(table);
+                        break;
+                    }
+                }
+            }
+        };
 
         for (const QJsonValue& value : changes) {
             const QJsonObject change = value.toObject();
@@ -834,6 +865,68 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 } else {
                     touchedXml.insert(playlist);
                 }
+                ++applied;
+            } else if (op == QLatin1String("deleteTrack")) {
+                // A track out of the collection: out of every playlist (the others move up),
+                // its cues and other data, then the track itself.
+                const QString track = change.value(QStringLiteral("track")).toString();
+                {
+                    Statement query(db, "SELECT 1 FROM djmdContent WHERE ID = ?");
+                    query.text(1, track);
+                    if (!query.next()) {
+                        continue;
+                    }
+                }
+                QList<std::tuple<QString, QString, qint64>> rows;
+                {
+                    Statement query(db,
+                            "SELECT ID, PlaylistID, TrackNo FROM djmdSongPlaylist WHERE "
+                            "ContentID = ? ORDER BY TrackNo DESC");
+                    query.text(1, track);
+                    while (query.next()) {
+                        rows.append({query.textAt(0), query.textAt(1), query.integerAt(2)});
+                    }
+                }
+                const qint64 moveUsn = ++usn;
+                Statement remove(db, "DELETE FROM djmdSongPlaylist WHERE ID = ?");
+                Statement move(db,
+                        "UPDATE djmdSongPlaylist SET TrackNo = TrackNo - 1, updated_at = ?, "
+                        "rb_local_usn = ? WHERE PlaylistID = ? AND TrackNo > ? AND "
+                        "rb_local_deleted = 0");
+                for (const auto& row : std::as_const(rows)) {
+                    remove.text(1, std::get<0>(row));
+                    if (!remove.run()) {
+                        return fail(remove.error());
+                    }
+                    move.text(1, now)
+                            .integer(2, moveUsn)
+                            .text(3, std::get<1>(row))
+                            .integer(4, std::get<2>(row));
+                    if (!move.run()) {
+                        return fail(move.error());
+                    }
+                    touchedXml.insert(std::get<1>(row));
+                }
+                if (!contentTablesRead) {
+                    readContentTables();
+                }
+                for (const QString& table : std::as_const(contentTables)) {
+                    const QByteArray sql =
+                            "DELETE FROM \"" + table.toUtf8() + "\" WHERE ContentID = ?";
+                    Statement other(db, sql.constData());
+                    other.text(1, track);
+                    if (!other.run()) {
+                        return fail(other.error());
+                    }
+                }
+                Statement content(db, "DELETE FROM djmdContent WHERE ID = ?");
+                content.text(1, track);
+                if (!content.run()) {
+                    return fail(content.error());
+                }
+                ++usn;
+                kLogger.info() << "rekordbox: track deleted from the collection" << track
+                               << "(in" << rows.size() << "playlists)";
                 ++applied;
             } else if (op == QLatin1String("delete")) {
                 QString parent;
