@@ -1,3 +1,4 @@
+import "../AdvSettings"
 import Mixxx 1.0 as Mixxx
 import QtQuick
 import QtQuick.Controls
@@ -179,7 +180,7 @@ Popup {
             spacing: Math.round(dialog.u * 0.4)
 
             Repeater {
-                model: [{ id: "dj", t: "DJ" }, { id: "player", t: "Player" }, { id: "last", t: "Last used" }]
+                model: [{ id: "dj", t: "DJ" }, { id: "player", t: "Player" }, { id: "prep", t: "Prep" }, { id: "last", t: "Last used" }]
 
                 Rectangle {
                     id: choice
@@ -360,7 +361,7 @@ Popup {
                 Row {
                     id: modeRow
 
-                    readonly property real tileWidth: (width - spacing) / 2
+                    readonly property real tileWidth: (width - 2 * spacing) / 3
 
                     spacing: Math.round(dialog.u * 0.7)
                     width: parent.width
@@ -368,14 +369,15 @@ Popup {
                     Repeater {
                         model: [
                             { id: "dj", t: "DJ", icon: "◉◉" },
-                            { id: "player", t: "Player", icon: "♫" }]
+                            { id: "player", t: "Player", icon: "♫" },
+                            { id: "prep", t: "Preparation", icon: "☰" }]
 
                         Rectangle {
                             id: modeTile
 
                             required property var modelData
-                            readonly property bool active: modelData.id === "player"
-                            readonly property bool available: modelData.id !== "prep"
+                            readonly property bool active: modelData.id === (AdvSettings.prepMode ? "prep" : "player")
+                            readonly property bool available: true
 
                             border.color: active ? dialog.player.accent : "#2a2a32"
                             border.width: active ? Math.max(2, Math.round(dialog.u * 0.15)) : 1
@@ -452,7 +454,9 @@ Popup {
                     hint: dialog.player.sourceName() || "No source"
                     text: "Choose source"
                 }
+                // Computer: the music folders are chosen in the sidebar (Source).
                 ActionRow {
+                    visible: !dialog.player.desktop
                     action: "folders"
                     hint: "Add or remove folders"
                     text: "Music folders"

@@ -20,7 +20,15 @@ Item {
     // PLAYER mode (UTILITY > PLAYER MODE): a music player instead of the DJ screens (PlayerView).
     // Kept for the next start.
     property bool playerMode: Mixxx.Config.androidSetting("player_mode", "0") === "1"
-    onPlayerModeChanged: Mixxx.Config.setAndroidSetting("player_mode", playerMode ? "1" : "0")
+    onPlayerModeChanged: {
+        Mixxx.Config.setAndroidSetting("player_mode", playerMode ? "1" : "0");
+        if (!playerMode)
+            prepMode = false;
+    }
+    // PREPARATION mode: the library of the music player with one deck above it to prepare
+    // tracks (PrepDeck). Only together with playerMode. Kept for the next start.
+    property bool prepMode: Mixxx.Config.androidSetting("prep_mode", "0") === "1"
+    onPrepModeChanged: Mixxx.Config.setAndroidSetting("prep_mode", prepMode ? "1" : "0")
 
     readonly property var areas: ["AUDIO", "WAVEFORM", "WINDOW", "BEAT FX", "JOGWHEEL", "START", "INFO", "ABOUT"]
 

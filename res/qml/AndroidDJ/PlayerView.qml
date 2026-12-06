@@ -20,6 +20,8 @@ Rectangle {
     // The main window (chooseSource, chosenSource) and the Library item.
     required property var host
     required property var lib
+    // PREPARATION mode: a deck above the library (PrepDeck); a track is loaded, not played.
+    property bool prep: false
     readonly property var browse: lib ? lib.browse : null
     readonly property var tracklist: browse ? browse.tracklist : null
 
@@ -163,9 +165,9 @@ Rectangle {
     // tracks, playlists, artists, albums, folders
     property string tab: "tracks"
     readonly property var tabs: root.pcSource ? [
-        { id: "tracks", t: "Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
+        { id: "tracks", t: "All Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
         { id: "albums", t: "Albums" }, { id: "history", t: "History" }] : [
-        { id: "tracks", t: "Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
+        { id: "tracks", t: "All Tracks" }, { id: "playlists", t: "Playlists" }, { id: "artists", t: "Artists" },
         { id: "albums", t: "Albums" }, { id: "folders", t: "Folders" }, { id: "history", t: "History" }]
     // Sections of the library that are shown (right click on the sidebar / hold the tabs).
     property var hiddenTabs: String(Mixxx.Config.androidSetting("player_hidden_tabs", "")).split(",").filter(s => s !== "")
@@ -196,7 +198,24 @@ Rectangle {
     // ---- source PC: the Rekordbox collection fetched from the computer (WLAN SYNC) ----
     // The tracks play from the matching files of this device. Titles, artists and albums show
     // only tracks that are here; a playlist shows all of its tracks, the missing ones dimmed.
+    // Computer with rekordbox: always the one library (music folders of FLXXX3 with what
+    // rekordbox knows about the files, and the rekordbox playlists); no source to choose.
+    readonly property bool oneLibrary: root.desktop && Mixxx.PcSync.playlistsEditable
     property bool pcSource: Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0
+    onOneLibraryChanged: {
+        if (root.oneLibrary && !root.pcSource)
+            root.pcSource = true;
+    }
+    Timer {
+        // Computer: read the library at the start (rekordbox and the music folders).
+        interval: 200
+        running: root.desktop
+        onTriggered: {
+            Mixxx.PcSync.loadLocalCollection();
+            if (root.oneLibrary)
+                root.pcSource = true;
+        }
+    }
     property var pcStack: []       // open playlist folders: [{ name, path, children }]
     property string pcPlaylist: "" // path of the open playlist
     property string pcValue: ""    // open artist / album
@@ -258,6 +277,8 @@ Rectangle {
             return "";
         const what = n === 1 ? "1 playlist change" : n + " playlist changes";
         if (Mixxx.PcSync.serverAvailable) {
+            if (state === "confirm")
+                return what + (n === 1 ? " waits" : " wait") + " for your OK – click to check them";
             if (state === "waiting")
                 return what + " – saved in rekordbox once it is closed";
             if (state !== "")
@@ -272,6 +293,8 @@ Rectangle {
     }
 
     function pcSourceName() {
+        if (root.oneLibrary)
+            return "Library";
         return Mixxx.PcSync.serverAvailable ? "rekordbox library" : (Mixxx.PcSync.pcName || "PC") + " (rekordbox)";
     }
     function setPcSource(on) {
@@ -377,7 +400,7 @@ Rectangle {
     // A track counts as heard after 30 seconds (or half of a short track).
     property bool historyAdded: false
     function noteHeard() {
-        if (root.historyAdded || !root.current)
+        if (root.prep || root.historyAdded || !root.current)
             return;
         const seconds = positionProxy.value * durationProxy.value;
         if (seconds < Math.min(30, durationProxy.value / 2))
@@ -393,6 +416,8 @@ Rectangle {
     // Computer, rekordbox library: the playlists stay as a tree in the sidebar; the list on the
     // right always shows songs (of the chosen playlist, or all songs inside the chosen folder).
     readonly property bool sideTree: root.desktop && root.pcSource
+    // "Playlists" clicked again: the tree is closed (the songs on the right stay).
+    property bool sideTreeShown: true
     readonly property bool showTracks: {
         if (root.searchOpen || root.tab === "tracks" || root.tab === "history")
             return true;
@@ -942,7 +967,7 @@ Rectangle {
             root.noteHeard();
             root.checkMediaJump();
             // End of the track: the next one (or the same again with REPEAT).
-            if (value >= 0.998 && root.current && !root.endHandled) {
+            if (!root.prep && value >= 0.998 && root.current && !root.endHandled) {
                 root.endHandled = true;
                 Qt.callLater(() => root.repeat ? root.playIndex(root.queueIndex) : root.next(true));
             } else if (value < 0.99) {
@@ -1074,6 +1099,12 @@ Rectangle {
     property int queueIndex: -1
     readonly property var current: queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex].info : null
     property bool nowPlayingOpen: false
+    onPrepChanged: {
+        if (root.prep) {
+            root.nowPlayingOpen = false;
+            playProxy.value = 0;
+        }
+    }
 
     function playRow(row) {
         if (!root.tracklist)
@@ -1123,7 +1154,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || movePicker.opened || sectionMenu.opened
+        || movePicker.opened || sectionMenu.opened || reviewDialog.opened
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
@@ -1174,6 +1205,11 @@ Rectangle {
         }
     }
     onNowPlayingOpenChanged: {
+        // PREPARATION: the deck above the library instead of the song screen.
+        if (root.prep && root.nowPlayingOpen) {
+            root.nowPlayingOpen = false;
+            return;
+        }
         if (!root.nowPlayingOpen)
             Qt.callLater(root.returnToOrigin);
     }
@@ -1210,7 +1246,7 @@ Rectangle {
         // it is then there at once.
         prepareNext.restart();
         playProxy.value = 0;
-        root.deck.loadTrackFromLocationUrl(entry.url, true);
+        root.deck.loadTrackFromLocationUrl(entry.url, !root.prep);
     }
     // Tracks put in with "Play next" / "Add to queue": they come right after the current one,
     // in this order, also with SHUFFLE.
@@ -1416,6 +1452,25 @@ Rectangle {
         return n && n.rating !== undefined ? n.rating : (info.rating || 0);
     }
 
+    // ================= PREPARATION: the deck above the library =================
+    DJ.PrepDeck {
+        id: prepDeck
+
+        height: root.prep ? implicitHeight : 0
+        keysEnabled: !root.popupOpen
+        levels: nowPlaying.sketchLevels
+        player: root
+        visible: root.prep
+
+        anchors {
+            left: parent.left
+            leftMargin: root.sideWidth
+            right: parent.right
+            top: parent.top
+            topMargin: root.topInset
+        }
+    }
+
     // ================= library screen =================
     Item {
         id: header
@@ -1430,8 +1485,8 @@ Rectangle {
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.6) : 0)
             right: parent.right
-            top: parent.top
-            topMargin: root.topInset
+            top: root.prep ? prepDeck.bottom : parent.top
+            topMargin: root.prep ? 0 : root.topInset
         }
 
         DJ.PlayerIcon {
@@ -3202,6 +3257,13 @@ Rectangle {
                         icon: root.tabIcon(sideSection.modelData.id)
                         text: sideSection.modelData.t
                         onClicked: {
+                            // Computer: "Playlists" again closes / opens the tree below it.
+                            if (root.sideTree && sideSection.modelData.id === "playlists" && root.tab === "playlists" && !root.searchOpen) {
+                                root.sideTreeShown = !root.sideTreeShown;
+                                return;
+                            }
+                            if (sideSection.modelData.id === "playlists")
+                                root.sideTreeShown = true;
                             if (root.searchOpen)
                                 root.closeSearch();
                             root.nowPlayingOpen = false;
@@ -3211,7 +3273,7 @@ Rectangle {
                     // Computer, rekordbox library: the playlists as a tree right here; a click
                     // shows the songs on the right, a folder opens / closes.
                     Repeater {
-                        model: root.sideTree && root.tab === "playlists" && sideSection.modelData.id === "playlists" && !root.searchOpen ? root.pcEntries : []
+                        model: root.sideTree && root.sideTreeShown && root.tab === "playlists" && sideSection.modelData.id === "playlists" && !root.searchOpen ? root.pcEntries : []
 
                         SideTreeRow {}
                     }
@@ -3240,7 +3302,8 @@ Rectangle {
             SideItem {
                 icon: "source"
                 text: "Source"
-                onClicked: sourceMenu.open()
+                // Computer with rekordbox: one library; Source chooses its music folders.
+                onClicked: root.oneLibrary ? folderDialog.openList() : sourceMenu.open()
             }
             SideItem {
                 icon: "sliders"
@@ -3566,6 +3629,9 @@ Rectangle {
         if (a === "dj") {
             settingsDialog.close();
             AdvSettings.playerMode = false;
+        } else if (a === "player" || a === "prep") {
+            settingsDialog.close();
+            AdvSettings.prepMode = a === "prep";
         } else if (a === "sync") {
             syncDialog.open();
         } else if (a === "folders") {
@@ -4521,7 +4587,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.barHeight + (miniPlayer.visible ? miniPlayer.height : 0) + root.navInset + root.u
         color: "#e626262e"
-        border.color: Mixxx.PcSync.changesState !== "" && Mixxx.PcSync.changesState !== "waiting" && Mixxx.PcSync.changesState !== "sending" ? "#ff6b6b" : Qt.rgba(1, 1, 1, 0.12)
+        border.color: Mixxx.PcSync.changesState === "confirm" ? root.accent : Mixxx.PcSync.changesState !== "" && Mixxx.PcSync.changesState !== "waiting" && Mixxx.PcSync.changesState !== "sending" ? "#ff6b6b" : Qt.rgba(1, 1, 1, 0.12)
         border.width: 1
         height: changesLabel.implicitHeight + Math.round(root.u * 0.9)
         radius: height / 2
@@ -4539,8 +4605,144 @@ Rectangle {
             text: root.changesText
             width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.6))
         }
-        TapHandler {
-            onTapped: Mixxx.PcSync.writeChangesNow()
+        MouseArea {
+            anchors.fill: parent
+            onClicked: Mixxx.PcSync.changesState === "confirm" ? reviewDialog.open() : Mixxx.PcSync.writeChangesNow()
+        }
+    }
+
+    // Computer: unusually many changes for master.db (or a big deletion): written only after
+    // an OK here. They can all be looked at first.
+    Connections {
+        function onChangesChanged() {
+            if (Mixxx.PcSync.changesState === "confirm" && root.visible && !reviewDialog.opened)
+                reviewDialog.open();
+        }
+
+        target: Mixxx.PcSync
+    }
+    Popup {
+        id: reviewDialog
+        // ESC closes it ("Later").
+        focus: true
+
+        property bool showAll: false
+        property var lines: []
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 700, root.u * 30)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+        onOpened: {
+            showAll = false;
+            lines = Mixxx.PcSync.changeDescriptions();
+        }
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: "Many changes for rekordbox"
+                width: parent.width
+            }
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.9)
+                text: reviewDialog.lines.length + (reviewDialog.lines.length === 1 ? " change waits" : " changes wait")
+                    + " to be written into the rekordbox library (master.db). "
+                    + (Mixxx.PcSync.changesWeight > reviewDialog.lines.length * 2 ? "It takes many tracks out of playlists" : "That is more than usual")
+                    + " – please check before it is written. A backup of master.db is made before."
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: root.accent
+                font.pixelSize: Math.round(root.f * 0.85)
+                text: reviewDialog.showAll ? "Hide the changes" : "Show all changes"
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: reviewDialog.showAll = !reviewDialog.showAll
+                }
+            }
+            Rectangle {
+                color: "#16161b"
+                height: reviewDialog.showAll ? Math.min(changeList.contentHeight + Math.round(root.u * 0.8), Math.round(root.u * 16)) : 0
+                radius: Math.round(root.u * 0.4)
+                visible: reviewDialog.showAll
+                width: parent.width
+
+                ListView {
+                    id: changeList
+
+                    anchors.fill: parent
+                    anchors.margins: Math.round(root.u * 0.4)
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    model: reviewDialog.lines
+
+                    delegate: Text {
+                        required property int index
+                        required property string modelData
+
+                        color: modelData.startsWith("Delete") ? "#ff8a8a" : root.textMain
+                        elide: Text.ElideRight
+                        font.pixelSize: Math.round(root.f * 0.75)
+                        text: (index + 1) + ".  " + modelData
+                        topPadding: 2
+                        bottomPadding: 2
+                        width: ListView.view ? ListView.view.width : 0
+                    }
+                }
+            }
+            Item {
+                height: Math.round(root.u * 0.3)
+                width: 1
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Discard all"
+                    onClicked: {
+                        reviewDialog.close();
+                        Mixxx.PcSync.discardChanges();
+                        root.listRevision++;
+                    }
+                }
+                DialogButton {
+                    text: "Later"
+                    onClicked: reviewDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: "Write to rekordbox"
+                    onClicked: {
+                        reviewDialog.close();
+                        Mixxx.PcSync.confirmChanges();
+                    }
+                }
+            }
         }
     }
 
@@ -4773,8 +4975,22 @@ Rectangle {
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.8)
                 text: folderDialog.page === "list"
-                      ? (folderDialog.folders.length === 0 ? "No folder yet. Add the folder with your music." : "FLXXX3 reads these folders as source " + root.deviceName() + ".")
+                      ? (folderDialog.folders.length === 0 ? "No folder yet. Add the folder with your music."
+                         : root.oneLibrary ? "These folders are your library. rekordbox adds what it knows about their files (beat grid, cues, stars, playlists)."
+                         : "FLXXX3 reads these folders as source " + root.deviceName() + ".")
                       : "Checkbox: select folders (several possible). Name: open folder."
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            // Computer with rekordbox: what is not in both.
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.72)
+                text: Mixxx.PcSync.outsideCount + " rekordbox tracks are not in these folders (they show only in playlists):\n"
+                    + Mixxx.PcSync.outsideFolders.slice(0, 6).join("\n")
+                    + (Mixxx.PcSync.outsideFolders.length > 6 ? "\n… and " + (Mixxx.PcSync.outsideFolders.length - 6) + " more folders" : "")
+                    + (Mixxx.PcSync.ownCount > 0 ? "\n" + Mixxx.PcSync.ownCount + " tracks of these folders are not in rekordbox (FLXXX3 analyses them itself)." : "")
+                visible: root.oneLibrary && folderDialog.page === "list" && (Mixxx.PcSync.outsideCount > 0 || Mixxx.PcSync.ownCount > 0)
                 width: parent.width
                 wrapMode: Text.Wrap
             }

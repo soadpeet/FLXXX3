@@ -49,6 +49,10 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QMutex>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QPointer>
 #include <QSet>
 #include <QThreadPool>
@@ -1774,23 +1778,7 @@ static void readAnalyzeFiles(const TrackPointer& track,
 // Reads the Rekordbox analysis files of a track (waveform, beat grid, cues) and
 // puts the data on the track object. The track object is the one that the
 // library hands out; location is its file.
-static void applyRekordboxTrackData(const TrackPointer& track,
-        const QString& location,
-        const QString& anlzPath,
-        const QString& keyText,
-        const QVariant& colorValue) {
-#ifdef __ANDROID__
-    mixxx::AndroidTrackCache::instance().noteAccess(location);
-#endif
-    // The following code accounts for timing offsets required to
-    // correctly align timing information (cue points, loops, beatgrids)
-    // exported from Rekordbox. This is caused by different MP3
-    // decoders treating MP3s encoded in a variety of different cases
-    // differently. The mp3guessenc library is used to determine which
-    // case the MP3 is classified in. See the following PR for more
-    // detailed information:
-    // https://github.com/mixxxdj/mixxx/pull/2119
-
+static int rekordboxTimingOffset(const QString& location) {
     int timingOffset = 0;
 
     if (location.endsWith(".mp3", Qt::CaseInsensitive)) {
@@ -1830,6 +1818,28 @@ static void applyRekordboxTrackData(const TrackPointer& track,
         timingOffset = 48;
     }
 #endif
+
+    return timingOffset;
+}
+
+static void applyRekordboxTrackData(const TrackPointer& track,
+        const QString& location,
+        const QString& anlzPath,
+        const QString& keyText,
+        const QVariant& colorValue) {
+#ifdef __ANDROID__
+    mixxx::AndroidTrackCache::instance().noteAccess(location);
+#endif
+    // The following code accounts for timing offsets required to
+    // correctly align timing information (cue points, loops, beatgrids)
+    // exported from Rekordbox. This is caused by different MP3
+    // decoders treating MP3s encoded in a variety of different cases
+    // differently. The mp3guessenc library is used to determine which
+    // case the MP3 is classified in. See the following PR for more
+    // detailed information:
+    // https://github.com/mixxxdj/mixxx/pull/2119
+
+    const int timingOffset = rekordboxTimingOffset(location);
 
     readAnalyzeFiles(track, track->getSampleRate(), timingOffset, anlzPath);
 
@@ -2062,10 +2072,170 @@ namespace {
 TrackCollection* g_pRekordboxCollection = nullptr;
 } // namespace
 
+// ---- FLXXX3 on the computer: rekordbox itself (master.db) ----
+namespace {
+QMutex s_localMutex;
+QHash<QString, RekordboxFeature::LocalTrack> s_localTracks;
+QString s_localStampFile;
+// What was taken over last per track (localKey -> stamp); read once from s_localStampFile.
+QHash<QString, QString> s_localStamps;
+bool s_localStampsLoaded = false;
+
+void loadLocalStamps() {
+    if (s_localStampsLoaded || s_localStampFile.isEmpty()) {
+        return;
+    }
+    s_localStampsLoaded = true;
+    QFile file(s_localStampFile);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        s_localStamps.insert(it.key(), it.value().toString());
+    }
+}
+
+void saveLocalStamps() {
+    if (s_localStampFile.isEmpty()) {
+        return;
+    }
+    QJsonObject object;
+    for (auto it = s_localStamps.cbegin(); it != s_localStamps.cend(); ++it) {
+        object.insert(it.key(), it.value());
+    }
+    QSaveFile file(s_localStampFile);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+// Hot cue index of a rekordbox cue kind (1-3 = A-C, 5-11 = D-J; 4 is not used).
+int hotCueIndexOfKind(int kind) {
+    if (kind >= 1 && kind <= 3) {
+        return kind - 1;
+    }
+    if (kind >= 5 && kind <= 11) {
+        return kind - 2;
+    }
+    return -1;
+}
+
+// True: the track is one of rekordbox on this computer (then nothing else is looked at).
+bool importLocalData(const TrackPointer& pTrack) {
+    const QString location = pTrack->getLocation();
+    const QString key = RekordboxFeature::localKey(location);
+    RekordboxFeature::LocalTrack entry;
+    QString stamp;
+    {
+        QMutexLocker locker(&s_localMutex);
+        const auto it = s_localTracks.constFind(key);
+        if (it == s_localTracks.cend()) {
+            return false;
+        }
+        entry = it.value();
+        loadLocalStamps();
+        stamp = entry.stamp;
+        if (!entry.anlzPath.isEmpty()) {
+            stamp += QLatin1Char('|') +
+                    QString::number(QFileInfo(entry.anlzPath).lastModified().toMSecsSinceEpoch());
+        }
+        // Taken over before and rekordbox did not change it since: what FLXXX3 has stays
+        // (also changes made in FLXXX3).
+        if (s_localStamps.value(key) == stamp && pTrack->getBeats()) {
+            return true;
+        }
+    }
+    const int timingOffset = rekordboxTimingOffset(location);
+    if (!entry.anlzPath.isEmpty() && QFileInfo::exists(entry.anlzPath)) {
+        readAnalyzeFiles(pTrack, pTrack->getSampleRate(), timingOffset, entry.anlzPath);
+    }
+    if (!entry.keyText.isEmpty()) {
+        pTrack->setKeys(KeyFactory::makeBasicKeysNormalized(
+                entry.keyText.section(QLatin1Char('/'), 0, 0).trimmed(),
+                mixxx::track::io::key::USER));
+    }
+    if (entry.color.isValid()) {
+        pTrack->setColor(mixxx::RgbColor::fromQVariant(entry.color));
+    }
+    // The cues as in rekordbox: hot cues A.. on their pads, memory cues behind them (index 16
+    // and up, red), like the import from a stick.
+    pTrack->removeCuesOfType(mixxx::CueType::HotCue);
+    pTrack->removeCuesOfType(mixxx::CueType::Loop);
+    const double sampleRateKhz = pTrack->getSampleRate().value() / 1000.0;
+    auto positionOf = [&](int ms) {
+        return mixxx::audio::FramePos(sampleRateKhz * static_cast<double>(std::max(1, ms - timingOffset)));
+    };
+    QList<RekordboxFeature::LocalCue> memory;
+    for (const RekordboxFeature::LocalCue& cue : std::as_const(entry.cues)) {
+        if (cue.kind == 0) {
+            memory.append(cue);
+            continue;
+        }
+        const int index = hotCueIndexOfKind(cue.kind);
+        if (index < 0 || sampleRateKhz <= 0) {
+            continue;
+        }
+        setHotCue(pTrack,
+                positionOf(cue.inMs),
+                cue.outMs > cue.inMs ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
+                index,
+                cue.comment,
+                mixxx::RgbColor::nullopt());
+    }
+    std::sort(memory.begin(), memory.end(), [](const auto& a, const auto& b) {
+        return a.inMs < b.inMs;
+    });
+    constexpr int kFirstMemoryCueIndex = 16;
+    constexpr int kLastMemoryCueIndex = 35;
+    int memoryIndex = kFirstMemoryCueIndex;
+    for (const RekordboxFeature::LocalCue& cue : std::as_const(memory)) {
+        if (memoryIndex > kLastMemoryCueIndex || sampleRateKhz <= 0) {
+            break;
+        }
+        setHotCue(pTrack,
+                positionOf(cue.inMs),
+                cue.outMs > cue.inMs ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
+                memoryIndex++,
+                cue.comment,
+                mixxx::RgbColor::optional_t(mixxx::RgbColor(0xe03030)));
+    }
+    {
+        QMutexLocker locker(&s_localMutex);
+        s_localStamps.insert(key, stamp);
+        saveLocalStamps();
+    }
+    qInfo() << "rekordbox data taken over:" << location << entry.cues.size() << "cues";
+    return true;
+}
+} // namespace
+
+QString RekordboxFeature::localKey(const QString& location) {
+    QString key = QDir::fromNativeSeparators(location);
+#ifdef Q_OS_WIN
+    key = key.toLower();
+#endif
+    return key;
+}
+
+void RekordboxFeature::setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile) {
+    QMutexLocker locker(&s_localMutex);
+    s_localTracks = std::move(tracks);
+    if (stampFile != s_localStampFile) {
+        s_localStampFile = stampFile;
+        s_localStampsLoaded = false;
+        s_localStamps.clear();
+    }
+}
+
 // FLXXX3: tracks are loaded by file location (FLX4 browse knob), from
 // whichever list is shown. Make sure that their Rekordbox data (waveform, beat
 // grid, cues) is read in any case.
 void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
+    if (pTrack && importLocalData(pTrack)) {
+        return;
+    }
     if (!pTrack || !g_pRekordboxCollection) {
         return;
     }

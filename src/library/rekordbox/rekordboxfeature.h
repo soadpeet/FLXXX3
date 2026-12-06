@@ -25,6 +25,8 @@
 #pragma once
 
 #include <QFuture>
+#include <QHash>
+#include <QVariant>
 #include <QFutureWatcher>
 #include <QStringListModel>
 #include <QtConcurrentRun>
@@ -85,6 +87,26 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
 
     TreeItemModel* sidebarModel() const override;
 #ifdef FLXXX3
+    /// FLXXX3 on the computer: what rekordbox itself (master.db) knows about a file of the
+    /// music folders. Beat grid and waveform come from its analysis file, the cues from
+    /// master.db (the analysis files of the computer have none).
+    struct LocalCue {
+        int kind = 0; // 0 memory cue, 1-3 hot cue A-C, 5-11 hot cue D-J (as rekordbox)
+        int inMs = 0;
+        int outMs = -1; // > inMs: a loop
+        QString comment;
+    };
+    struct LocalTrack {
+        QString anlzPath; // .../share/PIONEER/USBANLZ/.../ANLZ0000.DAT (may be empty)
+        QString keyText;
+        QVariant color;   // RGB as int, or invalid
+        QList<LocalCue> cues;
+        QString stamp;    // changes when rekordbox changed the track
+    };
+    /// The whole table (by file location, see localKey()). `stampFile`: where the import keeps
+    /// what it took over last (a track is read again only when rekordbox changed it).
+    static void setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile);
+    static QString localKey(const QString& location);
     static void importDataForTrack(const TrackPointer& pTrack);
     /// True if the folder holds a Rekordbox export (PIONEER/rekordbox/export.pdb).
     /// Such library folders are read like a stick.

@@ -34,6 +34,7 @@ Rectangle {
 
     signal advancedRequested
     signal playerModeRequested(bool on)
+    signal prepModeRequested
     signal showRemainSelected(bool remain)
     signal keyCamelotSelected(bool camelot)
     signal matchKeysSelected(bool on)
@@ -139,6 +140,33 @@ Rectangle {
             id: playerModeTap
 
             onTapped: root.playerModeRequested(!AdvSettings.playerMode)
+        }
+    }
+    // PREPARATION mode: left of PLAYER MODE.
+    Rectangle {
+        border.color: prepModeTap.pressed ? "#1f8fe0" : "#27a8e0"
+        color: prepModeTap.pressed ? "#3a3a3a" : "#13283a"
+        height: root.u * 2.4
+        width: root.u * 11
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: root.u * 0.8
+            right: playerModeButton.left
+            rightMargin: root.u * 1.0
+        }
+
+        Text {
+            anchors.centerIn: parent
+            color: "#ffffff"
+            font.bold: true
+            font.pixelSize: root.u * 1.0
+            text: "PREP MODE"
+        }
+        TapHandler {
+            id: prepModeTap
+
+            onTapped: root.prepModeRequested()
         }
     }
     Text {

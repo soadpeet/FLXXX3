@@ -87,6 +87,14 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(QString changesState READ changesState NOTIFY changesChanged)
     // Computer: master.db of rekordbox (empty setting: the usual place).
     Q_PROPERTY(QString dbPath READ dbPath WRITE setDbPath NOTIFY serverChanged)
+    // Computer: the music folders of FLXXX3 are the library; rekordbox tracks outside of them
+    // are only in the playlists (count and their folders), and tracks rekordbox does not know.
+    Q_PROPERTY(int outsideCount READ outsideCount NOTIFY libraryChanged)
+    Q_PROPERTY(QStringList outsideFolders READ outsideFolders NOTIFY libraryChanged)
+    Q_PROPERTY(int ownCount READ ownCount NOTIFY libraryChanged)
+    // Computer: unusually many changes wait for master.db; they are written only after a
+    // confirmation (changesState "confirm").
+    Q_PROPERTY(int changesWeight READ changesWeight NOTIFY changesChanged)
     QML_NAMED_ELEMENT(PcSync)
     QML_SINGLETON
   public:
@@ -242,6 +250,22 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE bool deletePlaylist(const QString& playlistId);
     /// Computer: writes the waiting changes now (after an error); phone: sends them.
     Q_INVOKABLE void writeChangesNow();
+    /// Computer: the waiting changes in words, one line each.
+    Q_INVOKABLE QStringList changeDescriptions() const;
+    /// Computer: many changes were looked at and are wanted: write them.
+    Q_INVOKABLE void confirmChanges();
+    /// Computer: the waiting changes are thrown away (master.db stays as it is).
+    Q_INVOKABLE void discardChanges();
+    int outsideCount() const {
+        return m_outside;
+    }
+    QStringList outsideFolders() const {
+        return m_outsideFolders;
+    }
+    int ownCount() const {
+        return m_own;
+    }
+    int changesWeight() const;
 
     /// The playlists of the computer as a tree: [{ id, name, path, folder, count, children }].
     Q_INVOKABLE QVariantList playlistTree() const;
@@ -297,6 +321,9 @@ class QmlPcSyncProxy : public QObject {
     void writeChanges();  // computer
     void sendChanges();   // phone
     bool usesMasterDb() const;
+    void mergeMusicFolders(QJsonObject* pLibrary);
+    qint64 musicFoldersStamp() const;
+    QString describeChange(const QJsonObject& change) const;
 
     static inline UserSettingsPointer s_pConfig;
 
@@ -358,6 +385,11 @@ class QmlPcSyncProxy : public QObject {
     int m_matched = 0;
     int m_ambiguous = 0;
     int m_missing = 0;
+    int m_outside = 0;
+    int m_own = 0;
+    QStringList m_outsideFolders;
+    qint64 m_foldersStamp = 0;             // computer: the music folders when read last
+    bool m_changesConfirmed = false;       // computer: many changes, confirmed
 };
 
 } // namespace qml

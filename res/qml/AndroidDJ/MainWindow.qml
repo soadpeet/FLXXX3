@@ -1454,6 +1454,11 @@ Item {
             root.utilityOpen = false;
             AdvSettings.playerMode = on;
         }
+        onPrepModeRequested: {
+            root.utilityOpen = false;
+            AdvSettings.playerMode = true;
+            AdvSettings.prepMode = true;
+        }
 
         anchors {
             bottom: parent.bottom
@@ -1549,6 +1554,7 @@ Item {
         anchors.fill: parent
         host: root
         lib: browser.item ? browser.item.library : null
+        prep: AdvSettings.prepMode
         visible: root.playerMode && !!browser.item
         z: 500
     }
@@ -1596,10 +1602,15 @@ Item {
             return;
         root.startModeDone = true;
         const mode = Mixxx.Config.androidSetting(withMixer ? "start_mode_mixer" : "start_mode_nomixer", withMixer ? "dj" : "last");
-        if (mode === "dj")
+        if (mode === "dj") {
             AdvSettings.playerMode = false;
-        else if (mode === "player")
+        } else if (mode === "player") {
             AdvSettings.playerMode = true;
+            AdvSettings.prepMode = false;
+        } else if (mode === "prep") {
+            AdvSettings.playerMode = true;
+            AdvSettings.prepMode = true;
+        }
     }
     Connections {
         function onChanged() {

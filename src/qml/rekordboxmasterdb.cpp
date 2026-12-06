@@ -382,9 +382,13 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
         }
         QJsonArray tracks;
         QSet<QString> trackIds;
+        QHash<QString, QJsonObject> analysis;
+        // The analysis files of rekordbox: <folder of master.db>/share/PIONEER/USBANLZ/...
+        const QString shareDir = QFileInfo(dbPath).dir().filePath(QStringLiteral("share"));
         Statement tracksQuery(db,
                 "SELECT c.ID, c.Title, a.Name, al.Name, g.Name, c.Length, c.BPM, k.ScaleName, "
-                "c.Rating, c.Commnt, c.FolderPath, c.FileNameL "
+                "c.Rating, c.Commnt, c.FolderPath, c.FileNameL, c.AnalysisDataPath, c.ColorID, "
+                "c.updated_at "
                 "FROM djmdContent c "
                 "LEFT JOIN djmdArtist a ON a.ID = c.ArtistID "
                 "LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID "
@@ -418,6 +422,39 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
             track.insert(QStringLiteral("file"), file);
             tracks.append(track);
             trackIds.insert(id);
+            // For the import of beat grid, waveform and cues when a track is loaded (not
+            // part of the library that goes to the phone).
+            QJsonObject info;
+            const QString anlz = tracksQuery.textAt(12);
+            if (!anlz.isEmpty()) {
+                info.insert(QStringLiteral("anlz"), shareDir + anlz);
+            }
+            info.insert(QStringLiteral("color"), tracksQuery.integerAt(13));
+            info.insert(QStringLiteral("stamp"), tracksQuery.textAt(14));
+            analysis.insert(id, info);
+        }
+
+        // The cues of each track (memory cues, hot cues, loops).
+        Statement cuesQuery(db,
+                "SELECT ContentID, Kind, InMsec, OutMsec, Comment, updated_at FROM djmdCue "
+                "WHERE rb_local_deleted = 0 ORDER BY ContentID, InMsec");
+        while (cuesQuery.next()) {
+            const QString content = cuesQuery.textAt(0);
+            if (!analysis.contains(content)) {
+                continue;
+            }
+            QJsonObject info = analysis.value(content);
+            QJsonArray cues = info.value(QStringLiteral("cues")).toArray();
+            cues.append(QJsonArray{cuesQuery.integerAt(1),
+                    cuesQuery.integerAt(2),
+                    cuesQuery.integerAt(3),
+                    cuesQuery.textAt(4)});
+            info.insert(QStringLiteral("cues"), cues);
+            // Any change of a cue changes the stamp of the track.
+            info.insert(QStringLiteral("stamp"),
+                    info.value(QStringLiteral("stamp")).toString() + QLatin1Char('|') +
+                            cuesQuery.textAt(5));
+            analysis.insert(content, info);
         }
 
         // Playlist -> its tracks (in order).
@@ -470,6 +507,11 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
         library.insert(QStringLiteral("tracks"), tracks);
         library.insert(QStringLiteral("playlists"), build(QStringLiteral("root"), 0));
         library.insert(QStringLiteral("source"), QStringLiteral("masterdb"));
+        QJsonObject analysisObject;
+        for (auto it = analysis.cbegin(); it != analysis.cend(); ++it) {
+            analysisObject.insert(it.key(), it.value());
+        }
+        library.insert(QStringLiteral("analysis"), analysisObject);
         library.insert(QStringLiteral("editable"), true);
     }
     // The copy is not needed any more.
