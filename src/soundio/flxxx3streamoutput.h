@@ -17,9 +17,9 @@ namespace mixxx {
 /// output.
 ///
 /// The engine hands every buffer to write() (real-time safe: only a lock-free FIFO). The output
-/// thread takes about 50 ms ahead from it. The two devices run on different clocks: if the
-/// FIFO runs too full, the surplus is dropped; if it runs empty, silence fills in until it
-/// is primed again. Both happen rarely (the clocks differ by parts per million).
+/// thread keeps about 50 ms waiting in it. The two devices run on different clocks: the
+/// output plays a tiny bit faster or slower (at most 0.3 %, interpolated) to hold that level,
+/// so nothing is dropped or repeated. Once a minute the log shows the difference.
 class StreamOutput {
   public:
     /// Called by the engine for every buffer: interleaved stereo, `samples` values.

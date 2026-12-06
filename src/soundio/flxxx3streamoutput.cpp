@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <thread>
+#include <vector>
 
 #include "util/fifo.h"
 #include "util/logger.h"
@@ -101,32 +102,112 @@ void forEachDevice(F f) {
     }
 }
 
-// Fills `frames` stereo frames from the FIFO. `priming`: wait until enough is there.
-void fill(float* pOut, int frames, int sampleRate, bool* pPriming) {
-    FIFO<CSAMPLE>* pFifo = fifo();
-    const int need = frames * 2;
-    const int target = (sampleRate * kTargetMs / 1000) * 2;
-    const int available = pFifo->readAvailable();
-    if (*pPriming) {
-        if (available < target) {
-            std::fill(pOut, pOut + need, 0.0f);
-            return;
+// Takes the engine audio from the FIFO for the output device. The two devices run on
+// different clocks (the controller and the device / virtual cable). Instead of dropping or
+// repeating pieces, the feeder plays a tiny bit faster or slower (at most 0.3 %, inaudible) so
+// that about kTargetMs stay waiting in the FIFO: 4-point Hermite interpolation with a ratio
+// that follows the fill level slowly. Only if that cannot keep up (a hang, a new device) it
+// falls back to silence (ran empty) or skips (too much waiting).
+class Feeder {
+  public:
+    explicit Feeder(int sampleRate)
+            : m_target(sampleRate * kTargetMs / 1000) {
+        m_buf.reserve(1 << 15);
+        reset();
+    }
+
+    void fill(float* pOut, int frames) {
+        FIFO<CSAMPLE>* pFifo = fifo();
+        const double level = pFifo->readAvailable() / 2 + (bufFrames() - m_pos);
+        if (m_priming) {
+            if (level < m_target) {
+                std::fill(pOut, pOut + frames * 2, 0.0f);
+                return;
+            }
+            m_priming = false;
         }
-        *pPriming = false;
+        if (level > 4.0 * m_target) {
+            // Far too much waiting (e.g. after the device hung): back to the target at once.
+            const int drop = static_cast<int>(level) - m_target;
+            pFifo->flushReadData(std::min(drop * 2, pFifo->readAvailable()) & ~1);
+            ++m_skips;
+        }
+        // Slow control of the speed: about 1 s time constant (blocks of ~10 ms).
+        const double error = (level - m_target) / m_target;
+        m_smooth += 0.01 * (error - m_smooth);
+        m_ratio = 1.0 + std::clamp(m_smooth * 0.002, -0.003, 0.003);
+
+        // Input frames needed for this block (plus the window of the interpolation).
+        const int needed = static_cast<int>(m_pos + frames * m_ratio) + 3;
+        const int missing = needed - bufFrames();
+        if (missing > 0) {
+            if (pFifo->readAvailable() < missing * 2) {
+                // Ran empty: silence, then fill up again.
+                std::fill(pOut, pOut + frames * 2, 0.0f);
+                ++m_refills;
+                reset();
+                return;
+            }
+            const std::size_t old = m_buf.size();
+            m_buf.resize(old + missing * 2);
+            pFifo->read(m_buf.data() + old, missing * 2);
+        }
+        for (int i = 0; i < frames; ++i) {
+            const int index = static_cast<int>(m_pos);
+            const float t = static_cast<float>(m_pos - index);
+            const float* p = m_buf.data() + (index - 1) * 2;
+            for (int ch = 0; ch < 2; ++ch) {
+                const float xm1 = p[ch];
+                const float x0 = p[2 + ch];
+                const float x1 = p[4 + ch];
+                const float x2 = p[6 + ch];
+                const float c1 = 0.5f * (x1 - xm1);
+                const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+                const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+                pOut[i * 2 + ch] = ((c3 * t + c2) * t + c1) * t + x0;
+            }
+            m_pos += m_ratio;
+        }
+        // Keep one frame before the read position for the next window.
+        const int consumed = static_cast<int>(m_pos) - 1;
+        if (consumed > 0) {
+            m_buf.erase(m_buf.begin(), m_buf.begin() + consumed * 2);
+            m_pos -= consumed;
+        }
     }
-    const int got = pFifo->read(pOut, std::min(available, need));
-    if (got < need) {
-        // Ran empty (the output clock is faster): silence, then prime again.
-        std::fill(pOut + got, pOut + need, 0.0f);
-        *pPriming = true;
-        return;
+
+    double ratio() const {
+        return m_ratio;
     }
-    // Too much waiting (the engine clock is faster): drop down to the target.
-    const int left = pFifo->readAvailable();
-    if (left > target * 3) {
-        pFifo->flushReadData((left - target) & ~1);
+    int refills() const {
+        return m_refills;
     }
-}
+    int skips() const {
+        return m_skips;
+    }
+
+  private:
+    int bufFrames() const {
+        return static_cast<int>(m_buf.size() / 2);
+    }
+    void reset() {
+        // One silent frame before the first one (window of the interpolation).
+        m_buf.assign(2, 0.0f);
+        m_pos = 1.0;
+        m_priming = true;
+        m_smooth = 0.0;
+        m_ratio = 1.0;
+    }
+
+    const int m_target; // frames
+    std::vector<float> m_buf;
+    double m_pos = 1.0;
+    bool m_priming = true;
+    double m_smooth = 0.0;
+    double m_ratio = 1.0;
+    int m_refills = 0;
+    int m_skips = 0;
+};
 
 // Plays until stop, a new sample rate or an error (then false and `pError`).
 bool play(const QString& deviceName, int sampleRate, QString* pError) {
@@ -185,7 +266,8 @@ bool play(const QString& deviceName, int sampleRate, QString* pError) {
         return false;
     }
     fifo()->flushReadData(fifo()->readAvailable() & ~1);
-    bool priming = true;
+    Feeder feeder(sampleRate);
+    ULONGLONG lastReport = GetTickCount64();
     BYTE* pData = nullptr;
     if (SUCCEEDED(pRender->GetBuffer(bufferFrames, &pData))) {
         pRender->ReleaseBuffer(bufferFrames, AUDCLNT_BUFFERFLAGS_SILENT);
@@ -214,8 +296,17 @@ bool play(const QString& deviceName, int sampleRate, QString* pError) {
             ok = false;
             break;
         }
-        fill(reinterpret_cast<float*>(pData), static_cast<int>(frames), sampleRate, &priming);
+        feeder.fill(reinterpret_cast<float*>(pData), static_cast<int>(frames));
         pRender->ReleaseBuffer(frames, 0);
+        // Once a minute in the log: how far the clocks differ, and any gaps.
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastReport >= 60000) {
+            lastReport = now;
+            kLogger.warning() << "stream output: speed"
+                              << QString::number((feeder.ratio() - 1.0) * 1e6, 'f', 0)
+                              << "ppm, ran empty" << feeder.refills() << "x, skipped"
+                              << feeder.skips() << "x";
+        }
     }
     pClient->Stop();
     CloseHandle(event);
