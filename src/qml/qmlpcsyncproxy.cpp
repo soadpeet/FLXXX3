@@ -1,5 +1,9 @@
+#include "util/flxstartmark.h"
 #include "qml/qmlpcsyncproxy.h"
 
+#include <QtConcurrent>
+#include <QFutureWatcher>
+#include <QElapsedTimer>
 #include <QDesktopServices>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -287,6 +291,27 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         }
         // The own collection for the music player (source "rekordbox"): right after the
         // window is up (reading master.db takes about 0.4 s).
+#ifdef FLXXX3_REKORDBOX_DB
+        // master.db itself is read in the background at once (while the window is built).
+        if (usesMasterDb()) {
+            const QString path = dbPath();
+            m_prefetchStamp = RekordboxMasterDb::changeStamp(path);
+            m_prefetch = QtConcurrent::run([path]() {
+                QString error;
+                QJsonObject library = RekordboxMasterDb::readLibrary(path, &error);
+                return qMakePair(library, error);
+            });
+            auto* pWatcher = new QFutureWatcher<QPair<QJsonObject, QString>>(this);
+            connect(pWatcher,
+                    &QFutureWatcherBase::finished,
+                    this,
+                    [this, pWatcher]() {
+                        pWatcher->deleteLater();
+                        loadLocalCollection();
+                    });
+            pWatcher->setFuture(m_prefetch);
+        }
+#endif
         QTimer::singleShot(300, this, &QmlPcSyncProxy::loadLocalCollection);
         // Playlist changes go to rekordbox a moment after the last one (or once rekordbox is
         // closed).
@@ -313,6 +338,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
     if (!serverAvailable()) {
         return;
     }
+    flxStartMark("library: loadLocalCollection");
     // On the computer the paths in the collection are the files themselves.
     auto findFiles = [this]() {
         m_matches.clear();
@@ -340,8 +366,28 @@ void QmlPcSyncProxy::loadLocalCollection() {
         if (stamp == m_dbStamp && foldersStamp == m_foldersStamp && !m_library.isEmpty()) {
             return;
         }
+        QElapsedTimer flxTimer;
+        flxTimer.start();
         QString error;
-        QJsonObject library = RekordboxMasterDb::readLibrary(dbPath(), &error);
+        QJsonObject library;
+        bool read = false;
+        if (m_prefetch.isValid()) {
+            if (!m_prefetch.isFinished()) {
+                // Still being read in the background: its end calls this again.
+                return;
+            }
+            const auto result = m_prefetch.result();
+            m_prefetch = {};
+            if (m_prefetchStamp == stamp) {
+                library = result.first;
+                error = result.second;
+                read = true;
+            }
+        }
+        if (!read) {
+            library = RekordboxMasterDb::readLibrary(dbPath(), &error);
+        }
+        const qint64 flxRead = flxTimer.restart();
         if (!error.isEmpty()) {
             kLogger.warning() << "rekordbox library cannot be read:" << error;
             return;
@@ -349,6 +395,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
         m_dbStamp = stamp;
         m_foldersStamp = foldersStamp;
         mergeMusicFolders(&library);
+        const qint64 flxMerge = flxTimer.restart();
         library.insert(QStringLiteral("protocol"), kProtocol);
         library.insert(QStringLiteral("pc"), computerName());
         m_library = library;
@@ -357,6 +404,8 @@ void QmlPcSyncProxy::loadLocalCollection() {
             applyToLibrary(change.toObject());
         }
         findFiles();
+        kLogger.warning() << "FLXXX3 start: master.db read" << flxRead << "ms, music folders"
+                          << flxMerge << "ms, files" << flxTimer.restart() << "ms";
         kLogger.warning() << "rekordbox library (master.db):" << trackCount() << "tracks,"
                           << playlistCount() << "playlists," << m_missing << "files missing,"
                           << m_outside << "outside the music folders," << m_own

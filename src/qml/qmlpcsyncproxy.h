@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFuture>
 #include <QDateTime>
 #include <QHash>
 #include <QJSEngine>
@@ -404,6 +405,10 @@ class QmlPcSyncProxy : public QObject {
     QString m_changesState;
     QTimer* m_pWriteTimer = nullptr;      // computer: writes a little after the last change
     qint64 m_dbStamp = 0;                 // computer: master.db when it was read last
+    // Computer: master.db read in the background right at the start (while the window is
+    // built); loadLocalCollection takes it when it is done.
+    QFuture<QPair<QJsonObject, QString>> m_prefetch;
+    qint64 m_prefetchStamp = 0;
     qint64 m_writtenStamp = 0;            // computer: master.db after our last write
     QDateTime m_lastBackup;               // computer
     bool m_sending = false;               // phone

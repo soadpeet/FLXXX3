@@ -1,3 +1,4 @@
+#include "util/flxstartmark.h"
 #include "coreservices.h"
 
 #ifdef FLXXX3_STREAM_OUTPUT
@@ -501,9 +502,13 @@ void CoreServices::initialize() {
 
     QString resourcePath = pConfig->getResourcePath();
 
+    flxStartMark("core: fonts");
+
     emit initializationProgressUpdate(0, tr("fonts"));
 
     FontUtils::initializeFonts(resourcePath); // takes a long time
+
+    flxStartMark("core: database");
 
     emit initializationProgressUpdate(10, tr("database"));
     m_pDbConnectionPool = MixxxDb(pConfig).connectionPool();
@@ -520,6 +525,8 @@ void CoreServices::initialize() {
 
     auto pChannelHandleFactory = std::make_shared<ChannelHandleFactory>();
 
+    flxStartMark("core: effects");
+
     emit initializationProgressUpdate(20, tr("effects"));
     m_pEffectsManager = std::make_shared<EffectsManager>(pConfig, pChannelHandleFactory);
 
@@ -532,6 +539,8 @@ void CoreServices::initialize() {
 #ifdef __RUBBERBAND__
     RubberBandWorkerPool::createInstance(pConfig);
 #endif
+
+    flxStartMark("core: audio interface");
 
     emit initializationProgressUpdate(30, tr("audio interface"));
     // Although m_pSoundManager is created here, m_pSoundManager->setupDevices()
@@ -552,6 +561,8 @@ void CoreServices::initialize() {
 #else
     m_pVCManager = nullptr;
 #endif
+
+    flxStartMark("core: decks");
 
     emit initializationProgressUpdate(40, tr("decks"));
     // Create the player manager. (long)
@@ -612,6 +623,8 @@ void CoreServices::initialize() {
             &PlayerInfo::currentPlayingDeckChanged,
             m_pScreensaverManager.get(),
             &ScreensaverManager::slotCurrentPlayingDeckChanged);
+
+    flxStartMark("core: library");
 
     emit initializationProgressUpdate(50, tr("library"));
     CoverArtCache::createInstance();
@@ -739,6 +752,8 @@ void CoreServices::initialize() {
         }
     }
 #endif
+
+    flxStartMark("core: controllers");
 
     emit initializationProgressUpdate(60, tr("controllers"));
     // Initialize controller sub-system,

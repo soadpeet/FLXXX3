@@ -1,3 +1,4 @@
+#include "util/flxstartmark.h"
 #include "qmlapplication.h"
 
 #include <QCoreApplication>
@@ -170,6 +171,17 @@ QmlApplication::QmlApplication(
 #endif
     QQuickStyle::setStyle("Basic");
 
+#if defined(FLXXX3) && defined(Q_OS_WIN)
+    // FLXXX3 (Windows): Qt's disk cache of compiled QML did not write to its default place, so
+    // the whole interface was compiled at every start (about 0.6 s). Kept next to the settings.
+    if (qEnvironmentVariableIsEmpty("QML_DISK_CACHE_PATH")) {
+        const QString cachePath =
+                QDir(m_pCoreServices->getSettings()->getSettingsPath()).filePath(QStringLiteral("qmlcache"));
+        QDir().mkpath(cachePath);
+        qputenv("QML_DISK_CACHE_PATH", QDir::toNativeSeparators(cachePath).toLocal8Bit());
+    }
+#endif
+
 #if defined(Q_OS_ANDROID)
     if (canWriteToExternalStorage()) {
         const QString externalQmlDir = QStringLiteral("/storage/emulated/0/Mixxx/qml");
@@ -197,7 +209,9 @@ QmlApplication::QmlApplication(
             mixxx::OverviewType::RGB);
     m_pWaveformOverviewType->forceSet(static_cast<double>(overviewType));
 
+    flxStartMark("loading main.qml");
     m_loadSucceeded = loadQml(m_mainFilePath);
+    flxStartMark("main.qml loaded");
     if (!m_loadSucceeded) {
         return;
     }
@@ -209,6 +223,7 @@ QmlApplication::QmlApplication(
             &QmlCoreServices::setInitializationProgress);
 
     m_pCoreServices->initialize();
+    flxStartMark("CoreServices initialized");
     app->installEventFilter(m_pCoreServices->getKeyboardEventFilter().get());
     registerImageProvider();
 
@@ -284,8 +299,10 @@ QmlApplication::QmlApplication(
 
     // FIXME: DlgPreferences has some initialization logic that must be executed
     // before the GUI is shown, at least for the effects system.
+    flxStartMark("preferences dialog");
     std::shared_ptr<QDialog> pDlgPreferences =
             m_pCoreServices->makeDlgPreferences();
+    flxStartMark("preferences dialog built");
     // Without this, QApplication will quit when the last QWidget QWindow is
     // closed because it does not take into account the window created by
     // the QQmlApplicationEngine.
@@ -396,10 +413,13 @@ QmlApplication::QmlApplication(
     });
     m_guiTickTimer.start(std::chrono::milliseconds(16));
 
+    flxStartMark("controllers");
     m_pCoreServices->getControllerManager()->setUpDevices();
+    flxStartMark("controllers set up");
 
     QmlCoreServices::instance()->setInitializationProgress(65, tr("skin"));
     QmlCoreServices::instance()->setReady();
+    flxStartMark("main window built (ready)");
 
     connect(&m_autoReload,
             &QmlAutoReload::triggered,
@@ -537,7 +557,16 @@ bool QmlApplication::loadQml(const QString& path) {
     m_pAppEngine->setUiLanguage(QLocale().name());
 
     m_autoReload.clear();
+#ifdef FLXXX3
+    // FLXXX3: the automatic reload of changed QML files only on request (environment variable
+    // FLXXX3_QML_AUTORELOAD=1). Its URL interceptor switches off Qt's disk cache of compiled QML,
+    // so every start compiled the whole interface again.
+    if (qEnvironmentVariableIntValue("FLXXX3_QML_AUTORELOAD") == 1) {
+        m_pAppEngine->addUrlInterceptor(&m_autoReload);
+    }
+#else
     m_pAppEngine->addUrlInterceptor(&m_autoReload);
+#endif
     m_pAppEngine->addImportPath(QStringLiteral(":/mixxx.org/imports"));
 
     registerImageProvider();
@@ -554,6 +583,22 @@ bool QmlApplication::loadQml(const QString& path) {
         auto* pWindow = qobject_cast<QQuickWindow*>(item);
         if (!pWindow) {
             continue;
+        }
+        if (qEnvironmentVariableIntValue("FLXXX3_START_TIMES") == 1) {
+            // Start time measuring: the first frames.
+            auto pFrames = std::make_shared<int>(0);
+            auto pFrameConnection = std::make_shared<QMetaObject::Connection>();
+            *pFrameConnection = connect(pWindow,
+                    &QQuickWindow::frameSwapped,
+                    this,
+                    [pFrames, pFrameConnection]() {
+                        ++*pFrames;
+                        const QByteArray label = "frame " + QByteArray::number(*pFrames);
+                        flxStartMark(label.constData());
+                        if (*pFrames >= 40) {
+                            QObject::disconnect(*pFrameConnection);
+                        }
+                    });
         }
 #ifdef FLXXX3
         // The graphics driver in the log: start problems on some devices depend on it.

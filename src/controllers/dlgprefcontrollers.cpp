@@ -117,6 +117,13 @@ void DlgPrefControllers::openLocalFile(const QString& file) {
 }
 
 void DlgPrefControllers::slotUpdate() {
+#ifdef FLXXX3
+    if (m_rescanPending) {
+        m_rescanPending = false;
+        destroyControllerWidgets();
+        setupControllerWidgets();
+    }
+#endif
 }
 
 void DlgPrefControllers::slotCancel() {
@@ -162,6 +169,12 @@ bool DlgPrefControllers::handleTreeItemClick(QTreeWidgetItem* clickedItem) {
 }
 
 void DlgPrefControllers::rescanControllers() {
+#ifdef FLXXX3
+    if (!m_pDlgPreferences->isVisible()) {
+        m_rescanPending = true;
+        return;
+    }
+#endif
     destroyControllerWidgets();
     setupControllerWidgets();
 }

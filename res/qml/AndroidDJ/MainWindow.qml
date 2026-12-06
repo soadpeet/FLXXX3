@@ -50,13 +50,23 @@ Item {
     readonly property bool playerMode: AdvSettings.playerMode
     // Computer: the DJ view is not drawn under the music player (the player can be
     // see-through there, Utility > Window > Transparency).
-    readonly property bool djCovered: root.playerMode && playerView.visible && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
+    readonly property bool djCovered: root.playerMode && playerLoader.visible && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
     onPlayerModeChanged: {
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
         if (Window.window && Window.window.setPlayerMode)
             Window.window.setPlayerMode(root.playerMode);
         // Back in the DJ mode: the library of the DJ screens closed, as before.
+        // The player the first time: built in the background.
+        if (root.playerMode && !root.playerWanted) {
+            root.playerAsync = true;
+            root.playerWanted = true;
+        }
         if (!root.playerMode) {
+            // The DJ view the first time: built in the background.
+            if (!root.djWanted) {
+                root.djAsync = true;
+                root.djWanted = true;
+            }
             browserIdle.stop();
             root.browserOpen = false;
         }
@@ -386,7 +396,26 @@ Item {
             lib.folderFilter = folders;
         lib.stickFilter = stick;
     }
+    // The library of the DJ view: in the PLAYER mode only built when a source of it is chosen
+    // (a USB stick); the one library of the player does not need it.
+    property bool browserWanted: root.djWanted
+    property var pendingSource: null
+    // A player without the one library (computer without rekordbox) shows the library of the
+    // DJ view; given a moment at the start, as the one library is known only after reading.
+    property bool browserGrace: false
+    readonly property bool playerNeedsBrowser: root.browserGrace && !!playerLoader.item && !playerLoader.item.pcSource
+    Timer {
+        interval: 3000
+        running: true
+        onTriggered: root.browserGrace = true
+    }
     function chooseSource(kind, title) {
+        if (!browser.item) {
+            // Built first, then chosen (onLoaded).
+            root.pendingSource = { kind: kind, title: title };
+            root.browserWanted = true;
+            return;
+        }
         root.chosenSource = kind;
         root.browserMode = "BROWSE";
         const lib = browser.item ? browser.item.library : null;
@@ -575,8 +604,9 @@ Item {
             return masterDeck;
         return deck % 2 === 1 ? deck + 1 : deck - 1;
     }
+    // The panel of a deck (null while the DJ view is not built).
     function deckPanelAt(i) {
-        return [deckPanel1, deckPanel2, deckPanel3, deckPanel4][i];
+        return djView.item ? djView.item.deckPanelAt(i) : null;
     }
 
     Rectangle {
@@ -808,33 +838,6 @@ Item {
             root.browserOpen = false;
         }
     }
-    DJ.TopBar {
-        opacity: root.djCovered ? 0 : 1
-        id: topBar
-
-        // PLAYER mode lies above: taps must not reach the DJ view (Qt hands taps to the
-        // tap handlers below a covering area too).
-        enabled: !root.playerMode
-
-        height: root.topHeight
-
-        anchors {
-            left: parent.left
-            right: parent.right
-            top: parent.top
-        }
-
-        activeButton: root.utilityOpen ? "UTILITY" : (root.browserOpen ? root.browserMode : "")
-
-        onButtonClicked: name => root.topButton(name)
-        onButtonLongPressed: name => {
-            if (root.cdjView && name !== "UTILITY") {
-                sidePicker.buttonName = name;
-                sidePicker.open();
-            }
-        }
-        onCloseRequested: quitDialog.open()
-    }
     // Width of the side buttons at the left and right edge of the waveforms.
     readonly property real sideButtonWidth: 48
     // CDJ view: the panel that is open over each waveform ("" / "LOOP" / "KEY" / "JUMP") and the
@@ -865,10 +868,8 @@ Item {
     // PLAY / PAUSE (button or controller) closes the windows of the side buttons: FILTER, Beat FX,
     // JOGWHEEL, BRIGHTNESS.
     function closeSideWindows() {
-        colorFxButton.closeWindow();
-        beatFxButton.closeWindow();
-        jogwheelMenu.closeWindow();
-        brightnessMenu.closeWindow();
+        if (djView.item)
+            djView.item.closeSideWindows();
     }
     Mixxx.ControlProxy { group: "[Channel1]"; key: "play"; onValueChanged: root.closeSideWindows() }
     Mixxx.ControlProxy { group: "[Channel2]"; key: "play"; onValueChanged: root.closeSideWindows() }
@@ -902,584 +903,77 @@ Item {
         return root.playerMode || root.utilityOpen || root.advancedOpen
                 || (root.browserOpen && (root.browserSide === 0 || root.browserSide === side));
     }
-    // Waveforms of both decks stacked on the left, FX panel on the right.
-    Item {
-        opacity: root.djCovered ? 0 : 1
-        id: waveArea
+    // The waveform zoom of each deck (two fingers on a waveform, ADVANCED SETTINGS).
+    Mixxx.ControlProxy { id: pinchZoom1; group: "[Channel1]"; key: "waveform_zoom" }
+    Mixxx.ControlProxy { id: pinchZoom2; group: "[Channel2]"; key: "waveform_zoom" }
+    Mixxx.ControlProxy { id: pinchZoom3; group: "[Channel3]"; key: "waveform_zoom" }
+    Mixxx.ControlProxy { id: pinchZoom4; group: "[Channel4]"; key: "waveform_zoom" }
 
-        enabled: !root.playerMode
+    // ---- the DJ view: built only when it is needed ----
+    // Started in the PLAYER mode: the DJ view (decks, waveforms, mixer panels, UTILITY,
+    // ADVANCED SETTINGS) is built the first time the DJ mode is chosen, not at the start. Once
+    // built it stays (switching back and forth is quick then).
+    property bool djWanted: !AdvSettings.playerMode
+    // Built in the background when it comes later (a running bar shows it).
+    property bool djAsync: false
+    Loader {
+        id: djView
 
-        // CDJ view with 4 decks: also over the lower deck panels (two fingers zoom there too).
-        height: root.cdjView && root.fourDecks ? root.cdjPanelHeight + 2 + root.waveformHeight * 2
-                                                : root.waveformHeight * 2
-        // CDJ view: lies over the gap of the deck panels.
-        z: root.cdjView ? 5 : 0
+        active: root.djWanted
+        anchors.fill: parent
+        asynchronous: root.djAsync
+        // UTILITY and ADVANCED SETTINGS lie over the library screens of the DJ view.
+        z: root.utilityOpen || root.advancedOpen ? 31 : 0
 
-        anchors {
-            left: parent.left
-            right: parent.right
-            top: topBar.bottom
-            topMargin: root.cdjView ? root.cdjTitleHeight + 2 : 0
-        }
+        onLoaded: console.warn("FLXXX3 start: DJ view built")
 
-        Repeater {
-            model: root.deckCount
-
-            Skin.WaveformDisplay {
-                required property int index
-
-                // No touches for the waveforms below UTILITY / ADVANCED SETTINGS.
-                enabled: !root.advancedOpen && !root.utilityOpen
-                // The waveform next to an open library redraws more slowly: browsing gets the time.
-                frameRateOverride: root.browserOpen ? 20 : 0
-                visible: !root.waveCovered(index)
-                group: "[Channel" + (index + 1) + "]"
-                // XDJ view: stacked, full width. CDJ view: side by side, full height.
-                height: (root.cdjView ? root.waveformHeight * 2 - root.cdjLoopStrip : root.xdjSlotHeight) - root.beatMatchReserved
-                width: root.waveWidth()
-                x: root.waveX(index)
-                y: root.waveY(index) + root.beatMatchReserved
-            }
-        }
-        // Beat-matching aid: strokes at the beats of the other deck above each waveform.
-        Repeater {
-            // CDJ view only: no strip objects (and no control connections) in the XDJ view.
-            model: root.cdjView ? root.deckCount : 0
-
-            DJ.BeatMatchStrip {
-                required property int index
-
-                group: "[Channel" + (index + 1) + "]"
-                isMaster: root.masterDeck === index + 1
-                leftInset: root.hasLeftButton(index) ? root.sideButtonWidth : 0
-                tagFont: Math.max(9, Math.round(root.width / 2 * 0.016))
-                visible: !root.waveCovered(index) && (isMaster ? ownActive : otherActive)
-                height: root.beatMatchHeight
-                mode: root.beatMatchMode
-                otherGroup: "[Channel" + root.beatMatchOther(index + 1) + "]"
-                width: root.waveWidth()
-                x: root.waveX(index)
-                y: root.waveY(index)
-            }
-        }
-        // CDJ view: the loop size chosen with BEAT LOOP at the bottom of each main waveform
-        // (orange while a loop runs).
-        Repeater {
-            model: root.cdjView ? root.deckCount : 0
-
-            Item {
-                id: loopLabel
-
-                required property int index
-
-                height: loopLabelText.implicitHeight
-                visible: !root.waveCovered(index) && loopLabelLoaded.value > 0
-                width: root.waveWidth()
-                x: root.waveX(index)
-                y: root.waveY(index) + root.waveformHeight * 2 - root.cdjLoopStrip + Math.round((root.cdjLoopStrip - height) / 2)
-
-                Mixxx.ControlProxy { id: loopLabelSize; group: "[Channel" + (loopLabel.index + 1) + "]"; key: "beatloop_size" }
-                Mixxx.ControlProxy { id: loopLabelEnabled; group: "[Channel" + (loopLabel.index + 1) + "]"; key: "loop_enabled" }
-                Mixxx.ControlProxy { id: loopLabelLoaded; group: "[Channel" + (loopLabel.index + 1) + "]"; key: "track_loaded" }
-                Text {
-                    id: loopLabelText
-
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    color: loopLabelEnabled.value > 0 ? "#ff9a2e" : "#9a9a9a"
-                    font.pixelSize: Math.max(11, Math.round(root.width / 2 * 0.02))
-                    text: loopLabelSize.value === 0.25 ? "1/4" : (loopLabelSize.value === 0.5 ? "1/2" : String(loopLabelSize.value))
-                }
-            }
-        }
-        // CDJ view: the panels of BEAT LOOP / KEY SHIFT / BEAT JUMP over the top of a waveform.
-        // XDJ view: only KEY SHIFT (arrow below the deck number), over the left half of the
-        // waveform of the deck.
-        Repeater {
-            model: root.deckCount
-
-            DJ.DeckPopup {
-                required property int index
-
-                group: "[Channel" + (index + 1) + "]"
-                height: Math.round(Math.min(root.waveformHeight * 0.5, root.cdjView ? root.waveformHeight : root.xdjSlotHeight))
-                keyCamelot: root.keyCamelot
-                // The panels are created after this popup: they may not exist yet at the start.
-                readonly property var panel: root.deckPanelAt(index)
-
-                keyText: panel && panel.track ? panel.track.keyText : ""
-                kind: root.popupOf(index + 1) || "LOOP"
-                shiftedKey: panel ? panel.shiftedKey : ((text, semitones) => text)
-                u: Math.round(root.cdjLayoutHeight / 14)
-                visible: (root.cdjView ? root.popupOf(index + 1) !== "" : root.popupOf(index + 1) === "KEY")
-                        && !root.waveCovered(index)
-                // The side buttons (FILTER / JOGWHEEL left, DELAY / BRIGHTNESS right) keep their room.
-                width: root.cdjHalfWidth - 1 - root.sideButtonWidth
-                x: root.cdjView ? root.waveX(index) + (root.hasLeftButton(index) ? root.sideButtonWidth : 0)
-                                : root.sideButtonWidth
-                y: root.waveY(index)
-                z: 6
-
-                onActivity: root.popupActivity(index + 1)
-            }
-        }
-        // Two fingers: spread = zoom in, pinch = zoom out. Only the deck whose waveform
-        // lies under the fingers when they touch down is zoomed.
-        PinchHandler {
-            id: pinch
-
-            property int deck: 0
-            property real startZoom: 3
-
-            enabled: !root.sideCovered(1) || !root.sideCovered(2)
-            maximumPointCount: 2
-            minimumPointCount: 2
-            target: null
-
-            property bool blocked: false
-
-            onActiveChanged: {
-                if (!active)
-                    return;
-                const p = centroid.position;
-                blocked = root.browserOpen && root.browserSide === (p.x < waveArea.width / 2 ? 1 : 2);
-                if (root.cdjView)
-                    deck = (p.x < waveArea.width / 2 ? 0 : 1) + (root.fourDecks && p.y >= root.cdjPanelHeight + 2 ? 2 : 0);
-                else
-                    deck = Math.max(0, Math.min(root.deckCount - 1, Math.floor(p.y / root.xdjSlotHeight)));
-                startZoom = [pinchZoom1, pinchZoom2, pinchZoom3, pinchZoom4][deck].value;
-            }
-            onActiveScaleChanged: {
-                if (!active || blocked)
-                    return;
-                // Smaller zoom value = more detail (like the zoom buttons).
-                const zoom = Math.max(AdvSettings.values.zoomMin, Math.min(AdvSettings.values.zoomMax, startZoom / activeScale));
-                [pinchZoom1, pinchZoom2, pinchZoom3, pinchZoom4][deck].value = zoom;
-            }
-        }
-        Mixxx.ControlProxy { id: pinchZoom1; group: "[Channel1]"; key: "waveform_zoom" }
-        Mixxx.ControlProxy { id: pinchZoom2; group: "[Channel2]"; key: "waveform_zoom" }
-        Mixxx.ControlProxy { id: pinchZoom3; group: "[Channel3]"; key: "waveform_zoom" }
-        Mixxx.ControlProxy { id: pinchZoom4; group: "[Channel4]"; key: "waveform_zoom" }
+        source: "DJView.qml"
     }
-    // Color FX: the name of the selected one stands vertically at the left edge
-    // of the upper waveform; tapping it opens the list.
-    DJ.ColorFxButton {
-        opacity: root.djCovered ? 0 : 1
-        id: colorFxButton
-
-        enabled: !root.sideCovered(1)
-        height: root.sideButtonHeight
-        width: Math.max(28, Math.round(root.width * 0.034))
-        z: 20
-
-        anchors {
-            left: parent.left
-            top: waveArea.top
-        }
-    }
-    // JOGWHEEL: below the Color FX button, on the lower waveform.
+    // Switching to the DJ mode the first time: a running bar while the DJ view is built.
     Rectangle {
-        // While its window is open: orange frame and tint (like the chosen button of the top bar).
-        border.color: jogwheelMenu.opened ? "#ff6a3d" : (jogTap.pressed ? "#1f8fe0" : "#4a4a4a")
-        border.width: jogwheelMenu.opened ? 2 : 1
-        color: jogwheelMenu.opened ? "#3a2016" : (jogTap.pressed ? "#3a3a3a" : "#202020")
-        height: root.sideButtonHeight
-        // solid: the waveform behind must not shine through
-        enabled: !root.sideCovered(1)
-        opacity: root.djCovered ? 0 : 1.0
-        width: Math.max(28, Math.round(root.width * 0.034))
-        z: 20
-
-        anchors {
-            left: parent.left
-            top: waveArea.top
-            topMargin: root.sideButtonPerDeck ? root.waveY(2) : root.waveformHeight
-        }
+        color: "#101014"
+        visible: !root.playerMode && djView.status !== Loader.Ready
+        anchors.fill: parent
+        z: 40
 
         Text {
+            id: djLoadingText
+
             anchors.centerIn: parent
-            color: "#c0c0c0"
-            elide: Text.ElideRight
-            font.bold: true
-            // Smaller on low screens (phones), so that the whole word fits.
-            font.pixelSize: Math.round(Math.min(parent.width * 0.5, (parent.height - 8) / (text.length * 0.66)))
-            horizontalAlignment: Text.AlignHCenter
-            rotation: -90
-            text: "JOGWHEEL"
-            width: parent.height - 8
+            color: "#c8c8d0"
+            font.pixelSize: Math.max(14, Math.round(Math.min(root.width, root.height) * 0.03))
+            text: "Loading the DJ view …"
         }
-        // MouseArea, not TapHandler: the tap must not reach the waveform below.
-        MouseArea {
-            id: jogTap
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: djLoadingText.bottom
+            anchors.topMargin: djLoadingText.font.pixelSize
+            clip: true
+            color: Qt.rgba(1, 1, 1, 0.1)
+            height: 3
+            radius: 1.5
+            width: Math.round(root.width * 0.3)
 
-            anchors.fill: parent
-            preventStealing: true
+            Rectangle {
+                id: djLoadingBar
 
-            onClicked: jogwheelMenu.openWindow()
-            onWheel: wheel => wheel.accepted = true
-        }
-    }
-    // The window lies next to the JOGWHEEL button (left edge of the lower waveform), as high
-    // as the waveform (it must not cover the hotcues).
-    DJ.JogwheelMenu {
-        opacity: root.djCovered ? 0 : 1
-        id: jogwheelMenu
-
-        height: root.waveformHeight
-        width: Math.round(Math.min(root.width * 0.46, 540))
-        x: Math.max(28, Math.round(root.width * 0.034))
-        y: waveArea.y + (root.sideButtonPerDeck ? root.waveY(2) : root.waveformHeight)
-    }
-    // BRIGHTNESS: below the Beat FX button, on the lower waveform (right edge).
-    Rectangle {
-        // While its window is open: orange frame and tint (like the chosen button of the top bar).
-        border.color: brightnessMenu.opened ? "#ff6a3d" : (brightnessTap.pressed ? "#1f8fe0" : "#4a4a4a")
-        border.width: brightnessMenu.opened ? 2 : 1
-        color: brightnessMenu.opened ? "#3a2016" : (brightnessTap.pressed ? "#3a3a3a" : "#202020")
-        height: root.sideButtonHeight
-        // solid: the waveform behind must not shine through
-        enabled: !root.sideCovered(2)
-        opacity: root.djCovered ? 0 : 1.0
-        width: Math.max(28, Math.round(root.width * 0.034))
-        z: 20
-
-        anchors {
-            right: parent.right
-            top: waveArea.top
-            topMargin: root.sideButtonPerDeck ? root.waveY(3) : root.waveformHeight
-        }
-
-        Text {
-            anchors.centerIn: parent
-            color: "#c0c0c0"
-            elide: Text.ElideRight
-            font.bold: true
-            // Smaller on low screens (phones), so that the whole word fits.
-            font.pixelSize: Math.round(Math.min(parent.width * 0.5, (parent.height - 8) / (text.length * 0.66)))
-            horizontalAlignment: Text.AlignHCenter
-            rotation: -90
-            text: "BRIGHTNESS"
-            width: parent.height - 8
-        }
-        // MouseArea, not TapHandler: the tap must not reach the waveform below.
-        MouseArea {
-            id: brightnessTap
-
-            anchors.fill: parent
-            preventStealing: true
-
-            onClicked: brightnessMenu.openWindow()
-            onWheel: wheel => wheel.accepted = true
-        }
-    }
-    // The window lies next to the BRIGHTNESS button.
-    DJ.BrightnessMenu {
-        opacity: root.djCovered ? 0 : 1
-        id: brightnessMenu
-
-        height: root.waveformHeight
-        width: Math.round(Math.min(root.width * 0.36, 420))
-        x: root.width - width - Math.max(28, Math.round(root.width * 0.034))
-        y: waveArea.y + (root.sideButtonPerDeck ? root.waveY(3) : root.waveformHeight)
-    }
-    DJ.FxPresetBand {
-        opacity: root.djCovered ? 0 : 1
-        enabled: !root.sideCovered(1) && !root.sideCovered(2)
-        height: root.hotcueHeight
-        visible: root.fxPresetMode
-
-        // XDJ view: below the waveforms; CDJ view: at the bottom edge of the screen.
-        y: root.cdjView ? root.height - height : waveArea.y + waveArea.height + 2
-
-        anchors {
-            left: parent.left
-            right: parent.right
-        }
-    }
-    // Beat FX: the name of the selected one stands vertically at the right edge
-    // of the upper waveform; the window with the settings lies over the button.
-    DJ.BeatFxButton {
-        opacity: root.djCovered ? 0 : 1
-        id: beatFxButton
-
-        enabled: !root.sideCovered(2)
-        height: root.sideButtonHeight
-        panelHeight: root.waveformHeight * 2
-        panelWidth: Math.round(root.width * 0.2)
-        presetMode: root.fxPresetMode
-        width: Math.max(28, Math.round(root.width * 0.034))
-        z: 20
-
-        onPresetModeRequested: mode => root.fxPresetMode = mode
-
-        anchors {
-            right: parent.right
-            top: waveArea.top
-        }
-    }
-    // Hotcues of both decks in one row each (A..H side by side).
-    Row {
-        opacity: root.djCovered ? 0 : 1
-        id: hotcueBand
-
-        enabled: !root.playerMode
-
-        height: root.hotcueHeight
-        spacing: 2
-        visible: !root.fxPresetMode && !root.xdjFour
-
-        y: root.cdjView ? root.height - height : waveArea.y + waveArea.height + 2
-
-        anchors {
-            left: parent.left
-            right: parent.right
-        }
-
-        Repeater {
-            model: root.deckCount
-
-            Row {
-                id: deckHotcues
-
-                required property int index
-
-                // By its place on the screen (4 decks: 1 2 left, 3 4 right).
-                enabled: !root.sideCovered(deckHotcues.x + deckHotcues.width / 2 < root.width / 2 ? 1 : 2)
+                color: "#ff7a1a"
                 height: parent.height
-                spacing: 2
-                width: (parent.width - 2 * (root.deckCount - 1)) / root.deckCount
+                radius: 1.5
+                width: parent.width * 0.3
 
-                Repeater {
-                    model: 8
+                SequentialAnimation on x {
+                    loops: Animation.Infinite
+                    running: djLoadingBar.parent.parent.visible
 
-                    DJ.HotcueCell {
-                        required property int index
-
-                        group: "[Channel" + (deckHotcues.index + 1) + "]"
-                        height: deckHotcues.height
-                        hotcueNumber: index + 1
-                        width: (deckHotcues.width - deckHotcues.spacing * 7) / 8
+                    NumberAnimation {
+                        duration: 900
+                        easing.type: Easing.InOutQuad
+                        from: -djLoadingBar.width
+                        to: djLoadingBar.parent.width
                     }
                 }
             }
-        }
-    }
-    Grid {
-        opacity: root.djCovered ? 0 : 1
-        id: deckRow
-
-        enabled: !root.playerMode
-
-        // XDJ view: from below the hotcues to the bottom edge. CDJ view: tall panels from the
-        // top bar to the hotcues; the waveforms lie over their middle part. 4 decks: 2 x 2
-        // (1 2 / 3 4), each panel half as high.
-        readonly property real panelHeight: root.fourDecks ? (height - topPadding - rowSpacing) / 2 : height
-
-        columns: 2
-        height: root.cdjView ? (root.fourDecks ? root.cdjPanelHeight * 2 + 2 : root.cdjPanelHeight)
-                             : root.xdjFour ? root.height - (waveArea.y + waveArea.height + 2) - 2
-                                            : root.height - (hotcueBand.y + hotcueBand.height + 2) - 2
-        columnSpacing: 2
-        // XDJ view with 4 decks: room for the hotcue row above each panel.
-        rowSpacing: root.xdjFour ? 2 + root.xdjFourHotcueHeight + 2 : 2
-        topPadding: root.xdjFour ? root.xdjFourHotcueHeight + 2 : 0
-
-        anchors {
-            left: parent.left
-            right: parent.right
-            top: root.cdjView ? topBar.bottom : (root.xdjFour ? waveArea.bottom : hotcueBand.bottom)
-            topMargin: 2
-        }
-
-        DJ.DeckPanel {
-            id: deckPanel1
-
-            enabled: !root.waveCovered(0)
-            accent: "#27a8e0"
-            cdjGap: root.cdjView ? root.cdjGap : 0
-            cdjLowerHeight: root.cdjLowerHeight
-            deckNumber: 1
-            controllerActive: root.fourDecks && root.loadOpensLibrary &&
-                    (deckLeft.value === 1 || deckRight.value === 1)
-            openPopup: root.popup1
-            group: "[Channel1]"
-            height: deckRow.panelHeight
-            layoutHeight: root.cdjView ? root.cdjLayoutHeight : height
-            keyCamelot: root.keyCamelot
-            isMaster: root.masterDeck === 1
-            quantizeBeat: root.quantizeBeat
-            showRemain: root.showRemain
-            width: (parent.width - 2) / 2
-
-            onInfoRequested: root.infoDeck = 1
-            onMasterRequested: root.setMaster(1)
-            onPopupRequested: kind => root.togglePopup(1, kind)
-            onTimeModeToggled: root.showRemain = !root.showRemain
-        }
-        DJ.DeckPanel {
-            id: deckPanel2
-
-            enabled: !root.waveCovered(1)
-            accent: "#e0a027"
-            cdjGap: root.cdjView ? root.cdjGap : 0
-            cdjLowerHeight: root.cdjLowerHeight
-            deckNumber: 2
-            controllerActive: root.fourDecks && root.loadOpensLibrary &&
-                    (deckLeft.value === 2 || deckRight.value === 2)
-            openPopup: root.popup2
-            group: "[Channel2]"
-            height: deckRow.panelHeight
-            layoutHeight: root.cdjView ? root.cdjLayoutHeight : height
-            isMaster: root.masterDeck === 2
-            keyCamelot: root.keyCamelot
-            quantizeBeat: root.quantizeBeat
-            showRemain: root.showRemain
-            width: (parent.width - 2) / 2
-
-            onInfoRequested: root.infoDeck = 2
-            onMasterRequested: root.setMaster(2)
-            onPopupRequested: kind => root.togglePopup(2, kind)
-            onTimeModeToggled: root.showRemain = !root.showRemain
-        }
-        DJ.DeckPanel {
-            id: deckPanel3
-
-            enabled: !root.waveCovered(2)
-            accent: "#3ccf6e"
-            cdjGap: root.cdjView ? root.cdjGap : 0
-            cdjLowerHeight: root.cdjLowerHeight
-            deckNumber: 3
-            controllerActive: root.fourDecks && root.loadOpensLibrary &&
-                    (deckLeft.value === 3 || deckRight.value === 3)
-            openPopup: root.popup3
-            group: "[Channel3]"
-            height: deckRow.panelHeight
-            layoutHeight: root.cdjView ? root.cdjLayoutHeight : height
-            isMaster: root.masterDeck === 3
-            keyCamelot: root.keyCamelot
-            quantizeBeat: root.quantizeBeat
-            showRemain: root.showRemain
-            visible: root.fourDecks
-            width: (parent.width - 2) / 2
-
-            onInfoRequested: root.infoDeck = 3
-            onMasterRequested: root.setMaster(3)
-            onPopupRequested: kind => root.togglePopup(3, kind)
-            onTimeModeToggled: root.showRemain = !root.showRemain
-        }
-        DJ.DeckPanel {
-            id: deckPanel4
-
-            enabled: !root.waveCovered(3)
-            accent: "#e0506e"
-            cdjGap: root.cdjView ? root.cdjGap : 0
-            cdjLowerHeight: root.cdjLowerHeight
-            deckNumber: 4
-            controllerActive: root.fourDecks && root.loadOpensLibrary &&
-                    (deckLeft.value === 4 || deckRight.value === 4)
-            openPopup: root.popup4
-            group: "[Channel4]"
-            height: deckRow.panelHeight
-            layoutHeight: root.cdjView ? root.cdjLayoutHeight : height
-            isMaster: root.masterDeck === 4
-            keyCamelot: root.keyCamelot
-            quantizeBeat: root.quantizeBeat
-            showRemain: root.showRemain
-            visible: root.fourDecks
-            width: (parent.width - 2) / 2
-
-            onInfoRequested: root.infoDeck = 4
-            onMasterRequested: root.setMaster(4)
-            onPopupRequested: kind => root.togglePopup(4, kind)
-            onTimeModeToggled: root.showRemain = !root.showRemain
-        }
-    }
-    // XDJ view with 4 decks: the hotcues A..H of each deck right above its panel.
-    Repeater {
-        model: root.xdjFour && !root.fxPresetMode ? 4 : 0
-
-        Row {
-            id: deckHotcueRow
-            opacity: root.djCovered ? 0 : 1
-
-            required property int index
-
-            enabled: !root.waveCovered(deckHotcueRow.index)
-            height: root.xdjFourHotcueHeight
-            spacing: 2
-            width: (deckRow.width - 2) / 2
-            x: deckRow.x + (index % 2) * (width + 2)
-            y: deckRow.y + Math.floor(index / 2) * (root.xdjFourHotcueHeight + 2 + deckRow.panelHeight + 2)
-
-            Repeater {
-                model: 8
-
-                DJ.HotcueCell {
-                    required property int index
-
-                    group: "[Channel" + (deckHotcueRow.index + 1) + "]"
-                    height: deckHotcueRow.height
-                    hotcueNumber: index + 1
-                    width: (deckHotcueRow.width - deckHotcueRow.spacing * 7) / 8
-                }
-            }
-        }
-    }
-    DJ.UtilityMenu {
-        opacity: root.djCovered ? 0 : 1
-        id: utilityMenu
-
-        autoCue: root.autoCue
-        beatMatchMode: root.beatMatchMode
-        cdjView: root.cdjView
-        fourDecks: root.fourDecks
-        keyCamelot: root.keyCamelot
-        matchKeys: root.matchKeys
-        quantizeBeat: root.quantizeBeat
-        showRemain: root.showRemain
-        visible: root.utilityOpen
-        // Above the side buttons (z 20) of the waveforms.
-        z: 30
-
-        onAutoCueSelected: on => root.autoCue = on
-        onCdjViewSelected: on => root.cdjView = on
-        onFourDecksSelected: on => root.fourDecks = on
-        onBeatMatchModeSelected: mode => root.beatMatchMode = mode
-        onKeyCamelotSelected: camelot => root.keyCamelot = camelot
-        onMatchKeysSelected: on => root.matchKeys = on
-        onQuantizeBeatSelected: beat => root.quantizeBeat = beat
-        onShowRemainSelected: remain => root.showRemain = remain
-        onAdvancedRequested: root.advancedOpen = true
-        onPlayerModeRequested: on => {
-            root.utilityOpen = false;
-            AdvSettings.playerMode = on;
-        }
-        onPrepModeRequested: {
-            root.utilityOpen = false;
-            AdvSettings.playerMode = true;
-            AdvSettings.prepMode = true;
-        }
-
-        anchors {
-            bottom: parent.bottom
-            left: parent.left
-            right: parent.right
-            top: topBar.bottom
-        }
-    }
-    // ADVANCED SETTINGS (from UTILITY): over the utility menu.
-    DJ.AdvancedSettings {
-        opacity: root.djCovered ? 0 : 1
-        visible: root.advancedOpen
-        z: 35
-
-        onCloseRequested: root.advancedOpen = false
-
-        anchors {
-            bottom: parent.bottom
-            left: parent.left
-            right: parent.right
-            top: topBar.bottom
         }
     }
     // Library overlay, created only while it is open.
@@ -1497,7 +991,8 @@ Item {
             bottom: parent.bottom
             left: root.browserSide === 2 ? parent.horizontalCenter : parent.left
             right: root.browserSide === 1 ? parent.horizontalCenter : parent.right
-            top: topBar.bottom
+            top: parent.top
+            topMargin: root.topHeight
         }
 
         chosenSource: root.chosenSource
@@ -1508,8 +1003,9 @@ Item {
         id: browser
 
         // Created right away (asynchronously) so that the first turn of the
-        // controller's BROWSE knob does not wait for the library to be built.
-        active: true
+        // controller's BROWSE knob does not wait for the library to be built. PLAYER mode: only
+        // when a source of it is wanted (USB stick).
+        active: root.browserWanted || root.djWanted || root.playerNeedsBrowser
         asynchronous: true
         visible: root.browserOpen && root.browserMode !== "SOURCE" && !root.playerMode
         // Above the side buttons (z 20) of the waveforms.
@@ -1521,42 +1017,82 @@ Item {
             bottom: parent.bottom
             left: root.browserSide === 2 ? parent.horizontalCenter : parent.left
             right: root.browserSide === 1 ? parent.horizontalCenter : parent.right
-            top: topBar.bottom
+            top: parent.top
+            topMargin: root.topHeight
         }
 
-        sourceComponent: Rectangle {
-            property alias library: lib
-
-            color: "#101010"
-
-            // Blocks touches for the main window below (BEAT FX etc.).
-            MouseArea {
-                acceptedButtons: Qt.AllButtons
-                anchors.fill: parent
-                preventStealing: true
-                onWheel: wheel => wheel.accepted = true
-            }
-            Skin.Library {
-                id: lib
-
-                anchors.fill: parent
-                keyCamelot: root.keyCamelot
-                matchKeyId: root.matchKeyId
-                scrollEnabled: root.browserOpen
+        onLoaded: {
+            console.warn("FLXXX3 start: library of the DJ view built");
+            if (root.pendingSource) {
+                const p = root.pendingSource;
+                root.pendingSource = null;
+                root.chooseSource(p.kind, p.title);
             }
         }
+        source: "BrowserPanel.qml"
     }
 
-    // PLAYER mode: the music player over everything (also over the top bar).
-    DJ.PlayerView {
-        id: playerView
+    // PLAYER mode: the music player over everything (also over the top bar). Built only when
+    // it is needed (started in the DJ mode: the first time the PLAYER mode is chosen).
+    property bool playerWanted: AdvSettings.playerMode
+    property bool playerAsync: false
+    Loader {
+        id: playerLoader
 
+        active: root.playerWanted
         anchors.fill: parent
-        host: root
-        lib: browser.item ? browser.item.library : null
-        prep: AdvSettings.prepMode
-        visible: root.playerMode && !!browser.item
+        asynchronous: root.playerAsync
+        // The one library (music folders + rekordbox) does not need the library of the DJ view;
+        // a USB stick or the own folders as source do.
+        visible: root.playerMode && !!item && (!!browser.item || item.pcSource)
         z: 500
+
+        onVisibleChanged: if (visible) console.warn("FLXXX3 start: player shown")
+
+        // Given as a file: as a type here it was compiled at every start, also in the DJ mode.
+        Component.onCompleted: setSource("PlayerView.qml", { host: root, lib: null, prep: AdvSettings.prepMode })
+        onLoaded: {
+            item.lib = Qt.binding(() => browser.item ? browser.item.library : null);
+            item.prep = Qt.binding(() => AdvSettings.prepMode);
+            console.warn("FLXXX3 start: player built");
+        }
+    }
+    // Switching to the PLAYER mode the first time: a running bar while the player is built.
+    Rectangle {
+        color: "#000000"
+        visible: root.playerMode && !playerLoader.visible
+        anchors.fill: parent
+        z: 499
+
+        Rectangle {
+            anchors.centerIn: parent
+            clip: true
+            color: Qt.rgba(1, 1, 1, 0.1)
+            height: 3
+            radius: 1.5
+            width: Math.round(root.width * 0.3)
+
+            Rectangle {
+                id: playerLoadingBar
+
+                color: "#ff7a1a"
+                height: parent.height
+                radius: 1.5
+                width: parent.width * 0.3
+
+                SequentialAnimation on x {
+                    loops: Animation.Infinite
+                    running: playerLoadingBar.parent.parent.visible
+
+                    NumberAnimation {
+                        duration: 900
+                        easing.type: Easing.InOutQuad
+                        from: -playerLoadingBar.width
+                        to: playerLoadingBar.parent.width
+                    }
+                }
+            }
+        }
     }
 
     // While a dialog, menu or picker is open (all of them live in the overlay), nothing below
@@ -1706,8 +1242,8 @@ Item {
     Keys.onBackPressed: event => {
         event.accepted = true;
         // PLAYER mode: one step back in the player (its own question before closing).
-        if (root.playerMode)
-            playerView.backPressed();
+        if (root.playerMode && playerLoader.item)
+            playerLoader.item.backPressed();
         else
             quitDialog.open();
     }
@@ -1796,7 +1332,7 @@ Item {
         focus: true
         id: infoPopup
 
-        readonly property var panel: root.infoDeck >= 1 ? root.deckPanelAt(root.infoDeck - 1) : deckPanel1
+        readonly property var panel: root.deckPanelAt(Math.max(0, root.infoDeck - 1))
         readonly property var info: panel && panel.track ? panel.track : null
 
         anchors.centerIn: parent

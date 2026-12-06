@@ -138,8 +138,14 @@ void MixxxApplication::setNotifyWarningThreshold(int threshold) {
 bool MixxxApplication::notify(QObject* pTarget, QEvent* pEvent) {
     PerformanceTimer time;
 
+    const char* targetClass = nullptr;
+    QString targetName;
     if (m_isDeveloper) {
         time.start();
+        if (pTarget) {
+            targetClass = pTarget->metaObject()->className();
+            targetName = pTarget->objectName();
+        }
     }
 
     bool ret = QApplication::notify(pTarget, pEvent);
@@ -158,6 +164,9 @@ bool MixxxApplication::notify(QObject* pTarget, QEvent* pEvent) {
         // FLXXX3: pTarget can be dangling after any event (e.g. a QML item deleted by
         // the event), so it is never dereferenced here: only its address is printed.
         debug << static_cast<void*>(pTarget);
+        if (targetClass) {
+            debug << targetClass << targetName;
+        }
         debug << "took"
               << time.elapsed().debugMillisWithUnit();
     }

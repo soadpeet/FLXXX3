@@ -238,7 +238,7 @@ Rectangle {
     // Phone: also one library (the tracks of the computer found here and the files of the
     // phone the computer does not know); a USB stick can still be opened as its own source.
     readonly property bool oneLibrary: root.desktop ? Mixxx.PcSync.playlistsEditable : true
-    property bool pcSource: !root.desktop || (Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0)
+    property bool pcSource: !root.desktop || root.oneLibrary || (Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0)
     onOneLibraryChanged: {
         if (root.oneLibrary && !root.pcSource)
             root.pcSource = true;

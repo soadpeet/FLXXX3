@@ -39,6 +39,7 @@
 #include "sources/soundsourceproxy.h"
 #include "util/cmdlineargs.h"
 #include "util/console.h"
+#include "util/flxstartmark.h"
 #include "util/logging.h"
 #include "util/sandbox.h"
 #include "util/versionstore.h"
@@ -68,7 +69,9 @@ int runMixxx(MixxxApplication* pApp, const CmdlineArgs& args) {
     CmdlineArgs::Instance().parseForUserFeedback();
 
     int exitCode;
+    flxStartMark("runMixxx");
     auto pCoreServices = std::make_shared<mixxx::CoreServices>(args, pApp);
+    flxStartMark("CoreServices constructed");
 #ifdef MIXXX_USE_QML
     QString mainQmlFilePath;
     bool loadQml = args.isQml();
@@ -96,6 +99,7 @@ int runMixxx(MixxxApplication* pApp, const CmdlineArgs& args) {
         if (!qmlApplication.isReady()) {
             exitCode = kFatalErrorOnStartupExitCode;
         } else {
+            flxStartMark("event loop");
             exitCode = pApp->exec();
         }
     } else
@@ -221,6 +225,7 @@ Java_org_qtproject_qt_android_QtNativeAccessibility_accessibilitySupported(JNIEn
 #endif
 
 int main(int argc, char * argv[]) {
+    flxStartMark("main entered");
     Console console;
 
     // These need to be set early on (not sure how early) in order to trigger
@@ -291,6 +296,7 @@ int main(int argc, char * argv[]) {
 #endif
 
     MixxxApplication app(argc, argv);
+    flxStartMark("application created");
 
 #if defined(Q_OS_WIN)
     // The Mixxx style is based on Qt's WindowsVista style

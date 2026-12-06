@@ -61,6 +61,11 @@ class DlgPrefControllers : public DlgPreferencePage, public Ui::DlgPrefControlle
     QTreeWidgetItem* m_pControllersRootItem;
     QList<DlgPrefController*> m_controllerPages;
     QList<QTreeWidgetItem*> m_controllerTreeItems;
+#ifdef FLXXX3
+    // The controller list changed while the preferences were not open: the pages are built
+    // when they open (slotUpdate), not at each change (about a second at every start).
+    bool m_rescanPending = false;
+#endif
 
     const parented_ptr<ControlProxy> m_pNumDecks;
     const parented_ptr<ControlProxy> m_pNumSamplers;

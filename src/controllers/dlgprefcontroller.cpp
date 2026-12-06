@@ -220,11 +220,15 @@ DlgPrefController::DlgPrefController(
         m_ui.labelHidUsage->setVisible(true);
         m_ui.labelHidUsageValue->setVisible(true);
 
+#ifndef FLXXX3
         // Create HID report tabs
+        // (FLXXX3: not built. The dialog is never shown there, and the report tables of every HID
+        // device of the computer cost about a second at each start.)
         m_hidReportTabsManager =
                 std::make_unique<ControllerHidReportTabsManager>(
                         m_ui.controllerTabs, hidController);
         m_hidReportTabsManager->createReportTypeTabs();
+#endif
     } else
 #endif
     {

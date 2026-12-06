@@ -130,6 +130,9 @@ ApplicationWindow {
     Connections {
         target: Mixxx.Core
         function onReadyChanged() {
+            // Start time: when the core is ready, the window content is built (log).
+            if (Mixxx.Core.ready)
+                console.warn("FLXXX3 start: core ready");
             root.updateVisibility();
         }
     }
@@ -149,29 +152,22 @@ ApplicationWindow {
         anchors.fill: parent
 
         active: Mixxx.Core.ready
-        asynchronous: true
+        // Built in one go: asynchronously Qt builds it in small slices per frame, which made the
+        // start much slower (only the start screen is visible meanwhile anyway).
+        asynchronous: false
         onStatusChanged: {
+            if (status === Loader.Ready)
+                console.warn("FLXXX3 start: main window built");
             if (status === Loader.Error) {
                 console.error("Failed to load the Mixxx main window")
                 Qt.quit()
             }
         }
         // FLXXX3 (Android and Windows) uses the single-view touch UI (res/qml/AndroidDJ).
-        sourceComponent: Mixxx.Product.ui ? androidMainWindow : desktopMainWindow
-        Component {
-            id: desktopMainWindow
-
-            MainWindow {
-                applicationWindow: root
-            }
-        }
-        Component {
-            id: androidMainWindow
-
-            AndroidDJ.MainWindow {
-                applicationWindow: root
-            }
-        }
+        // Given as a file (not as a type in this file): otherwise both main windows with all
+        // their parts were compiled before the start window could show.
+        Component.onCompleted: setSource(Mixxx.Product.ui ? "AndroidDJ/MainWindow.qml" : "MainWindow.qml",
+                                         { applicationWindow: root })
     }
     Rectangle {
         id: splash
