@@ -452,7 +452,7 @@ Popup {
                     visible: !dialog.player.desktop
                     action: "source"
                     hint: dialog.player.sourceName() || "No source"
-                    text: "Choose source"
+                    text: "Source"
                 }
                 // Computer: the music folders are chosen in the sidebar (Source).
                 ActionRow {

@@ -229,6 +229,21 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
     loadLibrary();
     loadChanges();
     if (!serverAvailable()) {
+        // The files of this device that the computer does not know are not saved: found
+        // again a moment after the start (the library of the phone is open then).
+        auto* pStartMatch = new QTimer(this);
+        pStartMatch->setInterval(1500);
+        connect(pStartMatch, &QTimer::timeout, this, [this, pStartMatch]() {
+            Library* pLibrary = QmlLibraryProxy::get();
+            if (!pLibrary || !pLibrary->trackCollectionManager() ||
+                    !pLibrary->trackCollectionManager()->internalCollection()) {
+                return; // not open yet: next try
+            }
+            pStartMatch->stop();
+            pStartMatch->deleteLater();
+            rematch();
+        });
+        pStartMatch->start();
         // The phone talks to the computer only while it is connected ("Connect to PC"), not
         // all the time.
         m_pPingTimer = new QTimer(this);
@@ -1502,9 +1517,6 @@ void QmlPcSyncProxy::unpair() {
 }
 
 void QmlPcSyncProxy::rematch() {
-    if (m_library.isEmpty()) {
-        return;
-    }
     match();
     saveLibrary();
     emit libraryChanged();
@@ -1513,9 +1525,19 @@ void QmlPcSyncProxy::rematch() {
 // Finds the tracks of the computer among the files of the phone.
 void QmlPcSyncProxy::match() {
     m_matches.clear();
+    m_phoneOnly = QJsonArray();
     m_matched = 0;
     m_ambiguous = 0;
     m_missing = 0;
+    // Files taken out of FLXXX3 (library check): not in the library, not matched.
+    QSet<QString> hidden;
+    for (const QJsonValue& value :
+            readJsonFile(settingsFile(kHiddenFilesFile)).value(QStringLiteral("files")).toArray()) {
+        hidden.insert(value.toString());
+    }
+    // The files of the music folders with what the phone knows of them (for the tracks the
+    // computer does not know).
+    QList<QJsonObject> folderFiles;
 
     struct Local {
         QString path;
@@ -1549,15 +1571,39 @@ void QmlPcSyncProxy::match() {
         query.setForwardOnly(true);
         if (query.exec(QStringLiteral(
                     "SELECT library.artist, library.title, library.duration, "
-                    "track_locations.location FROM library JOIN track_locations "
-                    "ON library.location = track_locations.id "
+                    "track_locations.location, library.album, library.genre, library.bpm, "
+                    "library.key, library.rating, library.comment FROM library JOIN "
+                    "track_locations ON library.location = track_locations.id "
                     "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
                     "AND COALESCE(track_locations.fs_deleted, 0) = 0"))) {
             while (query.next()) {
+                const QString path = query.value(3).toString();
+                if (hidden.contains(RekordboxFeature::localKey(path))) {
+                    continue;
+                }
                 addLocal(query.value(0).toString(),
                         query.value(1).toString(),
                         query.value(2).toDouble(),
-                        query.value(3).toString());
+                        path);
+                QJsonObject track;
+                const QString title = query.value(1).toString();
+                track.insert(QStringLiteral("id"), QStringLiteral("ph:") + path);
+                track.insert(QStringLiteral("title"),
+                        title.isEmpty() ? QFileInfo(path).completeBaseName() : title);
+                track.insert(QStringLiteral("artist"), query.value(0).toString());
+                track.insert(QStringLiteral("album"), query.value(4).toString());
+                track.insert(QStringLiteral("genre"), query.value(5).toString());
+                track.insert(QStringLiteral("duration"),
+                        static_cast<qint64>(std::lround(query.value(2).toDouble())));
+                track.insert(QStringLiteral("bpm"), query.value(6).toDouble());
+                track.insert(QStringLiteral("key"), query.value(7).toString());
+                track.insert(QStringLiteral("rating"), std::clamp(query.value(8).toInt(), 0, 5));
+                track.insert(QStringLiteral("comment"), query.value(9).toString());
+                track.insert(QStringLiteral("path"), path);
+                track.insert(QStringLiteral("file"), QFileInfo(path).fileName());
+                track.insert(QStringLiteral("own"), true);
+                track.insert(QStringLiteral("phone"), true);
+                folderFiles.append(track);
             }
         } else {
             kLogger.warning() << "Local tracks cannot be read" << query.lastError().text();
@@ -1609,6 +1655,7 @@ void QmlPcSyncProxy::match() {
         kLogger.warning() << "Example of a computer name:"
                           << normalized(QFileInfo(file).completeBaseName()) << file;
     }
+    QSet<QString> usedPaths;
     for (const QJsonValue& value : tracks) {
         const QJsonObject track = value.toObject();
         const QString id = track.value(QStringLiteral("id")).toString();
@@ -1630,6 +1677,7 @@ void QmlPcSyncProxy::match() {
             if (!paths.contains(local.path)) {
                 paths.append(local.path);
             }
+            usedPaths.insert(local.path);
         }
         if (paths.size() == 1) {
             match.insert(QStringLiteral("url"), QUrl::fromLocalFile(paths.first()).toString());
@@ -1645,8 +1693,17 @@ void QmlPcSyncProxy::match() {
         }
         m_matches.insert(id, match);
     }
+    // Phone: the files of the music folders the computer does not know are in the library
+    // too (like the own tracks of FLXXX3 on the computer).
+    if (!serverAvailable()) {
+        for (const QJsonObject& track : std::as_const(folderFiles)) {
+            if (!usedPaths.contains(track.value(QStringLiteral("path")).toString())) {
+                m_phoneOnly.append(track);
+            }
+        }
+    }
     kLogger.warning() << "Matched" << m_matched << "ambiguous" << m_ambiguous << "missing"
-                      << m_missing;
+                      << m_missing << "only on this device" << m_phoneOnly.size();
 }
 
 QVariantList QmlPcSyncProxy::playlistTree() const {
@@ -1728,6 +1785,15 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         track.insert(QStringLiteral("match"),
                 match.value(QStringLiteral("match"), QStringLiteral("missing")).toString());
         list.append(track);
+    }
+    if (path.isEmpty()) {
+        for (const QJsonValue& value : std::as_const(m_phoneOnly)) {
+            QVariantMap track = value.toObject().toVariantMap();
+            track.insert(QStringLiteral("url"),
+                    QUrl::fromLocalFile(track.value(QStringLiteral("path")).toString()).toString());
+            track.insert(QStringLiteral("match"), QStringLiteral("own"));
+            list.append(track);
+        }
     }
     return list;
 }
@@ -2147,6 +2213,45 @@ QVariantList QmlPcSyncProxy::missingFiles() const {
 
 QVariantList QmlPcSyncProxy::checkList(const QString& kind) const {
     QVariantList list;
+    if (!serverAvailable()) {
+        // Phone: "missing" = tracks of the computer that are not on this device, "own" =
+        // files of this device the computer does not know; "outside" does not exist here.
+        if (kind == QLatin1String("missing")) {
+            for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+                const QJsonObject track = value.toObject();
+                const QString id = track.value(QStringLiteral("id")).toString();
+                if (track.value(QStringLiteral("outside")).toBool() ||
+                        m_matches.value(id).value(QStringLiteral("match")).toString() !=
+                                QLatin1String("missing")) {
+                    continue;
+                }
+                QVariantMap entry;
+                entry.insert(QStringLiteral("title"), track.value(QStringLiteral("title")).toString());
+                entry.insert(QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString());
+                entry.insert(QStringLiteral("path"), track.value(QStringLiteral("path")).toString());
+                entry.insert(QStringLiteral("id"), id);
+                entry.insert(QStringLiteral("rekordbox"), !track.value(QStringLiteral("own")).toBool());
+                list.append(entry);
+            }
+        } else if (kind == QLatin1String("own")) {
+            for (const QJsonValue& value : std::as_const(m_phoneOnly)) {
+                const QJsonObject track = value.toObject();
+                QVariantMap entry;
+                entry.insert(QStringLiteral("title"), track.value(QStringLiteral("title")).toString());
+                entry.insert(QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString());
+                entry.insert(QStringLiteral("path"), track.value(QStringLiteral("path")).toString());
+                entry.insert(QStringLiteral("id"), track.value(QStringLiteral("id")).toString());
+                entry.insert(QStringLiteral("rekordbox"), false);
+                list.append(entry);
+            }
+        }
+        std::sort(list.begin(), list.end(), [](const QVariant& a, const QVariant& b) {
+            return a.toMap().value(QStringLiteral("path")).toString().compare(
+                           b.toMap().value(QStringLiteral("path")).toString(),
+                           Qt::CaseInsensitive) < 0;
+        });
+        return list;
+    }
     // Not in rekordbox: is a file of the same name in rekordbox somewhere else (a copy)?
     QHash<QString, QString> rekordboxByName;
     if (kind == QLatin1String("own")) {
@@ -2216,7 +2321,38 @@ QVariantList QmlPcSyncProxy::duplicates() const {
     };
     QList<File> files;
     QSet<QString> seenPaths;
-    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+    if (!serverAvailable()) {
+        // Phone: the files of this device (the found tracks of the computer and the own ones).
+        for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+            const QJsonObject track = value.toObject();
+            const QString url = m_matches.value(track.value(QStringLiteral("id")).toString())
+                                        .value(QStringLiteral("url"))
+                                        .toString();
+            const QString path = url.isEmpty() ? QString() : QUrl(url).toLocalFile();
+            if (path.isEmpty() || seenPaths.contains(path) || !QFileInfo::exists(path)) {
+                continue;
+            }
+            seenPaths.insert(path);
+            files.append({path,
+                    track.value(QStringLiteral("title")).toString(),
+                    track.value(QStringLiteral("artist")).toString(),
+                    !track.value(QStringLiteral("own")).toBool()});
+        }
+        for (const QJsonValue& value : std::as_const(m_phoneOnly)) {
+            const QJsonObject track = value.toObject();
+            const QString path = track.value(QStringLiteral("path")).toString();
+            if (path.isEmpty() || seenPaths.contains(path)) {
+                continue;
+            }
+            seenPaths.insert(path);
+            files.append({path,
+                    track.value(QStringLiteral("title")).toString(),
+                    track.value(QStringLiteral("artist")).toString(),
+                    false});
+        }
+    }
+    for (const QJsonValue& value : serverAvailable() ? m_library.value(QStringLiteral("tracks")).toArray()
+                                                     : QJsonArray()) {
         const QJsonObject track = value.toObject();
         const QString path = track.value(QStringLiteral("path")).toString();
         // Only the music folders of FLXXX3 (not rekordbox tracks elsewhere on the disk).
@@ -2397,11 +2533,16 @@ QString QmlPcSyncProxy::removeFiles(const QStringList& pathsOrUrls, bool fromDis
             continue;
         }
         if (fromDisk && QFileInfo::exists(path)) {
-            // Into the recycle bin (it can be brought back from there).
             QFile file(path);
-            if (!file.moveToTrash()) {
-                kLogger.warning() << "File cannot be moved to the recycle bin:" << path
-                                  << file.errorString();
+#ifdef __ANDROID__
+            // Phone: there is no recycle bin, the file is deleted.
+            const bool done = file.remove();
+#else
+            // Into the recycle bin (it can be brought back from there).
+            const bool done = file.moveToTrash();
+#endif
+            if (!done) {
+                kLogger.warning() << "File cannot be removed:" << path << file.errorString();
                 errors.append(QDir::toNativeSeparators(path) + QStringLiteral(": ") +
                         file.errorString());
                 continue;
@@ -2419,14 +2560,20 @@ QString QmlPcSyncProxy::removeFiles(const QStringList& pathsOrUrls, bool fromDis
         root.insert(QStringLiteral("files"), files);
         writeJsonFile(filePath, root);
         // Read again at once (also when master.db did not change), once for all files.
-        m_dbStamp = 0;
-        m_foldersStamp = 0;
-        loadLocalCollection();
+        if (serverAvailable()) {
+            m_dbStamp = 0;
+            m_foldersStamp = 0;
+            loadLocalCollection();
+        } else {
+            rematch();
+        }
     }
     if (errors.isEmpty()) {
         return QString();
     }
-    return QStringLiteral("Not moved to the recycle bin:\n") + errors.join(QLatin1Char('\n'));
+    return (serverAvailable() ? QStringLiteral("Not moved to the recycle bin:\n")
+                              : QStringLiteral("Not deleted:\n")) +
+            errors.join(QLatin1Char('\n'));
 }
 
 void QmlPcSyncProxy::revealFile(const QString& pathOrUrl) const {

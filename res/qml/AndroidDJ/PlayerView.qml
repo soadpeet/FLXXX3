@@ -235,8 +235,10 @@ Rectangle {
     // only tracks that are here; a playlist shows all of its tracks, the missing ones dimmed.
     // Computer with rekordbox: always the one library (music folders of FLXXX3 with what
     // rekordbox knows about the files, and the rekordbox playlists); no source to choose.
-    readonly property bool oneLibrary: root.desktop && Mixxx.PcSync.playlistsEditable
-    property bool pcSource: Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0
+    // Phone: also one library (the tracks of the computer found here and the files of the
+    // phone the computer does not know); a USB stick can still be opened as its own source.
+    readonly property bool oneLibrary: root.desktop ? Mixxx.PcSync.playlistsEditable : true
+    property bool pcSource: !root.desktop || (Mixxx.Config.androidSetting("player_pc_source", "0") === "1" && Mixxx.PcSync.trackCount > 0)
     onOneLibraryChanged: {
         if (root.oneLibrary && !root.pcSource)
             root.pcSource = true;
@@ -300,8 +302,9 @@ Rectangle {
         if (!info)
             return "";
         root.listRevision;
+        // Tracks only FLXXX3 knows ("fx:" computer, "ph:" phone) are not in rekordbox.
         if (info.match !== undefined && info.id)
-            return String(info.id);
+            return /^(fx|ph):/.test(String(info.id)) ? "" : String(info.id);
         return Mixxx.PcSync.trackIdForUrl(String(info.url || ""));
     }
     // Text about playlist changes not yet in rekordbox ("" when there are none).
@@ -510,8 +513,16 @@ Rectangle {
         repeat: true
         running: root.treeDrag !== null && root.treeScroll !== 0
         onTriggered: {
-            const max = Math.max(0, sideFlick.contentHeight - sideFlick.height);
-            sideFlick.contentY = Math.max(0, Math.min(max, sideFlick.contentY + root.treeScroll * root.u * 0.4));
+            if (root.desktop) {
+                const max = Math.max(0, sideFlick.contentHeight - sideFlick.height);
+                sideFlick.contentY = Math.max(0, Math.min(max, sideFlick.contentY + root.treeScroll * root.u * 0.4));
+                return;
+            }
+            // Phone: the list of playlists.
+            const top = entryView.originY - entryView.topMargin;
+            const bottom = Math.max(top, entryView.originY + entryView.contentHeight + entryView.bottomMargin - entryView.height);
+            entryView.contentY = Math.max(top, Math.min(bottom, entryView.contentY + root.treeScroll * root.u * 0.5));
+            entryDragTick.restart();
         }
     }
     property string treeDropId: ""
@@ -554,9 +565,38 @@ Rectangle {
             root.clearTreeDrop();
             return;
         }
+        root.setTreeDrop(target, p.y - target.y);
+    }
+    // Phone: dragging a playlist or folder in the list (held, then moved).
+    property var entryDragRow: null
+    property point entryDragPoint: Qt.point(0, 0)
+    function updateEntryDrop(row, mx, my) {
+        root.entryDragRow = row;
+        const p = row.mapToItem(entryView, mx, my);
+        root.entryDragPoint = Qt.point(mx, my);
+        const edge = root.u * 2.5;
+        root.treeScroll = p.y > entryView.height - entryView.bottomMargin - edge ? 1 : (p.y < edge ? -1 : 0);
+        const target = entryView.itemAt(entryView.width / 2, p.y + entryView.contentY);
+        if (!target || !target.isTreeRow || p.y < 0 || p.y > entryView.height) {
+            root.clearTreeDrop();
+            return;
+        }
+        root.setTreeDrop(target, p.y + entryView.contentY - target.y);
+    }
+    Timer {
+        // While the list scrolls under a held finger: the target again.
+        id: entryDragTick
+
+        interval: 1
+        onTriggered: {
+            if (root.entryDragRow && root.treeDrag)
+                root.updateEntryDrop(root.entryDragRow, root.entryDragPoint.x, root.entryDragPoint.y);
+        }
+    }
+    // The target row `target`, `y` from its top: before, after or into it.
+    function setTreeDrop(target, y) {
         const t = target.modelData;
         const drag = root.treeDrag;
-        const y = p.y - target.y;
         const h = target.height;
         let mode;
         if (t.isFolder)
@@ -599,6 +639,7 @@ Rectangle {
                 root.toggleFolder("pc:" + root.treeDropParent);
         }
         root.treeDrag = null;
+        root.entryDragRow = null;
         root.treeScroll = 0;
         root.clearTreeDrop();
     }
@@ -615,15 +656,6 @@ Rectangle {
             const next = i >= 0 && i + 1 < entry.siblings.length ? entry.siblings[i + 1] : "";
             nameDialog.ask(mode, entry.parentId || "", "", "", "", next);
         }
-    }
-    // One place up (-1) or down (+1) within its folder.
-    function movePlaylistStep(entry, step) {
-        const list = entry.siblings || [];
-        const i = list.indexOf(entry.id);
-        if (i < 0 || i + step < 0 || i + step >= list.length)
-            return;
-        const before = step < 0 ? list[i - 1] : (i + 2 < list.length ? list[i + 2] : "");
-        Mixxx.PcSync.movePlaylist(entry.id, entry.parentId || "", before);
     }
     function toggleFolder(key) {
         const open = Object.assign({}, root.openFolders);
@@ -765,6 +797,13 @@ Rectangle {
     function showAllTracks() {
         if (root.lib.playlistOpen)
             root.host.chooseSource(root.host.chosenSource, root.lib.sourceTitle);
+    }
+    // The open list back to its first row.
+    function scrollToTop() {
+        [entryView, trackView, pcTrackView, queueView, checkList].forEach(v => {
+            if (v.visible)
+                v.positionViewAtBeginning();
+        });
     }
     function selectTab(id) {
         if (id === "history" || id === "queue" || id === "check" || root.pcSource) {
@@ -915,6 +954,15 @@ Rectangle {
             folderDialog.close();
             quitDialog.close();
             sourceMenu.close();
+        } else if (checkMenu.opened || checkDetails.opened || removeDialog.opened || trackMenu.opened || infoDialog.opened) {
+            checkMenu.close();
+            checkDetails.close();
+            removeDialog.close();
+            trackMenu.close();
+            infoDialog.close();
+        } else if (root.checkTab && !root.nowPlayingOpen) {
+            // The library check: back to the library.
+            root.selectTab("tracks");
         } else if (root.nowPlayingOpen && nowPlaying.infoOpen) {
             nowPlaying.infoOpen = false;
         } else if (root.nowPlayingOpen) {
@@ -1201,7 +1249,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || movePicker.opened || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
+        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
@@ -1982,10 +2030,17 @@ Rectangle {
                 color: parent.active ? "#111111" : "#c9c9d1"
                 font.pixelSize: Math.round(root.f * 0.85)
                 font.weight: parent.active ? Font.DemiBold : Font.Normal
-                text: parent.modelData.t
+                // How many songs (All Tracks, Queue, History).
+                text: parent.modelData.t + (root.sideCount(parent.modelData.id) !== "" ? "  " + root.sideCount(parent.modelData.id) : "")
             }
             TapHandler {
-                onTapped: root.selectTab(parent.modelData.id)
+                // Tapped again: back to the top of the list.
+                onTapped: {
+                    if (parent.active && !root.searchOpen && root.detail === "" && root.pcStack.length === 0 && root.pcPlaylist === "" && root.pcValue === "")
+                        root.scrollToTop();
+                    else
+                        root.selectTab(parent.modelData.id);
+                }
                 // Hold: which sections are shown.
                 onLongPressed: root.openMenuAt(sectionMenu, null, 0, 0)
             }
@@ -2020,10 +2075,11 @@ Rectangle {
             color: root.textDim
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
-            text: (root.sourceName() || "No source") + "  ·  " + (root.checkTab ? Mixxx.PcSync.trackCount + " tracks in rekordbox, " + Mixxx.PcSync.matchedCount + " found on the disk" : root.queueTab ? (root.queue.length - root.queueStart) + " tracks" : root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
+            text: (root.sourceName() || "No source") + "  ·  " + (root.checkTab ? (root.desktop ? Mixxx.PcSync.trackCount + " tracks in rekordbox, " + Mixxx.PcSync.matchedCount + " found on the disk"
+                                 : Mixxx.PcSync.trackCount + " tracks of the PC, " + Mixxx.PcSync.matchedCount + " found on this " + root.deviceName().toLowerCase()) : root.queueTab ? (root.queue.length - root.queueStart) + " tracks" : root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
         }
         TapHandler {
-            onTapped: sourceMenu.open()
+            onTapped: root.oneLibrary ? folderDialog.openList() : sourceMenu.open()
         }
     }
 
@@ -2272,7 +2328,8 @@ Rectangle {
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
-        interactive: !root.desktop
+        // Phone: not while a playlist is dragged (it scrolls at the edges then).
+        interactive: !root.desktop && !root.treeDrag
         model: root.entries
         visible: !root.showTracks && !root.specialTab
 
@@ -2322,8 +2379,21 @@ Rectangle {
             readonly property bool listLike: !folderLike && pcList
             // Inside an open folder: further right.
             readonly property real indent: (modelData.depth || 0) * Math.round(root.lu * 1.6)
+            // Phone: playlists and folders of rekordbox can be moved (hold, then drag).
+            readonly property bool isTreeRow: root.pcSource && root.tab === "playlists" && !root.searchOpen && !!modelData.id
+            readonly property string dropMode: root.treeDropId === modelData.id && modelData.id ? root.treeDropMode : ""
+            readonly property bool beingDragged: !!root.treeDrag && root.treeDrag.id === modelData.id
+            // Held: lifted; a move then drags it, letting go opens its menu.
+            property bool held: false
+            property bool dragged: false
+            property point holdPos: Qt.point(0, 0)
 
-            color: entryTap.pressed ? "#24242c" : (pcFolder ? Qt.rgba(1, 1, 1, 0.035) : "transparent")
+            border.color: root.accent
+            border.width: dropMode === "into" || held ? 1 : 0
+            color: dropMode === "into" ? Qt.rgba(1, 0.48, 0.1, 0.22) : held ? "#2c2c36" : entryTap.pressed ? "#24242c" : (pcFolder ? Qt.rgba(1, 1, 1, 0.035) : "transparent")
+            opacity: beingDragged ? 0.45 : 1
+            scale: held && !dragged ? 1.02 : 1
+            z: held ? 2 : 0
             height: Math.round(root.lu * 3.4)
             width: ListView.view.width
 
@@ -2450,14 +2520,64 @@ Rectangle {
                     visible: text !== ""
                 }
             }
-            TapHandler {
+            // Drop marks: a line above / below.
+            Rectangle {
+                color: root.accent
+                height: Math.max(2, Math.round(root.u * 0.12))
+                visible: entryRow.dropMode === "before" || entryRow.dropMode === "after"
+                width: parent.width
+                y: entryRow.dropMode === "before" ? 0 : parent.height - height
+            }
+            // Tap: open. Hold: lifted; move = drag it (playlists, folders), let go = its menu.
+            MouseArea {
                 id: entryTap
 
-                onTapped: root.openEntry(parent.modelData)
-                // Phone: holding a playlist or folder of the rekordbox library: its menu.
-                onLongPressed: {
-                    if (root.playlistEditable(parent.modelData))
-                        playlistActions.openFor(parent.modelData);
+                anchors.fill: parent
+                pressAndHoldInterval: 450
+                // Once held, the list does not take the finger away (it scrolls at the edges).
+                preventStealing: entryRow.held
+
+                onPressAndHold: mouse => {
+                    entryRow.held = true;
+                    entryRow.dragged = false;
+                    entryRow.holdPos = Qt.point(mouse.x, mouse.y);
+                }
+                onPositionChanged: mouse => {
+                    if (!entryRow.held)
+                        return;
+                    if (!entryRow.dragged) {
+                        if (!entryRow.isTreeRow || !root.playlistEditable(entryRow.modelData))
+                            return;
+                        if (Math.abs(mouse.x - entryRow.holdPos.x) + Math.abs(mouse.y - entryRow.holdPos.y) < root.u * 0.7)
+                            return;
+                        entryRow.dragged = true;
+                        root.treeDrag = entryRow.modelData;
+                    }
+                    root.updateEntryDrop(entryRow, mouse.x, mouse.y);
+                }
+                onReleased: {
+                    const wasHeld = entryRow.held;
+                    const wasDragged = entryRow.dragged;
+                    entryRow.held = false;
+                    entryRow.dragged = false;
+                    if (wasDragged)
+                        root.finishTreeDrag();
+                    else if (wasHeld && root.playlistEditable(entryRow.modelData))
+                        playlistActions.openFor(entryRow.modelData);
+                }
+                onCanceled: {
+                    entryRow.held = false;
+                    if (entryRow.dragged) {
+                        entryRow.dragged = false;
+                        root.treeDrag = null;
+                        root.entryDragRow = null;
+                        root.treeScroll = 0;
+                        root.clearTreeDrop();
+                    }
+                }
+                onClicked: {
+                    if (!entryRow.held)
+                        root.openEntry(entryRow.modelData);
                 }
             }
             // Computer: a right click on a playlist or folder: its menu.
@@ -3161,7 +3281,8 @@ Rectangle {
         // A box to tick, then title, artist and (the most room) the path.
         readonly property var cols: {
             const w = checkList.width;
-            const b = Math.round(root.lu * 2.2);
+            // Phone: a wider box (it is tapped with a finger).
+            const b = Math.round(root.lu * (root.desktop ? 2.2 : 3.0));
             const t = Math.round((w - b) * 0.25);
             const a = Math.round((w - b) * 0.17);
             return { box: b, title: t, artist: a, path: Math.max(0, w - b - t - a) };
@@ -3179,14 +3300,16 @@ Rectangle {
         }
 
         // The three lists, like the tabs of the library.
-        Row {
+        Flow {
             id: checkKinds
 
             spacing: Math.round(root.u * 0.45)
+            width: parent.width - Math.round(root.u * 0.4)
             x: Math.round(root.u * 0.4)
 
             Repeater {
-                model: [{ id: "missing", t: "Missing files" }, { id: "outside", t: "Outside the music folders" }, { id: "own", t: "Not in rekordbox" }, { id: "dupes", t: "Duplicates" }]
+                model: root.desktop ? [{ id: "missing", t: "Missing files" }, { id: "outside", t: "Outside the music folders" }, { id: "own", t: "Not in rekordbox" }, { id: "dupes", t: "Duplicates" }]
+                                    : [{ id: "missing", t: "Not on this " + root.deviceName().toLowerCase() }, { id: "own", t: "Not on the PC" }, { id: "dupes", t: "Duplicates" }]
 
                 Rectangle {
                     id: kindChip
@@ -3224,7 +3347,13 @@ Rectangle {
                     }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: root.checkKind = kindChip.modelData.id
+                        // Tapped again: back to the top of the list.
+                        onClicked: {
+                            if (kindChip.active)
+                                checkList.positionViewAtBeginning();
+                            else
+                                root.checkKind = kindChip.modelData.id;
+                        }
                     }
                 }
             }
@@ -3234,7 +3363,11 @@ Rectangle {
 
             color: root.textDim
             font.pixelSize: Math.round(root.f * 0.72)
-            text: (root.checkKind === "missing" ? "rekordbox knows these tracks, but the file is not on the disk any more. They can be deleted from rekordbox."
+            text: !root.desktop ? (root.checkKind === "missing" ? "Tracks of the PC that are not on this " + root.deviceName().toLowerCase() + " (or not found). Copy them into a music folder to have them here."
+                                  : root.checkKind === "own" ? "Files of your music folders the PC does not know (or not since the last Connect to PC)."
+                                  : "Tracks that are on this " + root.deviceName().toLowerCase() + " more than once: the same file name or the same artist and title. Orange: the PC knows the file.")
+                                  + (root.checkKind === "missing" ? "   Tap: the whole path." : "   Box: tick.  Tap: the whole path.  Hold: play, delete.")
+                : (root.checkKind === "missing" ? "rekordbox knows these tracks, but the file is not on the disk any more. They can be deleted from rekordbox."
                 : root.checkKind === "outside" ? "In rekordbox and on the disk, but outside your music folders: they show only in playlists."
                 : root.checkKind === "own" ? "In your music folders, but not in rekordbox: FLXXX3 analyses them itself. Orange: a copy of a file rekordbox has in another folder."
                 : "Tracks that are in your music folders more than once: the same file name or the same artist and title. Orange: the file is in rekordbox.")
@@ -3253,7 +3386,8 @@ Rectangle {
 
             spacing: Math.round(root.u * 0.45)
             x: Math.round(root.u * 0.4)
-            visible: checkView.shown.length > 0
+            // Phone: tracks that are not here cannot be deleted from here.
+            visible: checkView.shown.length > 0 && (root.desktop || root.checkKind !== "missing")
 
             anchors.top: checkHint.bottom
             anchors.topMargin: Math.round(root.u * 0.6)
@@ -3286,7 +3420,8 @@ Rectangle {
         Item {
             id: checkHeader
 
-            height: Math.round(root.lu * 2.2)
+            height: root.desktop ? Math.round(root.lu * 2.2) : 0
+            visible: root.desktop
             width: checkList.width
 
             anchors.top: checkTools.visible ? checkTools.bottom : checkHint.bottom
@@ -3317,9 +3452,10 @@ Rectangle {
         ListView {
             id: checkList
 
-            bottomMargin: root.u
+            bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
             clip: true
-            interactive: false
+            // Phone: scrolls by touch; computer: wheel and scroll bar.
+            interactive: !root.desktop
             model: checkView.shown
 
             anchors {
@@ -3345,9 +3481,13 @@ Rectangle {
                 readonly property bool isGroup: modelData.type === "group"
                 readonly property bool isFile: modelData.type === "file"
                 readonly property bool ticked: !isGroup && !!root.checkSel[root.checkKey(modelData)]
+                // Phone: tracks that are not here can only be looked at.
+                readonly property bool canTick: !isGroup && (root.desktop || root.checkKind !== "missing")
+                // Phone: two lines (title and artist, then the path).
+                readonly property bool twoLines: !root.desktop
 
                 color: isGroup ? Qt.rgba(1, 1, 1, 0.07) : root.rowColor(false, checkHover.hovered, index, ticked)
-                height: Math.round(root.lu * (other !== "" ? 3.6 : 2.4))
+                height: Math.round(root.lu * (twoLines ? (other !== "" ? 4.4 : 3.6) : (other !== "" ? 3.6 : 2.4)))
                 radius: Math.round(root.lu * 0.3)
                 width: ListView.view.width
 
@@ -3363,7 +3503,7 @@ Rectangle {
                     color: checkRow.ticked ? root.accent : "transparent"
                     height: Math.round(root.lu * 1.05)
                     radius: Math.round(height * 0.22)
-                    visible: !checkRow.isGroup
+                    visible: checkRow.canTick
                     width: height
                     x: Math.round((checkView.cols.box - width) / 2) + (checkRow.isFile ? Math.round(root.u * 0.5) : 0)
 
@@ -3380,15 +3520,16 @@ Rectangle {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: checkRow.twoLines && !checkRow.isFile ? -Math.round(root.lu * 0.6) : 0
                     color: checkRow.isFile ? (checkRow.modelData.rekordbox ? root.accent : root.textDim) : "#f2f2f5"
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.lf * (checkRow.isFile ? 0.72 : 0.78))
                     font.weight: checkRow.isGroup ? Font.DemiBold : Font.Normal
                     leftPadding: Math.round(root.u * (checkRow.isFile ? 1.2 : 0.6))
                     rightPadding: Math.round(root.u * 0.5)
-                    text: checkRow.isFile ? (checkRow.modelData.rekordbox ? "in rekordbox" : "only in the folder") + "  ·  " + (checkRow.modelData.size / 1048576).toFixed(1) + " MB"
-                                          : (checkRow.modelData.title || "")
-                    width: checkView.cols.title + (checkRow.isGroup ? checkView.cols.box : 0)
+                    text: checkRow.isFile ? (checkRow.modelData.rekordbox ? (root.desktop ? "in rekordbox" : "the PC knows it") : "only in the folder") + "  ·  " + (checkRow.modelData.size / 1048576).toFixed(1) + " MB"
+                                          : (checkRow.modelData.title || "") + (checkRow.twoLines && checkRow.modelData.artist ? "  ·  " + checkRow.modelData.artist : "")
+                    width: checkRow.twoLines ? (checkRow.isFile ? checkView.cols.title + checkView.cols.artist : checkRow.width - x) : checkView.cols.title + (checkRow.isGroup ? checkView.cols.box : 0)
                     x: checkRow.isGroup ? 0 : checkView.cols.box
                 }
                 Text {
@@ -3399,6 +3540,7 @@ Rectangle {
                     leftPadding: Math.round(root.u * 0.6)
                     rightPadding: Math.round(root.u * 0.5)
                     text: checkRow.isFile ? "" : (checkRow.modelData.artist || "")
+                    visible: !checkRow.twoLines
                     width: checkView.cols.artist
                     x: checkView.cols.box + checkView.cols.title
                 }
@@ -3406,9 +3548,10 @@ Rectangle {
                     id: pathColumn
 
                     anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: checkRow.twoLines && !checkRow.isFile ? Math.round(root.lu * (checkRow.other !== "" ? 0.9 : 0.6)) : 0
                     spacing: Math.round(root.lu * 0.15)
-                    width: checkView.cols.path
-                    x: checkView.cols.box + checkView.cols.title + checkView.cols.artist
+                    width: checkRow.twoLines && !checkRow.isFile ? checkRow.width - x : checkView.cols.path
+                    x: checkRow.twoLines && !checkRow.isFile ? (checkRow.isGroup ? 0 : checkView.cols.box) : checkView.cols.box + checkView.cols.title + checkView.cols.artist
 
                     Text {
                         id: pathText
@@ -3434,14 +3577,15 @@ Rectangle {
                 }
                 // The whole path when it does not fit.
                 ToolTip {
+                    enabled: root.desktop
                     delay: 600
                     text: (checkRow.modelData.path || "") + (checkRow.other !== "" ? "\nrekordbox: " + checkRow.other : "")
-                    visible: checkHover.hovered && !checkRow.isGroup && !root.popupOpen && (pathText.truncated || checkRow.other !== "")
+                    visible: root.desktop && checkHover.hovered && !checkRow.isGroup && !root.popupOpen && (pathText.truncated || checkRow.other !== "")
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
                     onDoubleTapped: {
-                        if (checkRow.isGroup)
+                        if (checkRow.isGroup || !root.desktop)
                             return;
                         // The first click of it ticked the row: undo that.
                         root.checkToggle(checkRow.modelData);
@@ -3450,12 +3594,25 @@ Rectangle {
                         else
                             root.playCheck(checkRow.modelData);
                     }
-                    onSingleTapped: root.checkToggle(checkRow.modelData)
+                    onSingleTapped: eventPoint => {
+                        // Phone: the box ticks, the rest of the row shows the whole path.
+                        if (!root.desktop && !checkRow.isGroup && !(checkRow.canTick && eventPoint.position.x < checkView.cols.box + root.u * (checkRow.isFile ? 0.9 : 0.4))) {
+                            checkDetails.openFor(checkRow.modelData);
+                            return;
+                        }
+                        if (checkRow.canTick)
+                            root.checkToggle(checkRow.modelData);
+                    }
+                    // Phone: holding a row opens its menu.
+                    onLongPressed: {
+                        if (!root.desktop && checkRow.canTick)
+                            checkMenu.openFor(checkRow.modelData, null, 0, 0);
+                    }
                 }
                 // Drag onto the player bar: loaded (nothing loaded) or into the queue.
                 DragHandler {
                     acceptedButtons: Qt.LeftButton
-                    enabled: !checkRow.isGroup && root.checkKind !== "missing" && !!checkRow.modelData.path
+                    enabled: root.desktop && !checkRow.isGroup && root.checkKind !== "missing" && !!checkRow.modelData.path
                     target: null
                     onActiveChanged: {
                         const info = root.checkInfo(checkRow.modelData);
@@ -3481,7 +3638,9 @@ Rectangle {
                 anchors.centerIn: parent
                 color: root.textDim
                 font.pixelSize: Math.round(root.lf * 0.9)
-                text: root.checkKind === "missing" ? "No file is missing." : (root.checkKind === "outside" ? "All rekordbox tracks are in your music folders." : root.checkKind === "own" ? "Every track of your music folders is in rekordbox." : "No track is there twice.")
+                text: !root.desktop && Mixxx.PcSync.trackCount === 0 && root.checkKind !== "dupes" ? "Connect to PC first: then FLXXX3 knows the tracks of the PC."
+                    : !root.desktop ? (root.checkKind === "missing" ? "All tracks of the PC are here." : root.checkKind === "own" ? "The PC knows every file here." : "No track is there twice.")
+                    : root.checkKind === "missing" ? "No file is missing." : (root.checkKind === "outside" ? "All rekordbox tracks are in your music folders." : root.checkKind === "own" ? "Every track of your music folders is in rekordbox." : "No track is there twice.")
                 visible: checkList.count === 0
             }
         }
@@ -4706,7 +4865,10 @@ Rectangle {
             quitDialog.open();
         } else if (a === "source") {
             settingsDialog.close();
-            sourceMenu.open();
+            if (root.oneLibrary)
+                folderDialog.openList();
+            else
+                sourceMenu.open();
         }
     }
     Popup {
@@ -4813,12 +4975,14 @@ Rectangle {
 
         property string text: ""
         property bool main: false
+        // Phone, three buttons: below each other, as wide as the dialog.
+        property bool full: false
         signal clicked
 
-        color: main ? (buttonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (buttonTap.pressed ? "#33333d" : "transparent")
+        color: main ? (buttonTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (buttonTap.pressed ? "#33333d" : (full ? Qt.rgba(1, 1, 1, 0.06) : "transparent"))
         height: Math.round(root.u * 2.4)
         radius: height / 2
-        width: buttonText.implicitWidth + Math.round(root.u * 2)
+        width: full && parent ? parent.width : buttonText.implicitWidth + Math.round(root.u * 2)
 
         Text {
             id: buttonText
@@ -5090,35 +5254,6 @@ Rectangle {
                 }
             }
             MenuRow {
-                readonly property var list: playlistActions.entry ? (playlistActions.entry.siblings || []) : []
-
-                text: "Move up"
-                // Computer: drag it in the sidebar instead.
-                visible: !root.desktop && !!playlistActions.entry && list.indexOf(playlistActions.entry.id) > 0
-                onClicked: {
-                    playlistActions.close();
-                    root.movePlaylistStep(playlistActions.entry, -1);
-                }
-            }
-            MenuRow {
-                readonly property var list: playlistActions.entry ? (playlistActions.entry.siblings || []) : []
-
-                text: "Move down"
-                visible: !root.desktop && !!playlistActions.entry && list.indexOf(playlistActions.entry.id) >= 0 && list.indexOf(playlistActions.entry.id) < list.length - 1
-                onClicked: {
-                    playlistActions.close();
-                    root.movePlaylistStep(playlistActions.entry, 1);
-                }
-            }
-            MenuRow {
-                text: "Move to folder …"
-                visible: !root.desktop && !!playlistActions.entry
-                onClicked: {
-                    playlistActions.close();
-                    movePicker.openFor(playlistActions.entry);
-                }
-            }
-            MenuRow {
                 danger: true
                 text: "Delete"
                 visible: !!playlistActions.entry
@@ -5202,122 +5337,6 @@ Rectangle {
                 onClicked: {
                     sectionMenu.close();
                     root.newPlaylistAt(null, true);
-                }
-            }
-        }
-    }
-
-    // "Move to folder": all folders of the rekordbox library (not the moved one or folders
-    // inside it); the playlist / folder goes to the end of the chosen one.
-    Popup {
-        id: movePicker
-        // ESC closes it.
-        focus: true
-
-        property var entry: null
-        property var folders: []
-
-        function openFor(e) {
-            entry = e;
-            const out = [{ id: "", name: "Top level", depth: 0 }];
-            const walk = (nodes, depth) => {
-                for (const n of nodes) {
-                    if (!n.folder || n.id === e.id)
-                        continue;
-                    out.push({ id: n.id, name: n.name, depth: depth });
-                    walk(n.children || [], depth + 1);
-                }
-            };
-            walk(Mixxx.PcSync.playlistTree(), 1);
-            folders = out;
-            open();
-        }
-
-        modal: true
-        padding: Math.round(root.u * 0.4)
-        parent: Overlay.overlay
-        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 20)
-        height: Math.min(parent ? parent.height - 4 * root.u : 600, Math.round(root.u * 4.5) + movePicker.folders.length * Math.round(root.u * 2.5))
-        x: parent ? Math.round((parent.width - width) / 2) : 0
-        y: parent ? Math.round((parent.height - height) / 2) : 0
-
-        background: Rectangle {
-            color: "#26262e"
-            radius: Math.round(root.u * 0.6)
-
-            MouseArea {
-                acceptedButtons: Qt.AllButtons
-                anchors.fill: parent
-            }
-        }
-        Overlay.modal: Rectangle {
-            color: "#80000000"
-        }
-
-        contentItem: Item {
-            Text {
-                id: moveTitle
-
-                color: root.textDim
-                elide: Text.ElideRight
-                font.pixelSize: Math.round(root.f * 0.8)
-                leftPadding: root.u
-                rightPadding: root.u
-                text: "Move " + (movePicker.entry ? "\u201C" + movePicker.entry.label + "\u201D" : "") + " to"
-                topPadding: Math.round(root.u * 0.4)
-                bottomPadding: Math.round(root.u * 0.4)
-                width: parent.width
-            }
-            ListView {
-                anchors.bottom: parent.bottom
-                anchors.top: moveTitle.bottom
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                model: movePicker.folders
-                width: parent.width
-
-                delegate: Rectangle {
-                    id: moveRow
-
-                    required property var modelData
-                    // Where it is now: shown, but not to choose.
-                    readonly property bool here: movePicker.entry && (movePicker.entry.parentId || "") === modelData.id
-
-                    color: moveTap.pressed || moveTap.containsMouse ? "#33333d" : "transparent"
-                    height: Math.round(root.u * 2.5)
-                    radius: Math.round(root.u * 0.35)
-                    width: ListView.view.width
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: root.u + moveRow.modelData.depth * Math.round(root.u * 1.1)
-                        anchors.right: parent.right
-                        anchors.rightMargin: root.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: moveRow.here ? root.textDim : (moveRow.modelData.id === "" ? root.textMain : "#e8b45a")
-                        elide: Text.ElideRight
-                        font.pixelSize: Math.round(root.f * 0.92)
-                        text: (moveRow.modelData.id === "" ? "" : "\u25B8 ") + moveRow.modelData.name + (moveRow.here ? "  (here)" : "")
-                    }
-                    MouseArea {
-                        id: moveTap
-
-                        anchors.fill: parent
-                        enabled: !moveRow.here
-                        hoverEnabled: true
-                        onClicked: {
-                            const id = movePicker.entry.id;
-                            const target = moveRow.modelData.id;
-                            movePicker.close();
-                            Mixxx.PcSync.movePlaylist(id, target, "");
-                            // The folder it went into opens.
-                            if (target !== "") {
-                                const open = Object.assign({}, root.openFolders);
-                                open["pc:" + target] = true;
-                                root.openFolders = open;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -5441,6 +5460,118 @@ Rectangle {
         }
     }
 
+    // Phone, library check: a track with its whole path (and what can be done with it).
+    Popup {
+        id: checkDetails
+        // ESC closes it.
+        focus: true
+
+        property var entry: ({})
+        readonly property bool canTick: root.desktop || root.checkKind !== "missing"
+
+        function openFor(e) {
+            entry = e;
+            open();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 30)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.05)
+                font.weight: Font.DemiBold
+                text: checkDetails.entry.title || (checkDetails.entry.type === "file" ? "File" : "")
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.85)
+                text: checkDetails.entry.artist || ""
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: "#8a8a94"
+                font.letterSpacing: 0.6
+                font.pixelSize: Math.round(root.f * 0.68)
+                text: root.checkKind === "missing" ? "PATH ON THE PC" : "PATH"
+            }
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.8)
+                text: checkDetails.entry.path || ""
+                width: parent.width
+                wrapMode: Text.WrapAnywhere
+            }
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.78)
+                text: (checkDetails.entry.size > 0 ? (checkDetails.entry.size / 1048576).toFixed(1) + " MB" : "")
+                    + (checkDetails.entry.type === "file" ? (checkDetails.entry.size > 0 ? "  ·  " : "") + (checkDetails.entry.rekordbox ? "the PC knows it" : "only in the folder") : "")
+                visible: text !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Grid {
+                anchors.right: parent.right
+                columns: 1
+                spacing: Math.round(root.u * 0.5)
+                width: parent.width
+
+                DialogButton {
+                    full: true
+                    main: true
+                    text: "Play"
+                    visible: root.checkKind !== "missing"
+                    onClicked: {
+                        const e = checkDetails.entry;
+                        checkDetails.close();
+                        root.playCheck(e);
+                    }
+                }
+                DialogButton {
+                    full: true
+                    text: "Remove …"
+                    visible: checkDetails.canTick
+                    onClicked: {
+                        const e = checkDetails.entry;
+                        checkDetails.close();
+                        root.checkDelete([e]);
+                    }
+                }
+                DialogButton {
+                    full: true
+                    text: "Close"
+                    onClicked: checkDetails.close()
+                }
+            }
+        }
+    }
+
     // Right click on a track of the library check: play, show in folder, delete.
     Popup {
         id: checkMenu
@@ -5495,6 +5626,7 @@ Rectangle {
             }
             MenuRow {
                 text: "Show in folder"
+                visible: root.desktop
                 onClicked: {
                     const p = checkMenu.entry.path;
                     checkMenu.close();
@@ -5672,11 +5804,13 @@ Rectangle {
                 color: root.textMain
                 font.pixelSize: Math.round(root.f * 0.8)
                 text: (removeDialog.files.length === 1 ? "Only from FLXXX3: the file stays on the disk" : "Only from FLXXX3: the files stay on the disk")
-                    + (removeDialog.inRekordbox > 0 ? " and in rekordbox" : "") + ", FLXXX3 does not show "
+                    + (root.desktop && removeDialog.inRekordbox > 0 ? " and in rekordbox" : "") + ", FLXXX3 does not show "
                     + (removeDialog.files.length === 1 ? "it" : "them") + " any more.\n"
-                    + "Delete " + (removeDialog.files.length === 1 ? "file: it goes" : "files: they go")
-                    + " into the Windows recycle bin (they can be brought back from there)."
-                    + (removeDialog.inRekordbox > 0 ? " rekordbox then misses " + (removeDialog.inRekordbox === 1 ? "this file." : removeDialog.inRekordbox + " of them.") : "")
+                    + (root.desktop ? "Delete " + (removeDialog.files.length === 1 ? "file: it goes" : "files: they go")
+                                    + " into the Windows recycle bin (they can be brought back from there)."
+                                    : "Delete " + (removeDialog.files.length === 1 ? "file: it is deleted" : "files: they are deleted")
+                                    + " from this " + root.deviceName().toLowerCase() + " (they cannot be brought back).")
+                    + (root.desktop && removeDialog.inRekordbox > 0 ? " rekordbox then misses " + (removeDialog.inRekordbox === 1 ? "this file." : removeDialog.inRekordbox + " of them.") : "")
                 width: parent.width
                 wrapMode: Text.Wrap
             }
@@ -5688,22 +5822,29 @@ Rectangle {
                 width: parent.width
                 wrapMode: Text.Wrap
             }
-            Row {
+            // Computer: in a row (Cancel at the left); phone: below each other (main on top).
+            Grid {
                 anchors.right: parent.right
+                columns: root.desktop ? 3 : 1
+                layoutDirection: Qt.RightToLeft
                 spacing: Math.round(root.u * 0.5)
+                width: root.desktop ? implicitWidth : parent.width
 
                 DialogButton {
-                    text: "Cancel"
-                    onClicked: removeDialog.close()
+                    full: !root.desktop
+                    main: true
+                    text: "Only from FLXXX3"
+                    onClicked: removeDialog.remove(false)
                 }
                 DialogButton {
+                    full: !root.desktop
                     text: removeDialog.files.length === 1 ? "Delete file" : "Delete files"
                     onClicked: removeDialog.remove(true)
                 }
                 DialogButton {
-                    main: true
-                    text: "Only from FLXXX3"
-                    onClicked: removeDialog.remove(false)
+                    full: !root.desktop
+                    text: "Cancel"
+                    onClicked: removeDialog.close()
                 }
             }
         }
@@ -6226,28 +6367,35 @@ Rectangle {
                 height: Math.round(root.u * 0.3)
                 width: 1
             }
-            Row {
+            // Computer: in a row; phone: below each other (main on top).
+            Grid {
                 anchors.right: parent.right
+                columns: root.desktop ? 3 : 1
+                layoutDirection: Qt.RightToLeft
                 spacing: Math.round(root.u * 0.5)
+                width: root.desktop ? implicitWidth : parent.width
 
                 DialogButton {
-                    text: "Discard all"
-                    onClicked: {
-                        reviewDialog.close();
-                        Mixxx.PcSync.discardChanges();
-                        root.listRevision++;
-                    }
-                }
-                DialogButton {
-                    text: "Later"
-                    onClicked: reviewDialog.close()
-                }
-                DialogButton {
+                    full: !root.desktop
                     main: true
                     text: "Write to rekordbox"
                     onClicked: {
                         reviewDialog.close();
                         Mixxx.PcSync.confirmChanges();
+                    }
+                }
+                DialogButton {
+                    full: !root.desktop
+                    text: "Later"
+                    onClicked: reviewDialog.close()
+                }
+                DialogButton {
+                    full: !root.desktop
+                    text: "Discard all"
+                    onClicked: {
+                        reviewDialog.close();
+                        Mixxx.PcSync.discardChanges();
+                        root.listRevision++;
                     }
                 }
             }
@@ -6387,8 +6535,24 @@ Rectangle {
             folderDialog.selected = i >= 0 ? folderDialog.selected.filter(p => p !== path) : folderDialog.selected.concat([path]);
             folderDialog.removeArmed = false;
         }
-        // Adds the chosen folders (none chosen: the open folder).
+        // Something takes a moment (adding folders): shown in the dialog at once.
+        property bool busy: false
+        Timer {
+            id: addLater
+
+            interval: 60
+            onTriggered: folderDialog.addSelectedNow()
+        }
+        // Adds the chosen folders (none chosen: the open folder). The dialog first shows that
+        // it works, then the folders are added.
         function addSelected() {
+            folderDialog.busy = true;
+            folderDialog.message = "Adding …";
+            // A moment later: the dialog is drawn with the bar first.
+            addLater.restart();
+        }
+        function addSelectedNow() {
+            folderDialog.busy = false;
             const paths = folderDialog.selected.length > 0 ? folderDialog.selected : [folderDialog.path];
             let added = 0;
             let already = 0;
@@ -6484,7 +6648,8 @@ Rectangle {
                 font.pixelSize: Math.round(root.f * 0.8)
                 text: folderDialog.page === "list"
                       ? (folderDialog.folders.length === 0 ? "No folder yet. Add the folder with your music."
-                         : root.oneLibrary ? "These folders are your library. rekordbox adds what it knows about their files (beat grid, cues, stars, playlists)."
+                         : root.oneLibrary && root.desktop ? "These folders are your library. rekordbox adds what it knows about their files (beat grid, cues, stars, playlists)."
+                         : root.oneLibrary ? "These folders are your library. Tracks of the PC (Connect to PC) that are found here bring what rekordbox knows (beat grid, cues, stars, playlists)."
                          : "FLXXX3 reads these folders as source " + root.deviceName() + ".")
                       : "Checkbox: select folders (several possible). Name: open folder."
                 width: parent.width
@@ -6518,6 +6683,38 @@ Rectangle {
                     onClicked: {
                         folderDialog.close();
                         root.openCheck("dupes");
+                    }
+                }
+            }
+            // Phone: a USB stick opens as its own source; back to the library from here too.
+            Flow {
+                spacing: Math.round(root.u * 0.3)
+                visible: !root.desktop && folderDialog.page === "list" && (!root.pcSource || sourceMenu.sources.some(x => x.kind === "USB1" || x.kind === "USB2"))
+                width: parent.width
+
+                DialogButton {
+                    main: true
+                    text: "Back to the library"
+                    visible: !root.pcSource
+                    onClicked: {
+                        folderDialog.close();
+                        root.setPcSource(true);
+                        Qt.callLater(() => root.selectTab("tracks"));
+                    }
+                }
+                Repeater {
+                    model: sourceMenu.sources.filter(x => x.kind === "USB1" || x.kind === "USB2")
+
+                    DialogButton {
+                        required property var modelData
+
+                        text: "Open " + modelData.t
+                        onClicked: {
+                            folderDialog.close();
+                            root.setPcSource(false);
+                            root.host.chooseSource(modelData.kind, modelData.t);
+                            Qt.callLater(() => root.selectTab(root.tab));
+                        }
                     }
                 }
             }
@@ -6626,6 +6823,58 @@ Rectangle {
                     }
                 }
             }
+            // Adding or reading the folders: a running bar and what is going on.
+            Column {
+                spacing: Math.round(root.u * 0.3)
+                visible: folderDialog.busy || Mixxx.Library.libraryScanActive || root.matching
+                width: parent.width
+
+                Text {
+                    color: root.textMain
+                    font.pixelSize: Math.round(root.f * 0.8)
+                    text: folderDialog.busy ? "Adding the folders …"
+                        : Mixxx.Library.libraryScanActive ? "Reading the music folders …" + (scanCard.count > 0 ? "  " + scanCard.count + " new tracks" : "")
+                        : "Finding the tracks of the PC …"
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                }
+                Rectangle {
+                    clip: true
+                    color: Qt.rgba(1, 1, 1, 0.1)
+                    height: Math.max(2, Math.round(root.u * 0.25))
+                    radius: height / 2
+                    width: parent.width
+
+                    Rectangle {
+                        id: folderBusyBar
+
+                        color: root.accent
+                        height: parent.height
+                        radius: height / 2
+                        width: parent.width * 0.3
+
+                        SequentialAnimation on x {
+                            loops: Animation.Infinite
+                            running: folderBusyBar.parent.parent.visible
+
+                            NumberAnimation {
+                                duration: 900
+                                easing.type: Easing.InOutQuad
+                                from: -folderBusyBar.width
+                                to: folderBusyBar.parent.width
+                            }
+                        }
+                    }
+                }
+                Text {
+                    color: root.textDim
+                    elide: Text.ElideMiddle
+                    font.pixelSize: Math.round(root.f * 0.68)
+                    text: Mixxx.Library.libraryScanActive ? scanCard.file : ""
+                    visible: text !== ""
+                    width: parent.width
+                }
+            }
             Text {
                 color: folderDialog.removeArmed ? "#ff9a6a" : root.textDim
                 font.pixelSize: Math.round(root.f * 0.8)
@@ -6700,9 +6949,24 @@ Rectangle {
         }
     }
     // Library folders were added or removed: show the device's tracks again (after the scan).
+    // Phone: the files are being matched with the tracks of the PC (after a scan).
+    property bool matching: false
+    Timer {
+        id: matchLater
+
+        interval: 60
+        onTriggered: {
+            Mixxx.PcSync.rematch();
+            root.matching = false;
+        }
+    }
     function libraryChanged() {
         if (!root.host)
             return;
+        if (root.oneLibrary) {
+            Qt.callLater(() => root.selectTab(root.tab));
+            return;
+        }
         root.host.chooseSource("TABLET", root.deviceName());
         Qt.callLater(() => root.selectTab(root.tab));
     }
@@ -6710,8 +6974,11 @@ Rectangle {
         // The scan of new folders ended: show the tracks it found.
         function onLibraryScanActiveChanged() {
             // New or moved files: find the tracks of the computer among them again.
-            if (!Mixxx.Library.libraryScanActive && !Mixxx.PcSync.serverAvailable)
-                Mixxx.PcSync.rematch();
+            if (!Mixxx.Library.libraryScanActive && !Mixxx.PcSync.serverAvailable) {
+                // Shown first ("Finding the tracks of the PC …"), then the work.
+                root.matching = true;
+                matchLater.restart();
+            }
             if (!Mixxx.Library.libraryScanActive && root.visible && root.host && root.host.chosenSource === "TABLET")
                 Qt.callLater(() => root.selectTab(root.tab));
         }

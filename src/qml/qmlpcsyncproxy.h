@@ -77,6 +77,8 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(int matchedCount READ matchedCount NOTIFY libraryChanged)
     Q_PROPERTY(int ambiguousCount READ ambiguousCount NOTIFY libraryChanged)
     Q_PROPERTY(int missingCount READ missingCount NOTIFY libraryChanged)
+    // Phone: files of the music folders that the computer does not know.
+    Q_PROPERTY(int phoneOnlyCount READ phoneOnlyCount NOTIFY libraryChanged)
     // ---- playlists (rekordbox library from master.db) ----
     // The playlists can be changed (the collection comes from master.db, not rekordbox.xml).
     Q_PROPERTY(bool playlistsEditable READ playlistsEditable NOTIFY libraryChanged)
@@ -194,6 +196,9 @@ class QmlPcSyncProxy : public QObject {
     int playlistCount() const;
     int matchedCount() const {
         return m_matched;
+    }
+    int phoneOnlyCount() const {
+        return static_cast<int>(m_phoneOnly.size());
     }
     int ambiguousCount() const {
         return m_ambiguous;
@@ -391,6 +396,7 @@ class QmlPcSyncProxy : public QObject {
     QString m_localXmlPath;
     QJsonObject m_library;                // what the computer sent
     QHash<QString, QVariantMap> m_matches; // track id -> { url, match }
+    QJsonArray m_phoneOnly;               // phone: files the computer does not know
 
     // playlist changes
     QJsonArray m_changes;                 // { uid, op, ... } not yet in rekordbox
