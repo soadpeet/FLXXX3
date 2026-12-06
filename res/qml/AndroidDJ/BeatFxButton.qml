@@ -160,8 +160,13 @@ Rectangle {
                     : (panel.effectSlot && panel.effectSlot.loaded ? panel.valueText + "%" : "")
         }
     }
-    TapHandler {
-        onTapped: {
+    MouseArea {
+        // MouseArea, not TapHandler: the tap must not reach the waveform below.
+        anchors.fill: parent
+        preventStealing: true
+
+        onWheel: wheel => wheel.accepted = true
+        onClicked: {
             if (win.opened) {
                 win.close();
             } else {

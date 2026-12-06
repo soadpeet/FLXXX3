@@ -1084,10 +1084,15 @@ Item {
             text: "JOGWHEEL"
             width: parent.height - 8
         }
-        TapHandler {
+        // MouseArea, not TapHandler: the tap must not reach the waveform below.
+        MouseArea {
             id: jogTap
 
-            onTapped: jogwheelMenu.openWindow()
+            anchors.fill: parent
+            preventStealing: true
+
+            onClicked: jogwheelMenu.openWindow()
+            onWheel: wheel => wheel.accepted = true
         }
     }
     // The window lies next to the JOGWHEEL button (left edge of the lower waveform), as high
@@ -1132,10 +1137,15 @@ Item {
             text: "BRIGHTNESS"
             width: parent.height - 8
         }
-        TapHandler {
+        // MouseArea, not TapHandler: the tap must not reach the waveform below.
+        MouseArea {
             id: brightnessTap
 
-            onTapped: brightnessMenu.openWindow()
+            anchors.fill: parent
+            preventStealing: true
+
+            onClicked: brightnessMenu.openWindow()
+            onWheel: wheel => wheel.accepted = true
         }
     }
     // The window lies next to the BRIGHTNESS button.
@@ -1517,6 +1527,33 @@ Item {
         lib: browser.item ? browser.item.library : null
         visible: root.playerMode && !!browser.item
         z: 500
+    }
+
+    // While a dialog, menu or picker is open (all of them live in the overlay), nothing below
+    // reacts: no click, tap, long press, wheel or hover. Catches what a popup lets through.
+    // It stays a moment after the popup closed: the second click of a double click next to a
+    // menu must not start the song below.
+    MouseArea {
+        readonly property bool popupOpen: Overlay.overlay !== null && Overlay.overlay.visibleChildren.length > 0
+
+        acceptedButtons: Qt.AllButtons
+        anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+        visible: popupOpen || popupAfter.running
+        z: 100000
+
+        onPopupOpenChanged: {
+            if (!popupOpen)
+                popupAfter.restart();
+        }
+        onWheel: wheel => wheel.accepted = true
+
+        Timer {
+            id: popupAfter
+
+            interval: Qt.styleHints.mouseDoubleClickInterval + 100
+        }
     }
 
     // ---- Start screen: shown until the app is really ready ----

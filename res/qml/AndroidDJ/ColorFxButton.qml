@@ -99,8 +99,13 @@ Rectangle {
         text: root.names[root.selected]
         width: root.height - 8
     }
-    TapHandler {
-        onTapped: {
+    MouseArea {
+        // MouseArea, not TapHandler: the tap must not reach the waveform below.
+        anchors.fill: parent
+        preventStealing: true
+
+        onWheel: wheel => wheel.accepted = true
+        onClicked: {
             if (list.opened) {
                 list.close();
             } else {

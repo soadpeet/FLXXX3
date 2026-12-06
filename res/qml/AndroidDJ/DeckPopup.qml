@@ -23,6 +23,16 @@ Rectangle {
 
     signal activity
 
+    // The panel lies over the waveform: nothing below reacts to a tap, drag or wheel.
+    MouseArea {
+        acceptedButtons: Qt.AllButtons
+        anchors.fill: parent
+        preventStealing: true
+        z: -1
+
+        onWheel: wheel => wheel.accepted = true
+    }
+
     // BEAT LOOP sizes and the BEAT JUMP sizes of its two pages.
     readonly property var loopSizes: [0.25, 0.5, 1, 2, 4, 8, 16, 32]
     readonly property var jumpPages: [[0.25, 0.5, 1, 2], [4, 8, 16, 32]]

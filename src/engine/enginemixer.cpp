@@ -28,6 +28,9 @@
 #include "util/parented_ptr.h"
 #include "util/sample.h"
 #include "util/samplebuffer.h"
+#ifdef FLXXX3_STREAM_OUTPUT
+#include "soundio/flxxx3streamoutput.h"
+#endif
 
 namespace {
 const QString kAppGroup = QStringLiteral("[App]");
@@ -758,6 +761,14 @@ void EngineMixer::process(const std::size_t bufferSize) {
         if (m_pEngineSideChain) {
             m_pEngineSideChain->writeSamples(m_sidechainMix.data(), iFrames);
         }
+#ifdef FLXXX3_STREAM_OUTPUT
+        // FLXXX3 on Windows: the same mix to the stream output (OBS), if one is chosen.
+        if (sidechainMixRequired()) {
+            mixxx::StreamOutput::write(m_sidechainMix.data(),
+                    static_cast<int>(bufferSize),
+                    static_cast<int>(m_sampleRate.value()));
+        }
+#endif
 
         // Process effects that apply to main hardware output only but not
         // record/broadcast signal

@@ -635,6 +635,16 @@ Popup {
                     text: "Window"
                     visible: dialog.player.desktop
                 }
+                // The set also to a second playback device (virtual audio cable for OBS).
+                ActionRow {
+                    readonly property string streamState: Mixxx.StreamOutput.status
+
+                    action: "streamOutput"
+                    hint: Mixxx.StreamOutput.device === "" ? "Off – for OBS: send the sound to a virtual audio cable"
+                        : Mixxx.StreamOutput.device + (streamState === "running" ? "  ·  on" : (streamState !== "" && streamState !== "starting" ? "  ·  " + streamState : ""))
+                    text: "Stream output (OBS)"
+                    visible: dialog.player.desktop && Mixxx.StreamOutput.available
+                }
                 // Transparency of the window: a thin bar like the volume in the player bar.
                 Item {
                     height: Math.round(dialog.u * 3.0)

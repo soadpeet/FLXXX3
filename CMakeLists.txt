@@ -4165,6 +4165,14 @@ if(QML)
   # FLXXX3 PLAYER mode: stars and comments given in FLXXX3.
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlpcsyncproxy.cpp)
+  # UTILITY > STREAM OUTPUT: second output of the set for OBS (Windows: WASAPI, own thread).
+  target_sources(mixxx-qml-lib PRIVATE src/qml/qmlstreamoutputproxy.cpp)
+  if(WIN32)
+    target_sources(mixxx-lib PRIVATE src/soundio/flxxx3streamoutput.cpp)
+    target_compile_definitions(mixxx-lib PUBLIC FLXXX3_STREAM_OUTPUT)
+    target_compile_definitions(mixxx-qml-lib PRIVATE FLXXX3_STREAM_OUTPUT)
+    target_link_libraries(mixxx-lib PRIVATE ole32 uuid)
+  endif()
   # FLXXX3 on the computer: reads and writes the rekordbox library (master.db, SQLCipher 4)
   # with SQLite3 Multiple Ciphers (lib/sqlite3mc). Its SQLite is hidden behind a dispatch
   # table, so it does not clash with the SQLite of Mixxx and Qt.

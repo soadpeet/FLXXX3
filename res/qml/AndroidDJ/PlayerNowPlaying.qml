@@ -186,6 +186,7 @@ Rectangle {
         acceptedButtons: Qt.AllButtons
         anchors.fill: parent
 
+        onWheel: wheel => wheel.accepted = true
         onPressed: {
             if (root.editing)
                 root.finishComment(true);

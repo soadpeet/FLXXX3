@@ -1,5 +1,9 @@
 #include "coreservices.h"
 
+#ifdef FLXXX3_STREAM_OUTPUT
+#include "soundio/flxxx3streamoutput.h"
+#endif
+
 #ifdef __ANDROID__
 #include "util/androidcrashlog.h"
 #endif
@@ -54,6 +58,7 @@
 #include "qml/qmlpreferencesproxy.h"
 #include "qml/qmlsoundmanagerproxy.h"
 #include "qml/qmlpcsyncproxy.h"
+#include "qml/qmlstreamoutputproxy.h"
 #include "qml/qmltracknotesproxy.h"
 #endif
 #include "soundio/soundmanager.h"
@@ -836,6 +841,11 @@ void CoreServices::initializeQMLSingletons() {
     mixxx::qml::QmlConfigProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlTrackNotesProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlPcSyncProxy::registerUserSettings(getSettings());
+    mixxx::qml::QmlStreamOutputProxy::registerUserSettings(getSettings());
+#ifdef FLXXX3_STREAM_OUTPUT
+    // FLXXX3 on Windows: second output for streaming (UTILITY > STREAM OUTPUT).
+    mixxx::StreamOutput::startFromConfig(getSettings());
+#endif
     mixxx::qml::QmlLibraryProxy::registerLibrary(getLibrary());
     mixxx::qml::QmlLibraryProxy::registerKeyboardEventFilter(getKeyboardEventFilter());
     mixxx::qml::QmlSoundManagerProxy::registerManager(getSoundManager());
@@ -943,6 +953,10 @@ void CoreServices::finalize() {
     mixxx::qml::QmlConfigProxy::registerUserSettings(nullptr);
     mixxx::qml::QmlTrackNotesProxy::registerUserSettings(nullptr);
     mixxx::qml::QmlPcSyncProxy::registerUserSettings(nullptr);
+    mixxx::qml::QmlStreamOutputProxy::registerUserSettings(nullptr);
+#ifdef FLXXX3_STREAM_OUTPUT
+    mixxx::StreamOutput::stop();
+#endif
     mixxx::qml::QmlLibraryProxy::registerLibrary(nullptr);
     mixxx::qml::QmlLibraryProxy::registerKeyboardEventFilter(nullptr);
     mixxx::qml::QmlSoundManagerProxy::registerManager(nullptr);

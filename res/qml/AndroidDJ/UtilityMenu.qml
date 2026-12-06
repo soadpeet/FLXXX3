@@ -651,8 +651,48 @@ Rectangle {
                         }
                     }
                 }
+                // STREAM OUTPUT (Windows): the set also to a second playback device, e.g. a
+                // virtual audio cable that OBS records (the main output usually runs over ASIO).
+                Item { height: root.u * 0.3; width: 1; visible: Mixxx.StreamOutput.available }
+                DJ.FieldLabel {
+                    font.pixelSize: root.u * 0.85
+                    text: "STREAM OUTPUT (OBS)"
+                    visible: Mixxx.StreamOutput.available
+                }
+                Rectangle {
+                    readonly property string status: Mixxx.StreamOutput.status
+
+                    border.color: status === "running" ? "#3ad06a" : (Mixxx.StreamOutput.device !== "" && status !== "starting" ? "#ff6060" : "#cfcfcf")
+                    color: streamTap.pressed ? "#3a3a3a" : "#2a2a2a"
+                    height: root.u * 2.4
+                    visible: Mixxx.StreamOutput.available
+                    width: root.u * 12
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: root.u * 0.4
+                        anchors.rightMargin: root.u * 0.4
+                        color: "#ffffff"
+                        elide: Text.ElideRight
+                        font.bold: true
+                        font.pixelSize: root.u * 0.75
+                        horizontalAlignment: Text.AlignHCenter
+                        // Off, the device (green frame while it runs), or the error.
+                        text: Mixxx.StreamOutput.device === "" ? "OFF"
+                            : (parent.status === "running" || parent.status === "starting" ? Mixxx.StreamOutput.device : parent.status)
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    TapHandler {
+                        id: streamTap
+
+                        onTapped: streamPicker.open()
+                    }
+                }
             }
         }
+    }
+    StreamOutputPicker {
+        id: streamPicker
     }
     FolderPicker {
         id: recordFolderPicker

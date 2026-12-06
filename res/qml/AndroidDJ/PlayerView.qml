@@ -952,9 +952,16 @@ Rectangle {
     // Computer: the song screen is open over the whole library (the library is hidden then,
     // the see-through song screen would show it).
     readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
+    // Something covers the library (a dialog, a menu, the song screen): nothing below may react
+    // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
+    readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened
+        || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
+        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || streamPicker.opened
+    readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen
+        || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
     Shortcut {
-        enabled: root.desktop && root.nowPlayingOpen
+        enabled: root.desktop && root.nowPlayingOpen && !root.popupOpen
         sequence: "Esc"
         onActivated: root.nowPlayingOpen = false
     }
@@ -1248,7 +1255,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         height: Math.round(root.u * (root.desktop ? 5.2 : 4.0))
 
@@ -1448,7 +1455,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         clip: true
         height: Math.round(root.u * 2.3)
@@ -1493,7 +1500,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         spacing: Math.round(root.u * 0.4)
 
@@ -1530,7 +1537,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         clip: true
         contentWidth: crumbRow.width
@@ -1610,7 +1617,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         extra: root.historyTab ? "played" : ""
         header: true
@@ -1715,7 +1722,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         clip: true
@@ -1899,7 +1906,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
@@ -2113,7 +2120,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
         cacheBuffer: Math.round(root.u * 20)
@@ -2348,7 +2355,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         property int count: 0
         property string file: ""
@@ -2480,6 +2487,8 @@ Rectangle {
     // ================= mini player =================
     Rectangle {
         id: miniPlayer
+
+        enabled: !root.popupOpen
 
         // Swiping: how far cover and title follow the finger; they slide out and the next
         // track slides in from the other side.
@@ -2815,7 +2824,7 @@ Rectangle {
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
-        enabled: !root.libraryCovered
+        enabled: !root.libraryBlocked
 
         color: Qt.rgba(0.05, 0.05, 0.06, 0.6 * root.windowOpacity)
         visible: root.desktop
@@ -2911,6 +2920,8 @@ Rectangle {
 
     Rectangle {
         id: desktopBar
+
+        enabled: !root.popupOpen
 
         // Seconds of the current track (for the times at the seek bar).
         readonly property real length: durationProxy.value
@@ -3198,6 +3209,8 @@ Rectangle {
     DJ.PlayerNowPlaying {
         id: nowPlaying
 
+        enabled: !root.popupOpen
+
         // Computer: above the bar at the bottom (it stays).
         height: parent.height - root.barHeight
         player: root
@@ -3217,6 +3230,11 @@ Rectangle {
 
     // ================= menus =================
     // What the rows of the settings page do (library, sync, app).
+    // Windows: device for the stream output (OBS), see StreamOutputPicker.qml.
+    StreamOutputPicker {
+        id: streamPicker
+    }
+
     function menuAction(a) {
         if (a === "dj") {
             settingsDialog.close();
@@ -3225,6 +3243,8 @@ Rectangle {
             syncDialog.open();
         } else if (a === "folders") {
             folderDialog.openList();
+        } else if (a === "streamOutput") {
+            streamPicker.open();
         } else if (a === "rescan") {
             // New, changed and moved files of the music folders; the list refreshes when the
             // scan ends (Connections below).
