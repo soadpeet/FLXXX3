@@ -288,6 +288,8 @@ Item {
     Mixxx.ControlProxy { id: masterLoaded4; group: "[Channel4]"; key: "track_loaded"; onValueChanged: value => value > 0 ? root.masterTrackLoaded(4) : root.masterTrackEjected(4) }
     // The output level that reaches the controller is fixed at 0 dB (master gain 1).
     Mixxx.ControlProxy { id: masterGainProxy; group: "[Master]"; key: "gain" }
+    Mixxx.ControlProxy { id: colorFxStart; group: "[AndroidDJ]"; key: "color_fx" }
+    Mixxx.ControlProxy { id: colorFxOnStart; group: "[AndroidDJ]"; key: "color_fx_on" }
     Mixxx.ControlProxy { id: eqModeProxy; group: "[AndroidDJ]"; key: "eq_mode" }
     // Screen brightness: 0 NIGHT (dim), 1 NORMAL (system setting), 2 OUTDOOR (brightest).
     Mixxx.ControlProxy { id: brightnessProxy; group: "[AndroidDJ]"; key: "brightness" }
@@ -318,6 +320,13 @@ Item {
         if (Mixxx.PcSync.serverAvailable && Mixxx.PcSync.serverEnabled)
             console.info("FLXXX3: phone sync ready:", Mixxx.PcSync.serverRunning);
         masterGainProxy.value = Math.pow(10, -(AdvSettings.values.headroom || 0) / 20);
+        // Color FX off at every start, also when the DJ view is not built (start in the player):
+        // otherwise the quick effect of the decks stays on with what the last session left
+        // in it (e.g. the beat sweep filter, heard as a filter opening and closing).
+        const savedColorFx = parseInt(Mixxx.Config.androidSetting("colorFx", "5"));
+        if (!isNaN(savedColorFx) && savedColorFx >= 0 && savedColorFx <= 5)
+            colorFxStart.value = savedColorFx;
+        colorFxOnStart.value = 0;
         // Each deck zooms on its own (without this both waveforms use the zoom of deck 1).
         Mixxx.Config.waveformZoomSynchronization = false;
         // Waveform zoom: only when ADVANCED SETTINGS changed it from the factory value (otherwise the
