@@ -403,7 +403,12 @@ void QmlPcSyncProxy::loadLocalCollection() {
         for (const QJsonValue& change : std::as_const(m_changes)) {
             applyToLibrary(change.toObject());
         }
+        const QList<QJsonObject> knownNow = resolvePendingTracks();
         findFiles();
+        // Marked tracks rekordbox knows by now: into its playlists (written like any change).
+        for (const QJsonObject& change : knownNow) {
+            addChange(change);
+        }
         kLogger.warning() << "FLXXX3 start: master.db read" << flxRead << "ms, music folders"
                           << flxMerge << "ms, files" << flxTimer.restart() << "ms";
         kLogger.warning() << "rekordbox library (master.db):" << trackCount() << "tracks,"
@@ -2964,6 +2969,7 @@ void QmlPcSyncProxy::loadChanges() {
     for (auto it = newIds.constBegin(); it != newIds.constEnd(); ++it) {
         m_newIds.insert(it.key(), it.value().toString());
     }
+    m_pendingTracks = root.value(QStringLiteral("pending")).toArray();
     m_seenUids.clear();
     for (const QJsonValue& uid : root.value(QStringLiteral("seen")).toArray()) {
         m_seenUids.append(uid.toString());
@@ -2979,6 +2985,7 @@ void QmlPcSyncProxy::saveChanges() {
     root.insert(QStringLiteral("version"), kProtocol);
     root.insert(QStringLiteral("changes"), m_changes);
     root.insert(QStringLiteral("newIds"), newIds);
+    root.insert(QStringLiteral("pending"), m_pendingTracks);
     root.insert(QStringLiteral("seen"), QJsonArray::fromStringList(m_seenUids));
     writeJsonFile(settingsFile(kChangesFile), root);
 }
@@ -2991,6 +2998,105 @@ void QmlPcSyncProxy::setChangesState(const QString& state) {
     emit changesChanged();
 }
 
+bool QmlPcSyncProxy::takeOwnTrackChanges() {
+    QHash<QString, QString> paths; // "fx:" id -> file
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        if (id.startsWith(QLatin1String("fx:"))) {
+            paths.insert(id, track.value(QStringLiteral("path")).toString());
+        }
+    }
+    bool any = false;
+    QJsonArray rest;
+    for (const QJsonValue& value : std::as_const(m_changes)) {
+        const QJsonObject change = value.toObject();
+        const QString op = change.value(QStringLiteral("op")).toString();
+        const QString track = change.value(QStringLiteral("track")).toString();
+        if (!track.startsWith(QLatin1String("fx:")) ||
+                (op != QLatin1String("add") && op != QLatin1String("remove"))) {
+            rest.append(change);
+            continue;
+        }
+        any = true;
+        const QString path = paths.value(track);
+        if (path.isEmpty()) {
+            continue;
+        }
+        const QString playlist = resolvePlaylistId(change.value(QStringLiteral("playlist")).toString());
+        const QString key = RekordboxFeature::localKey(path);
+        for (int i = m_pendingTracks.size() - 1; i >= 0; --i) {
+            const QJsonObject entry = m_pendingTracks.at(i).toObject();
+            if (resolvePlaylistId(entry.value(QStringLiteral("playlist")).toString()) == playlist &&
+                    RekordboxFeature::localKey(entry.value(QStringLiteral("path")).toString()) == key) {
+                m_pendingTracks.removeAt(i);
+            }
+        }
+        if (op == QLatin1String("add")) {
+            m_pendingTracks.append(QJsonObject{{QStringLiteral("playlist"), playlist},
+                    {QStringLiteral("path"), path}});
+        }
+    }
+    if (any) {
+        m_changes = rest;
+        kLogger.warning() << "Tracks rekordbox does not know yet, marked for its playlists:"
+                          << m_pendingTracks.size();
+    }
+    return any;
+}
+
+QList<QJsonObject> QmlPcSyncProxy::resolvePendingTracks() {
+    QList<QJsonObject> knownNow;
+    if (m_pendingTracks.isEmpty()) {
+        return knownNow;
+    }
+    QHash<QString, QString> rekordboxIds; // file -> id in rekordbox
+    QHash<QString, QString> ownIds;       // file -> "fx:" id
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        if (path.isEmpty()) {
+            continue;
+        }
+        const QString id = track.value(QStringLiteral("id")).toString();
+        (id.startsWith(QLatin1String("fx:")) ? ownIds : rekordboxIds)
+                .insert(RekordboxFeature::localKey(path), id);
+    }
+    QJsonArray keep;
+    for (const QJsonValue& value : std::as_const(m_pendingTracks)) {
+        QJsonObject entry = value.toObject();
+        const QString playlist = resolvePlaylistId(entry.value(QStringLiteral("playlist")).toString());
+        QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+        const bool playlistThere = editPlaylistNode(playlists, playlist, [](QJsonArray&, int) {});
+        if (!playlistThere) {
+            continue; // the playlist was deleted
+        }
+        const QString key = RekordboxFeature::localKey(entry.value(QStringLiteral("path")).toString());
+        if (rekordboxIds.contains(key)) {
+            knownNow.append(QJsonObject{{QStringLiteral("op"), QStringLiteral("add")},
+                    {QStringLiteral("playlist"), playlist},
+                    {QStringLiteral("track"), rekordboxIds.value(key)}});
+            continue;
+        }
+        entry.insert(QStringLiteral("playlist"), playlist);
+        keep.append(entry);
+        if (ownIds.contains(key)) {
+            applyToLibrary(QJsonObject{{QStringLiteral("op"), QStringLiteral("add")},
+                    {QStringLiteral("playlist"), playlist},
+                    {QStringLiteral("track"), ownIds.value(key)}});
+        }
+    }
+    if (keep != m_pendingTracks) {
+        m_pendingTracks = keep;
+        saveChanges();
+    }
+    if (!knownNow.isEmpty()) {
+        kLogger.warning() << knownNow.size()
+                          << "marked tracks are in rekordbox now: into its playlists";
+    }
+    return knownNow;
+}
+
 // Computer: the waiting changes into master.db (only while rekordbox is closed).
 void QmlPcSyncProxy::writeChanges() {
 #ifdef FLXXX3_REKORDBOX_DB
@@ -3000,6 +3106,18 @@ void QmlPcSyncProxy::writeChanges() {
     }
     if (!usesMasterDb()) {
         setChangesState(QStringLiteral("rekordbox library (master.db) not found"));
+        return;
+    }
+    // Only tracks rekordbox does not know yet: nothing to write into master.db, they are kept
+    // as marked tracks.
+    if (std::all_of(m_changes.cbegin(), m_changes.cend(), [](const QJsonValue& value) {
+            return value.toObject().value(QStringLiteral("track")).toString().startsWith(
+                    QLatin1String("fx:"));
+        })) {
+        takeOwnTrackChanges();
+        saveChanges();
+        setChangesState(QString());
+        emit changesChanged();
         return;
     }
     // Unusually many changes (or a big deletion): only after a look at them.
@@ -3035,6 +3153,8 @@ void QmlPcSyncProxy::writeChanges() {
     }
     m_writtenStamp = RekordboxMasterDb::changeStamp(dbPath());
     m_changesConfirmed = false;
+    // rekordbox skipped the tracks it does not know: kept as marked tracks.
+    takeOwnTrackChanges();
     m_changes = QJsonArray();
     saveChanges();
     kLogger.warning() << count << "playlist changes written to rekordbox";

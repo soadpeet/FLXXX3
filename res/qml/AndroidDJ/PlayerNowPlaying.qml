@@ -176,10 +176,10 @@ Rectangle {
 
     color: player.desktop ? "transparent" : player.bg
 
-    Mixxx.ControlProxy { id: positionProxy; group: "[Channel1]"; key: "playposition" }
-    Mixxx.ControlProxy { id: durationProxy; group: "[Channel1]"; key: "duration" }
-    Mixxx.ControlProxy { id: bpmProxy; group: "[Channel1]"; key: "file_bpm" }
-    Mixxx.ControlProxy { id: loadedProxy; group: "[Channel1]"; key: "track_loaded" }
+    Mixxx.ControlProxy { id: positionProxy; group: root.player.activeGroup; key: "playposition" }
+    Mixxx.ControlProxy { id: durationProxy; group: root.player.activeGroup; key: "duration" }
+    Mixxx.ControlProxy { id: bpmProxy; group: root.player.activeGroup; key: "file_bpm" }
+    Mixxx.ControlProxy { id: loadedProxy; group: root.player.activeGroup; key: "track_loaded" }
 
     // Nothing below reacts to touches (the swipe below still works).
     MouseArea {

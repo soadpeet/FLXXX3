@@ -342,6 +342,12 @@ class QmlPcSyncProxy : public QObject {
     // playlist changes
     void addChange(QJsonObject change);
     bool applyToLibrary(const QJsonObject& change);
+    // Computer: the marked tracks into the playlists in memory; those rekordbox knows by now
+    // come back as playlist changes.
+    QList<QJsonObject> resolvePendingTracks();
+    // Computer: changes of tracks only FLXXX3 knows ("fx:") moved from m_changes to the marked
+    // tracks. True if there were any.
+    bool takeOwnTrackChanges();
     void loadChanges();
     void saveChanges();
     void setChangesState(const QString& state);
@@ -401,6 +407,9 @@ class QmlPcSyncProxy : public QObject {
 
     // playlist changes
     QJsonArray m_changes;                 // { uid, op, ... } not yet in rekordbox
+    // Computer: tracks only FLXXX3 knows, put into rekordbox playlists ({ playlist, path }).
+    // Shown in the playlist at once; written into it once rekordbox knows the file.
+    QJsonArray m_pendingTracks;
     QHash<QString, QString> m_newIds;     // temporary playlist id -> rekordbox id
     QString m_changesState;
     QTimer* m_pWriteTimer = nullptr;      // computer: writes a little after the last change

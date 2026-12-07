@@ -18,7 +18,28 @@ Item {
     required property var player
     // Waveform sketch of the whole track (from the player).
     property var levels: []
-    readonly property string group: "[Channel1]"
+    // The deck that plays (2 DECKS: the chosen one).
+    property string group: "[Channel1]"
+    // PREPARATION with one deck or with deck 1 and deck 2.
+    property bool twoDecks: Mixxx.Config.androidSetting("prep_two_decks", "0") === "1"
+    onTwoDecksChanged: {
+        Mixxx.Config.setAndroidSetting("prep_two_decks", twoDecks ? "1" : "0");
+        // 1 DECK: the deck that is not shown does not go on playing.
+        if (!twoDecks)
+            (deck.group === "[Channel1]" ? hiddenPlay2 : hiddenPlay1).value = 0;
+    }
+    Mixxx.ControlProxy { id: hiddenPlay1; group: "[Channel1]"; key: "play" }
+    Mixxx.ControlProxy { id: hiddenPlay2; group: "[Channel2]"; key: "play" }
+    // 2 DECKS: the deck the buttons work on (it becomes the deck of the player).
+    function chooseDeck(group) {
+        deck.player.activeGroup = group;
+    }
+    // The beat grid was changed: the phrases again, a moment later.
+    Timer {
+        id: phrasesAgain
+
+        interval: 1500
+    }
     readonly property real u: player.u
     readonly property real f: player.f
     readonly property var track: deckPlayer ? deckPlayer.currentTrack : null
@@ -56,7 +77,7 @@ Item {
     Mixxx.ControlProxy { id: bpmDouble; group: deck.group; key: "beats_set_double" }
     Mixxx.ControlProxy { id: gridUndo; group: deck.group; key: "beats_undo_adjustment" }
 
-    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * 0.7)
+    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * (twoDecks ? 0.4 : 0.7))
     readonly property real elapsed: durationControl.value * positionControl.value
 
     Rectangle {
@@ -70,89 +91,285 @@ Item {
         width: parent.width
     }
 
-    // ---- title line ----
-    Item {
-        id: titleLine
+    // ---- the decks: one lane (1 DECK) or deck 1 and deck 2 on top of each other (2 DECKS) ----
+    // A lane: title line, moving waveform, the whole track with intro / outro, the volume of the
+    // deck (left edge; LOW when its low end is killed). 2 DECKS: a click on the title line chooses
+    // the deck the buttons below work on (and where a track from the list goes).
+    component Lane: Item {
+        id: lane
 
-        height: Math.round(deck.u * 2.4)
-
-        anchors {
-            left: parent.left
-            leftMargin: Math.round(deck.u * 0.8)
-            right: parent.right
-            rightMargin: Math.round(deck.u * 0.8)
-            top: parent.top
+        property string laneGroup: "[Channel1]"
+        readonly property bool chosen: !deck.twoDecks || lane.laneGroup === deck.group
+        readonly property var lanePlayer: Mixxx.PlayerManager.getPlayer(lane.laneGroup)
+        readonly property var laneTrack: lanePlayer ? lanePlayer.currentTrack : null
+        readonly property bool laneLoaded: laneLoadedControl.value > 0
+        readonly property string laneUrl: laneTrack && laneTrack.trackLocationUrl ? String(laneTrack.trackLocationUrl) : ""
+        readonly property real laneElapsed: laneDuration.value * lanePosition.value
+        property var phrases: null
+        property var levels: []
+        // The key as the library shows it (Camelot from rekordbox), else the one of the deck.
+        readonly property string keyText: {
+            if (lane.laneUrl === "")
+                return "";
+            let wanted = lane.laneUrl;
+            try {
+                wanted = decodeURIComponent(wanted);
+            } catch (e) {}
+            for (const entry of deck.player.queue) {
+                let url = String(entry.url);
+                try {
+                    url = decodeURIComponent(url);
+                } catch (e) {}
+                if (url === wanted)
+                    return deck.player.keyTextOf(entry.info);
+            }
+            return lane.laneTrack ? String(lane.laneTrack.keyText || "") : "";
         }
 
-        Text {
-            anchors.left: parent.left
-            anchors.right: infoText.left
-            anchors.rightMargin: deck.u
-            anchors.verticalCenter: parent.verticalCenter
-            color: deck.loaded ? "#ffffff" : "#8a8a96"
-            elide: Text.ElideRight
-            font.pixelSize: Math.round(deck.f * 0.9)
-            font.weight: Font.DemiBold
-            text: deck.loaded && deck.track ? (deck.track.title || "?") + (deck.track.artist ? "   ·   " + deck.track.artist : "")
-                                            : "PREPARATION  ·  click a track to load it"
+        function readPhrases() {
+            lane.phrases = lane.laneUrl !== "" ? (Mixxx.TrackNotes.phrasesOf(lane.laneUrl) || null) : null;
+            if (lane.phrases && !lane.phrases.bars)
+                lane.phrases = null;
+            if (deck.visible && lane.visible && lane.laneLoaded && !lane.phrases)
+                Mixxx.TrackNotes.analyzePhrases(lane.laneGroup);
+            lane.levels = [];
+            if (lane.laneUrl !== "")
+                Mixxx.TrackNotes.sketch(lane.laneUrl, 200);
         }
-        Text {
-            id: infoText
+        onLaneUrlChanged: Qt.callLater(lane.readPhrases)
+        onVisibleChanged: if (visible) Qt.callLater(lane.readPhrases)
+        onLaneLoadedChanged: if (laneLoaded) Qt.callLater(lane.readPhrases)
+        Connections {
+            function onPhrasesReady(url, result) {
+                if (url === lane.laneUrl)
+                    lane.phrases = result;
+            }
+            function onSketchReady(url, levels) {
+                if (url === lane.laneUrl)
+                    lane.levels = levels;
+            }
 
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            color: "#c8c8d0"
-            font.family: "monospace"
-            font.pixelSize: Math.round(deck.f * 0.8)
-            text: deck.loaded ? bpmControl.value.toFixed(2) + " BPM   " + (deck.player.current ? deck.player.keyTextOf(deck.player.current) : (deck.track ? deck.track.keyText : "")) + "   "
-                                + deck.timeText(deck.elapsed) + " / -" + deck.timeText(durationControl.value - deck.elapsed) : ""
+            target: Mixxx.TrackNotes
         }
-    }
+        Connections {
+            // The beat grid of this deck was changed (buttons below): the phrases again.
+            function onTriggered() {
+                if (lane.chosen)
+                    Mixxx.TrackNotes.analyzePhrases(lane.laneGroup);
+            }
 
-    // ---- moving waveform ----
-    Rectangle {
-        id: waveBox
-
-        clip: true
-        color: "#060608"
-        height: Math.round(deck.u * 6.5)
-
-        anchors {
-            left: parent.left
-            right: parent.right
-            top: titleLine.bottom
+            target: phrasesAgain
         }
 
-        Skin.WaveformDisplay {
+        Mixxx.ControlProxy { id: laneLoadedControl; group: lane.laneGroup; key: "track_loaded" }
+        Mixxx.ControlProxy { id: lanePosition; group: lane.laneGroup; key: "playposition" }
+        Mixxx.ControlProxy { id: laneDuration; group: lane.laneGroup; key: "duration" }
+        Mixxx.ControlProxy { id: laneBpm; group: lane.laneGroup; key: "bpm" }
+        Mixxx.ControlProxy { id: lanePlay; group: lane.laneGroup; key: "play" }
+        Mixxx.ControlProxy { id: laneVolume; group: lane.laneGroup; key: "volume" }
+        Mixxx.ControlProxy { id: laneLowKill; group: "[EqualizerRack1_" + lane.laneGroup + "_Effect1]"; key: "button_parameter1" }
+        Mixxx.ControlProxy { id: laneMidKill; group: "[EqualizerRack1_" + lane.laneGroup + "_Effect1]"; key: "button_parameter2" }
+
+        height: laneOverview.y + laneOverview.height + Math.round(deck.u * (deck.twoDecks ? 0.15 : 0.3))
+        width: parent ? parent.width : 0
+
+        // The chosen deck (2 DECKS): a light band behind it.
+        Rectangle {
             anchors.fill: parent
-            group: deck.group
-            visible: deck.loaded
+            color: deck.twoDecks && lane.chosen ? Qt.rgba(1, 1, 1, 0.035) : "transparent"
+        }
+        // Volume of the deck.
+        Rectangle {
+            id: volumeBar
+
+            anchors.bottom: laneOverview.bottom
+            anchors.left: parent.left
+            anchors.leftMargin: Math.round(deck.u * 0.25)
+            anchors.top: laneTitle.top
+            color: Qt.rgba(1, 1, 1, 0.08)
+            radius: 2
+            width: Math.round(deck.u * 0.3)
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                color: lanePlay.value > 0 ? "#3ddc84" : "#5a5a64"
+                height: parent.height * Math.max(0, Math.min(1, laneVolume.value))
+                radius: 2
+                width: parent.width
+            }
+        }
+
+        Item {
+            id: laneTitle
+
+            height: Math.round(deck.u * (deck.twoDecks ? 1.5 : 2.4))
+
+            anchors {
+                left: parent.left
+                leftMargin: Math.round(deck.u * 0.8)
+                right: parent.right
+                rightMargin: Math.round(deck.u * 0.8)
+                top: parent.top
+            }
+
+            Rectangle {
+                id: deckBadge
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                border.color: lane.chosen ? deck.player.accent : "#3a3a44"
+                color: lane.chosen ? Qt.rgba(1, 0.48, 0.1, 0.2) : "transparent"
+                height: Math.round(deck.u * 1.1)
+                radius: Math.round(deck.u * 0.25)
+                visible: deck.twoDecks
+                width: height
+
+                Text {
+                    anchors.centerIn: parent
+                    color: "#ffffff"
+                    font.pixelSize: Math.round(deck.f * 0.65)
+                    font.weight: Font.DemiBold
+                    text: lane.laneGroup === "[Channel1]" ? "1" : "2"
+                }
+            }
+            Text {
+                anchors.left: deck.twoDecks ? deckBadge.right : parent.left
+                anchors.leftMargin: deck.twoDecks ? Math.round(deck.u * 0.5) : 0
+                anchors.right: laneInfo.left
+                anchors.rightMargin: deck.u
+                anchors.verticalCenter: parent.verticalCenter
+                color: lane.laneLoaded ? "#ffffff" : "#8a8a96"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * (deck.twoDecks ? 0.78 : 0.9))
+                font.weight: Font.DemiBold
+                text: lane.laneLoaded && lane.laneTrack ? (lane.laneTrack.title || "?") + (lane.laneTrack.artist ? "   ·   " + lane.laneTrack.artist : "")
+                                                        : (deck.twoDecks ? "empty  ·  click here, then a track in the list" : "PREPARATION  ·  click a track to load it")
+            }
+            Text {
+                id: laneInfo
+
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#c8c8d0"
+                font.family: "monospace"
+                font.pixelSize: Math.round(deck.f * (deck.twoDecks ? 0.7 : 0.8))
+                text: lane.laneLoaded ? (laneLowKill.value > 0 ? (laneMidKill.value > 0 ? "LOW+MID KILL   " : "LOW KILL   ") : "") + laneBpm.value.toFixed(2) + " BPM   " + lane.keyText + "   "
+                                        + deck.timeText(lane.laneElapsed) + " / -" + deck.timeText(laneDuration.value - lane.laneElapsed) : ""
+            }
+            MouseArea {
+                anchors.fill: parent
+                enabled: deck.twoDecks
+                onClicked: deck.chooseDeck(lane.laneGroup)
+            }
+        }
+
+        // Moving waveform (2 DECKS: both at the same place, so the beats can be seen together).
+        Rectangle {
+            id: laneWave
+
+            clip: true
+            color: "#060608"
+            height: Math.round(deck.u * (deck.twoDecks ? 2.9 : 6.5))
+
+            anchors {
+                left: parent.left
+                leftMargin: Math.round(deck.u * 0.8)
+                right: parent.right
+                top: laneTitle.bottom
+            }
+
+            Skin.WaveformDisplay {
+                anchors.fill: parent
+                group: lane.laneGroup
+                visible: lane.laneLoaded
+            }
+        }
+
+        // The whole track: a click jumps there. Intro (green) and outro (orange) of the phrases.
+        DJ.PlayerWaveform {
+            id: laneOverview
+
+            active: lane.laneLoaded
+            height: Math.round(deck.u * (deck.twoDecks ? 0.9 : 1.6))
+            levels: lane.laneLoaded ? lane.levels : []
+            player: deck.player
+            position: lanePosition.value
+            restColor: "#4a4a54"
+
+            anchors {
+                left: parent.left
+                leftMargin: Math.round(deck.u * 0.8)
+                right: parent.right
+                rightMargin: Math.round(deck.u * 0.8)
+                top: laneWave.bottom
+                topMargin: Math.round(deck.u * 0.2)
+            }
+
+            onSeek: position => lanePosition.value = position
+
+            Item {
+                anchors.fill: parent
+                visible: !!lane.phrases && !!lane.phrases.bars && laneDuration.value > 0
+
+                readonly property real total: laneDuration.value
+                readonly property real introEnd: visible && lane.phrases.introBars > 0 ? lane.phrases.barStart[lane.phrases.introBars] / total : 0
+                readonly property real outroStart: visible ? lane.phrases.barStart[lane.phrases.outroStart] / total : 1
+                readonly property real musicEnd: visible ? lane.phrases.barStart[lane.phrases.endBar] / total : 1
+
+                Rectangle {
+                    color: Qt.rgba(0.24, 0.86, 0.52, 0.16)
+                    height: parent.height
+                    visible: parent.introEnd > 0
+                    width: parent.width * parent.introEnd
+                }
+                Rectangle {
+                    color: Qt.rgba(1, 0.48, 0.1, 0.18)
+                    height: parent.height
+                    width: parent.width * Math.max(0, parent.musicEnd - parent.outroStart)
+                    x: parent.width * parent.outroStart
+                }
+                Rectangle {
+                    color: "#3ddc84"
+                    height: parent.height
+                    visible: parent.introEnd > 0
+                    width: 2
+                    x: parent.width * parent.introEnd - 1
+                }
+                Rectangle {
+                    color: deck.player.accent
+                    height: parent.height
+                    width: 2
+                    x: parent.width * parent.outroStart - 1
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: Math.round(deck.u * 0.2)
+                    anchors.top: parent.top
+                    color: "#c8c8d0"
+                    font.pixelSize: Math.round(deck.f * 0.5)
+                    style: Text.Outline
+                    styleColor: "#000000"
+                    text: lane.phrases ? "intro " + lane.phrases.introBars + " · outro " + lane.phrases.outroBars + (lane.phrases.sure < 0.3 ? " ?" : "") : ""
+                }
+            }
         }
     }
 
-    // ---- the whole track: a click jumps there ----
-    DJ.PlayerWaveform {
-        id: overview
+    Column {
+        id: lanes
 
-        active: deck.loaded
-        height: Math.round(deck.u * 1.6)
-        levels: deck.loaded ? deck.levels : []
-        player: deck.player
-        position: positionControl.value
-        restColor: "#4a4a54"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
 
-        anchors {
-            left: parent.left
-            leftMargin: Math.round(deck.u * 0.8)
-            right: parent.right
-            rightMargin: Math.round(deck.u * 0.8)
-            top: waveBox.bottom
-            topMargin: Math.round(deck.u * 0.3)
+        Lane {
+            laneGroup: deck.twoDecks ? "[Channel1]" : deck.group
         }
-
-        onSeek: position => positionControl.value = position
+        Lane {
+            laneGroup: "[Channel2]"
+            visible: deck.twoDecks
+        }
     }
-
     // ---- buttons ----
     component DeckButton: Rectangle {
         id: button
@@ -160,6 +377,8 @@ Item {
         property string text: ""
         property string tip: ""
         property bool lit: false
+        // Works also without a track (1 DECK / 2 DECKS).
+        property bool always: false
         property color litColor: deck.player.accent
         signal pressed
         signal released
@@ -168,8 +387,8 @@ Item {
         border.color: lit ? litColor : "#3a3a44"
         border.width: 1
         color: buttonArea.pressed ? "#2e2e38" : (lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.22) : (buttonArea.containsMouse ? "#22222a" : "#16161b"))
-        height: Math.round(deck.u * 2.2)
-        opacity: deck.loaded ? 1 : 0.4
+        height: Math.round(deck.u * (deck.twoDecks ? 1.7 : 2.2))
+        opacity: deck.loaded || button.always ? 1 : 0.4
         radius: Math.round(deck.u * 0.3)
         width: Math.max(Math.round(deck.u * 2.6), buttonText.implicitWidth + Math.round(deck.u * 1.2))
 
@@ -187,7 +406,7 @@ Item {
 
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             anchors.fill: parent
-            enabled: deck.loaded
+            enabled: deck.loaded || button.always
             hoverEnabled: true
             onPressed: mouse => {
                 if (mouse.button === Qt.LeftButton)
@@ -202,6 +421,8 @@ Item {
         }
     }
     component Group: Text {
+        // 2 DECKS: no group names (room for the list).
+        visible: !deck.twoDecks
         color: "#6e6e78"
         font.letterSpacing: 1
         font.pixelSize: Math.round(deck.f * 0.5)
@@ -211,15 +432,15 @@ Item {
     Flow {
         id: buttonRow
 
-        spacing: Math.round(deck.u * 1.4)
+        spacing: Math.round(deck.u * (deck.twoDecks ? 0.9 : 1.4))
 
         anchors {
             left: parent.left
             leftMargin: Math.round(deck.u * 0.8)
             right: parent.right
             rightMargin: Math.round(deck.u * 0.8)
-            top: overview.bottom
-            topMargin: Math.round(deck.u * 0.5)
+            top: lanes.bottom
+            topMargin: Math.round(deck.u * (deck.twoDecks ? 0.3 : 0.6))
         }
 
         Column {
@@ -249,6 +470,29 @@ Item {
                 DeckButton {
                     text: jumpSize.value + " ▶"
                     onPressed: deck.tap(jumpForward)
+                }
+            }
+        }
+        Column {
+            spacing: Math.round(deck.u * 0.2)
+
+            Group {
+                text: "DECKS"
+            }
+            Row {
+                spacing: Math.round(deck.u * 0.3)
+
+                DeckButton {
+                    always: true
+                    lit: !deck.twoDecks
+                    text: "1 DECK"
+                    onPressed: deck.twoDecks = false
+                }
+                DeckButton {
+                    always: true
+                    lit: deck.twoDecks
+                    text: "2 DECKS"
+                    onPressed: deck.twoDecks = true
                 }
             }
         }
@@ -301,27 +545,45 @@ Item {
 
                 DeckButton {
                     text: "◀ GRID"
-                    onPressed: deck.tap(gridEarlier)
+                    onPressed: {
+                        deck.tap(gridEarlier);
+                        phrasesAgain.restart();
+                    }
                 }
                 DeckButton {
                     text: "GRID ▶"
-                    onPressed: deck.tap(gridLater)
+                    onPressed: {
+                        deck.tap(gridLater);
+                        phrasesAgain.restart();
+                    }
                 }
                 DeckButton {
                     text: "1 HERE"
-                    onPressed: deck.tap(gridHere)
+                    onPressed: {
+                        deck.tap(gridHere);
+                        phrasesAgain.restart();
+                    }
                 }
                 DeckButton {
                     text: "BPM ½"
-                    onPressed: deck.tap(bpmHalve)
+                    onPressed: {
+                        deck.tap(bpmHalve);
+                        phrasesAgain.restart();
+                    }
                 }
                 DeckButton {
                     text: "BPM ×2"
-                    onPressed: deck.tap(bpmDouble)
+                    onPressed: {
+                        deck.tap(bpmDouble);
+                        phrasesAgain.restart();
+                    }
                 }
                 DeckButton {
                     text: "UNDO"
-                    onPressed: deck.tap(gridUndo)
+                    onPressed: {
+                        deck.tap(gridUndo);
+                        phrasesAgain.restart();
+                    }
                 }
             }
         }

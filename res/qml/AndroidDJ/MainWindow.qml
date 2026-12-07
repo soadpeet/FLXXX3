@@ -307,6 +307,8 @@ Item {
         // Start mode: the controller is already there.
         if (Mixxx.DeviceStatus.controllerConnected)
             root.applyStartMode(true);
+        else
+            root.applyStartMode(false, true);
         // PLAYER mode: upright on Android (the activity already starts so, see MainActivity).
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
         // Computer: the music player in a normal window, the DJ view full screen (main.qml).
@@ -1133,10 +1135,13 @@ Item {
     // for a start with and without a DJ controller ("dj", "player", "last" = as left). The
     // controller is waited for up to 6 s; it may also show up a little later than the window.
     property bool startModeDone: false
-    function applyStartMode(withMixer) {
+    // tentative: at the start without a controller (yet) the mode without one right away, not
+    // only after the 6 s (else PREPARATION / PLAYER switched while the library was in use).
+    function applyStartMode(withMixer, tentative) {
         if (root.startModeDone)
             return;
-        root.startModeDone = true;
+        if (!tentative)
+            root.startModeDone = true;
         const mode = Mixxx.Config.androidSetting(withMixer ? "start_mode_mixer" : "start_mode_nomixer", withMixer ? "dj" : "last");
         if (mode === "dj") {
             AdvSettings.playerMode = false;

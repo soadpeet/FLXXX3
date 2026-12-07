@@ -4164,6 +4164,7 @@ if(QML)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmldevicestatusproxy.cpp)
   # FLXXX3 PLAYER mode: stars and comments given in FLXXX3.
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
+  target_sources(mixxx-qml-lib PRIVATE src/qml/phraseanalysis.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlpcsyncproxy.cpp)
   # UTILITY > STREAM OUTPUT: second output of the set for OBS (Windows: WASAPI, own thread).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlstreamoutputproxy.cpp)

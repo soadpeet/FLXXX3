@@ -297,14 +297,15 @@ Rectangle {
     function playlistEditable(entry) {
         return root.pcSource && root.tab === "playlists" && Mixxx.PcSync.playlistsEditable && !!entry && !entry.isNew && !!entry.id;
     }
-    // The track in the rekordbox collection ("" if it is not in it).
+    // The track for the rekordbox playlists ("" if it cannot go into them). Tracks of the music
+    // folders rekordbox does not know yet ("fx:") are marked: they go into the rekordbox
+    // playlist once rekordbox knows the file. Files only on the phone ("ph:") cannot.
     function rekordboxIdOf(info) {
         if (!info)
             return "";
         root.listRevision;
-        // Tracks only FLXXX3 knows ("fx:" computer, "ph:" phone) are not in rekordbox.
         if (info.match !== undefined && info.id)
-            return /^(fx|ph):/.test(String(info.id)) ? "" : String(info.id);
+            return /^ph:/.test(String(info.id)) ? "" : String(info.id);
         return Mixxx.PcSync.trackIdForUrl(String(info.url || ""));
     }
     // Text about playlist changes not yet in rekordbox ("" when there are none).
@@ -1043,14 +1044,16 @@ Rectangle {
     }
 
     // ================= playback =================
-    readonly property var deck: Mixxx.PlayerManager.getPlayer("[Channel1]")
-    Mixxx.ControlProxy { id: playProxy; group: "[Channel1]"; key: "play" }
-    Mixxx.ControlProxy { id: durationProxy; group: "[Channel1]"; key: "duration" }
-    Mixxx.ControlProxy { id: bpmProxy; group: "[Channel1]"; key: "file_bpm" }
+    // The deck that plays: deck 1; PREPARATION with 2 DECKS: the chosen one.
+    property string activeGroup: "[Channel1]"
+    readonly property var deck: Mixxx.PlayerManager.getPlayer(root.activeGroup)
+    Mixxx.ControlProxy { id: playProxy; group: root.activeGroup; key: "play" }
+    Mixxx.ControlProxy { id: durationProxy; group: root.activeGroup; key: "duration" }
+    Mixxx.ControlProxy { id: bpmProxy; group: root.activeGroup; key: "file_bpm" }
     Mixxx.ControlProxy {
         id: positionProxy
 
-        group: "[Channel1]"
+        group: root.activeGroup
         key: "playposition"
 
         onValueChanged: {
@@ -1162,6 +1165,7 @@ Rectangle {
             root.nowPlayingOpen = false;
             root.resumePosition = root.current ? positionProxy.value : -1;
             root.emptyDecks();
+            root.activeGroup = "[Channel1]";
         } else {
             root.emptyDecks();
             if (root.current && root.resumePosition >= 0) {
@@ -1171,7 +1175,7 @@ Rectangle {
         }
     }
     Mixxx.ControlProxy {
-        group: "[Channel1]"
+        group: root.activeGroup
         key: "track_loaded"
 
         onValueChanged: {
@@ -1198,6 +1202,12 @@ Rectangle {
         if (root.prep) {
             root.nowPlayingOpen = false;
             playProxy.value = 0;
+        } else {
+            // Out of PREPARATION (2 DECKS): only the deck of the player goes on playing.
+            if (root.activeGroup !== "[Channel1]")
+                play1.value = 0;
+            if (root.activeGroup !== "[Channel2]")
+                play2.value = 0;
         }
     }
 
@@ -1774,9 +1784,12 @@ Rectangle {
     }
 
     // ================= PREPARATION: the deck above the library =================
+    // PREPARATION with deck 1 and deck 2: everything above the list as low as it goes.
+    readonly property bool prepCompact: root.prep && prepDeck.twoDecks
     DJ.PrepDeck {
         id: prepDeck
 
+        group: root.activeGroup
         height: root.prep ? implicitHeight : 0
         keysEnabled: !root.popupOpen
         levels: nowPlaying.sketchLevels
@@ -1800,7 +1813,8 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        height: Math.round(root.u * (root.desktop ? 5.2 : 4.0))
+        // PREPARATION with 2 DECKS: a low header, so the list keeps room.
+        height: Math.round(root.u * (root.prepCompact ? 2.8 : root.desktop ? 5.2 : 4.0))
 
         anchors {
             left: parent.left
@@ -1832,7 +1846,7 @@ Rectangle {
         Text {
             color: root.textMain
             elide: Text.ElideRight
-            font.pixelSize: Math.round(root.f * (root.desktop ? 2.3 : 1.8))
+            font.pixelSize: Math.round(root.f * (root.prepCompact ? 1.3 : root.desktop ? 2.3 : 1.8))
             font.weight: Font.Light
             text: root.desktopTitle()
             visible: !root.searchOpen
@@ -2049,6 +2063,9 @@ Rectangle {
     // Source line: which stick / the device, a tap chooses another one.
     Row {
         id: sourceLine
+        // PREPARATION with 2 DECKS: not shown (room for the list; the source is in the side bar).
+        height: root.prepCompact ? 0 : implicitHeight
+        visible: !root.prepCompact
         // Computer: hidden while the song screen covers it (it is see-through there).
         opacity: root.libraryCovered ? 0 : 1
         // Hidden under the song screen: no clicks either.
@@ -4087,7 +4104,7 @@ Rectangle {
     Mixxx.ControlProxy {
         id: volumeProxy
 
-        group: "[Channel1]"
+        group: root.activeGroup
         key: "volume"
     }
 
@@ -6123,7 +6140,7 @@ Rectangle {
                     topPadding: Math.round(root.u * 0.4)
                 }
                 Text {
-                    bottomPadding: Math.round(root.u * 0.5)
+                    bottomPadding: Math.round(root.u * (playlistPicker.trackId.startsWith("fx:") ? 0.15 : 0.5))
                     color: root.textDim
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.f * 0.8)
@@ -6131,6 +6148,19 @@ Rectangle {
                     rightPadding: Math.round(root.u * 0.6)
                     text: playlistPicker.trackTitle
                     width: parent.width
+                }
+                // A track rekordbox does not know yet: in the playlist here at once, in rekordbox
+                // once it knows the file.
+                Text {
+                    bottomPadding: Math.round(root.u * 0.5)
+                    color: root.accent
+                    font.pixelSize: Math.round(root.f * 0.75)
+                    leftPadding: Math.round(root.u * 0.6)
+                    rightPadding: Math.round(root.u * 0.6)
+                    text: "Not in rekordbox yet: it shows in the playlist here now and goes into the rekordbox playlist once rekordbox knows the file."
+                    visible: playlistPicker.trackId.startsWith("fx:")
+                    width: parent.width
+                    wrapMode: Text.WordWrap
                 }
             }
             ListView {
