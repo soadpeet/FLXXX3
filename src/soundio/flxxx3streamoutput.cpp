@@ -50,6 +50,7 @@ FIFO<CSAMPLE>* fifo() {
 std::atomic<bool> s_active{false};
 std::atomic<bool> s_stop{false};
 std::atomic<int> s_sampleRate{0};
+std::atomic<bool> s_controllerOutput{false};
 std::thread s_thread;
 QMutex s_lock; // s_thread start / stop and s_status
 QString s_status;
@@ -279,7 +280,8 @@ bool play(const QString& deviceName, int sampleRate, QString* pError) {
     }
     setStatus(QStringLiteral("running"));
     bool ok = true;
-    while (!s_stop.load() && s_sampleRate.load() == sampleRate) {
+    while (!s_stop.load() && s_sampleRate.load() == sampleRate &&
+            s_controllerOutput.load()) {
         WaitForSingleObject(event, 200);
         UINT32 padding = 0;
         hr = pClient->GetCurrentPadding(&padding);
@@ -322,6 +324,11 @@ bool play(const QString& deviceName, int sampleRate, QString* pError) {
 void run(QString deviceName) {
     const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     while (!s_stop.load()) {
+        if (!s_controllerOutput.load()) {
+            setStatus(QStringLiteral("Waits for the controller"));
+            Sleep(100);
+            continue;
+        }
         const int sampleRate = s_sampleRate.load();
         if (sampleRate <= 0) {
             Sleep(100);
@@ -377,11 +384,15 @@ QString StreamOutput::configuredDevice(UserSettingsPointer pConfig) {
     return pConfig ? pConfig->getValueString(kDeviceKey) : QString();
 }
 
-void StreamOutput::setDevice(UserSettingsPointer pConfig, const QString& device) {
+void StreamOutput::saveDevice(UserSettingsPointer pConfig, const QString& device) {
     if (pConfig) {
         pConfig->setValue(kDeviceKey, device);
         pConfig->save();
     }
+}
+
+void StreamOutput::setDevice(UserSettingsPointer pConfig, const QString& device) {
+    saveDevice(pConfig, device);
     stop();
     if (device.isEmpty()) {
         return;
@@ -391,13 +402,6 @@ void StreamOutput::setDevice(UserSettingsPointer pConfig, const QString& device)
     s_active.store(true);
     s_status = QStringLiteral("starting");
     s_thread = std::thread(run, device);
-}
-
-void StreamOutput::startFromConfig(UserSettingsPointer pConfig) {
-    const QString device = configuredDevice(pConfig);
-    if (!device.isEmpty()) {
-        setDevice(nullptr, device);
-    }
 }
 
 void StreamOutput::stop() {
@@ -412,6 +416,12 @@ void StreamOutput::stop() {
         thread.join();
     }
     setStatus(QString());
+}
+
+void StreamOutput::setControllerOutput(bool controller) {
+    if (s_controllerOutput.exchange(controller) != controller) {
+        kLogger.warning() << "stream output: main output on a controller:" << controller;
+    }
 }
 
 QString StreamOutput::status() {

@@ -25,6 +25,10 @@
 #include "util/defs.h"
 #include "util/sample.h"
 #include "vinylcontrol/defs_vinylcontrol.h"
+#ifdef FLXXX3_STREAM_OUTPUT
+#include "controllers/supportedcontrollers.h"
+#include "soundio/flxxx3streamoutput.h"
+#endif
 
 #ifdef __PIPEWIRE__
 #include "soundio/pipewireenumerator.h"
@@ -472,6 +476,23 @@ SoundDeviceStatus SoundManager::setupDevices() {
             outputDevicesOpened > 0 ?
                     SOUNDMANAGER_CONNECTED : SOUNDMANAGER_DISCONNECTED);
 
+#ifdef FLXXX3_STREAM_OUTPUT
+    {
+        // The stream output only runs while the sound goes to a controller.
+        bool controller = false;
+        if (outputDevicesOpened > 0) {
+            const auto outputs = m_config.getOutputs();
+            for (auto it = outputs.cbegin(); it != outputs.cend(); ++it) {
+                if (flxxx3::findSupportedController(it.key().name)) {
+                    controller = true;
+                    break;
+                }
+            }
+        }
+        mixxx::StreamOutput::setControllerOutput(controller);
+    }
+#endif
+
     // returns OK if we were able to open all the devices the user wanted
     if (devicesNotFound.isEmpty() || pipewireSkipConfig()) {
         emit devicesSetup();
@@ -484,6 +505,9 @@ SoundDeviceStatus SoundManager::setupDevices() {
 closeAndError:
     const bool sleepAfterClosing = false;
     closeDevices(sleepAfterClosing);
+#ifdef FLXXX3_STREAM_OUTPUT
+    mixxx::StreamOutput::setControllerOutput(false);
+#endif
     return status;
 }
 

@@ -857,10 +857,8 @@ void CoreServices::initializeQMLSingletons() {
     mixxx::qml::QmlTrackNotesProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlPcSyncProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlStreamOutputProxy::registerUserSettings(getSettings());
-#ifdef FLXXX3_STREAM_OUTPUT
-    // FLXXX3 on Windows: second output for streaming (UTILITY > STREAM OUTPUT).
-    mixxx::StreamOutput::startFromConfig(getSettings());
-#endif
+// FLXXX3 on Windows: the stream output (UTILITY > STREAM OUTPUT) is started by the UI
+// (QmlStreamOutputProxy) once it is in the DJ mode, never in the player.
     mixxx::qml::QmlLibraryProxy::registerLibrary(getLibrary());
     mixxx::qml::QmlLibraryProxy::registerKeyboardEventFilter(getKeyboardEventFilter());
     mixxx::qml::QmlSoundManagerProxy::registerManager(getSoundManager());

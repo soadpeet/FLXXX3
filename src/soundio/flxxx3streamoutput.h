@@ -32,9 +32,15 @@ class StreamOutput {
     static QString configuredDevice(UserSettingsPointer pConfig);
     /// Stores the device and starts / stops the output.
     static void setDevice(UserSettingsPointer pConfig, const QString& device);
-    /// Starts with the device from the settings (at program start).
-    static void startFromConfig(UserSettingsPointer pConfig);
+    /// Stores the device without starting or stopping anything.
+    static void saveDevice(UserSettingsPointer pConfig, const QString& device);
     static void stop();
+
+    /// Whether the main output goes to a supported controller (set by the SoundManager each
+    /// time it opens the devices). Without one the stream output waits and keeps the device
+    /// closed: on the laptop speakers alone it is not needed, and an open second output made
+    /// the sound on the speakers swell and fade.
+    static void setControllerOutput(bool controller);
 
     /// "" (off), "running", or an error text.
     static QString status();

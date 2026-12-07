@@ -35,10 +35,11 @@ void QmlStreamOutputProxy::setDevice(const QString& device) {
         return;
     }
     m_device = device;
-    StreamOutput::setDevice(s_pConfig, device);
-    if (!m_active) {
-        // Remembered for the DJ mode, not running now.
-        StreamOutput::stop();
+    if (m_active) {
+        StreamOutput::setDevice(s_pConfig, device);
+    } else {
+        // Only remembered for the DJ mode, the device is not opened now.
+        StreamOutput::saveDevice(s_pConfig, device);
     }
     m_status = StreamOutput::status();
     emit changed();

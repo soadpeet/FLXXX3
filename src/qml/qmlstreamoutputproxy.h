@@ -66,7 +66,8 @@ class QmlStreamOutputProxy : public QObject {
     QStringList m_devices;
     QString m_device;
     QString m_status;
-    bool m_active = true;
+    // Off until the UI reports the DJ mode: the stream output never runs in the player.
+    bool m_active = false;
     QTimer m_timer;
 };
 
