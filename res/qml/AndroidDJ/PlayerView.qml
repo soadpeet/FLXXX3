@@ -1619,7 +1619,7 @@ Rectangle {
     function setRatingFor(info, stars) {
         if (!info || !info.url)
             return;
-        Mixxx.TrackNotes.setNote(info, stars === root.ratingOf(info) ? 0 : stars, root.fieldOf(info, "comment"));
+        Mixxx.TrackNotes.setRating(info, stars === root.ratingOf(info) ? 0 : stars);
     }
     // Space: play / pause (not in PREPARATION, the deck has its own key there).
     Shortcut {
@@ -1639,16 +1639,16 @@ Rectangle {
     readonly property string comment: hasNote ? note.comment : (current ? current.comment || "" : "")
     function setRating(stars) {
         if (root.current)
-            Mixxx.TrackNotes.setNote(root.current, stars === root.rating ? 0 : stars, root.comment);
+            Mixxx.TrackNotes.setRating(root.current, stars === root.rating ? 0 : stars);
     }
     // Sliding over the stars: sets exactly this number (0 at the left edge).
     function setRatingTo(stars) {
         if (root.current && stars !== root.rating)
-            Mixxx.TrackNotes.setNote(root.current, stars, root.comment);
+            Mixxx.TrackNotes.setRating(root.current, stars);
     }
     function setComment(text) {
         if (root.current)
-            Mixxx.TrackNotes.setNote(root.current, root.rating, text);
+            Mixxx.TrackNotes.setComment(root.current, text);
     }
     // ---- settings of the music player (⋮ > Utility) ----
     // The infos of a track that can be shown, and those that can be changed quickly.
@@ -5882,8 +5882,10 @@ Rectangle {
             open();
             for (let i = 0; i < names.length; ++i) {
                 const item = infoRepeater.itemAt(i);
-                if (item)
-                    item.field.text = root.fieldOf(track, names[i].id);
+                if (item) {
+                    item.initial = root.fieldOf(track, names[i].id);
+                    item.field.text = item.initial;
+                }
             }
             const first = infoRepeater.itemAt(0);
             if (first) {
@@ -5899,10 +5901,11 @@ Rectangle {
                     continue;
                 const text = (item.field.text + item.field.preeditText).trim();
                 const name = names[i].id;
-                if (text === root.fieldOf(track, name))
+                // Only what was edited here (an untouched field never changes a value).
+                if (text === item.initial.trim() || text === root.fieldOf(track, name))
                     continue;
                 if (name === "comment")
-                    Mixxx.TrackNotes.setNote(track, root.ratingOf(track), text);
+                    Mixxx.TrackNotes.setComment(track, text);
                 else
                     Mixxx.TrackNotes.setField(track, name, text);
             }
@@ -5948,6 +5951,8 @@ Rectangle {
 
                     required property var modelData
                     property alias field: infoField
+                    // The text the field started with (see infoDialog.openFor()).
+                    property string initial: ""
 
                     spacing: Math.round(root.u * 0.2)
                     width: parent ? parent.width : 0

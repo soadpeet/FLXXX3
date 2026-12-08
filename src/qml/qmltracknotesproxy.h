@@ -65,6 +65,10 @@ class QmlTrackNotesProxy : public QObject {
     /// it: url, title, artist, duration and its current `rating` / `comment` (the base values).
     /// When stars and comment are the same as the base values again, the note is removed.
     Q_INVOKABLE void setNote(const QVariantMap& track, int rating, const QString& comment);
+    /// Only the stars (the comment stays as it is).
+    Q_INVOKABLE void setRating(const QVariantMap& track, int rating);
+    /// Only the comment (the stars stay as they are).
+    Q_INVOKABLE void setComment(const QVariantMap& track, const QString& comment);
     /// Changes a text of a track: "title", "artist", "album" or "genre". Kept in the note as
     /// `fields` (with the value before the first change in `baseFields`); the value it had
     /// before removes the change again.

@@ -191,6 +191,8 @@ void QmlTrackNotesProxy::storeNote(const QVariantMap& track, QVariantMap note) {
         }
         return;
     }
+    // A new edit is not what was decided in a conflict any more.
+    note.remove(QStringLiteral("confirmed"));
     note.insert(QStringLiteral("key"), key);
     note.insert(QStringLiteral("file"), QFileInfo(key).fileName());
     note.insert(QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString());
@@ -211,6 +213,24 @@ void QmlTrackNotesProxy::setNote(const QVariantMap& track, int rating, const QSt
     }
     QVariantMap note = startNote(track);
     note.insert(QStringLiteral("rating"), qBound(0, rating, 5));
+    note.insert(QStringLiteral("comment"), comment);
+    storeNote(track, note);
+}
+
+void QmlTrackNotesProxy::setRating(const QVariantMap& track, int rating) {
+    if (keyOf(track.value(QStringLiteral("url")).toString()).isEmpty()) {
+        return;
+    }
+    QVariantMap note = startNote(track);
+    note.insert(QStringLiteral("rating"), qBound(0, rating, 5));
+    storeNote(track, note);
+}
+
+void QmlTrackNotesProxy::setComment(const QVariantMap& track, const QString& comment) {
+    if (keyOf(track.value(QStringLiteral("url")).toString()).isEmpty()) {
+        return;
+    }
+    QVariantMap note = startNote(track);
     note.insert(QStringLiteral("comment"), comment);
     storeNote(track, note);
 }
@@ -323,9 +343,16 @@ void QmlTrackNotesProxy::noteSent(const QString& key,
         return; // changed again since: goes with the next sync
     }
     QVariantMap& note = it.value();
+    QVariantMap confirmed = note.value(QStringLiteral("confirmed")).toMap();
     for (const QString& field : accepted) {
         // The PC has this value now: it is the new starting point.
         setValueOf(&note, field, valueOf(note, field, false), true);
+        confirmed.remove(field);
+    }
+    if (confirmed.isEmpty()) {
+        note.remove(QStringLiteral("confirmed"));
+    } else {
+        note.insert(QStringLiteral("confirmed"), confirmed);
     }
     QVariantMap open = note.value(QStringLiteral("conflicts")).toMap();
     for (auto c = conflicts.constBegin(); c != conflicts.constEnd(); ++c) {
@@ -405,8 +432,12 @@ void QmlTrackNotesProxy::resolveConflict(const QString& key, const QString& fiel
     }
     const QVariant pc = open.take(field);
     if (keepPhone) {
-        // The PC value is the new starting point: the phone's value replaces it.
+        // The PC value is the new starting point: the phone's value replaces it (also when it
+        // empties the value: confirmed).
         setValueOf(&note, field, pc, true);
+        QVariantMap confirmed = note.value(QStringLiteral("confirmed")).toMap();
+        confirmed.insert(field, true);
+        note.insert(QStringLiteral("confirmed"), confirmed);
     } else {
         setValueOf(&note, field, pc, false);
         setValueOf(&note, field, pc, true);

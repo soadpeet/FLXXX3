@@ -133,9 +133,7 @@ Rectangle {
             return;
         }
         // The comment goes to its own track, also when the track changed while editing.
-        const old = Mixxx.TrackNotes.note(track.url);
-        const rating = old && old.rating !== undefined ? old.rating : (track.rating || 0);
-        Mixxx.TrackNotes.setNote(track, rating, text);
+        Mixxx.TrackNotes.setComment(track, text);
     }
     // ---- the info page: all infos of the track ----
     property bool infoOpen: false

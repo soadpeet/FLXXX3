@@ -3344,6 +3344,15 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
                 ++conflicts;
                 continue;
             }
+            // Emptying a comment / text that has a value is only done when the phone confirmed
+            // it (decided "Phone" in a conflict): it may come from a field that was not filled.
+            const bool confirmed = it.value().toObject().value(QStringLiteral("confirmed")).toBool();
+            if (!isRating && !confirmed && wanted.toString().trimmed().isEmpty() &&
+                    !current.toString().trimmed().isEmpty()) {
+                open.insert(field, current);
+                ++conflicts;
+                continue;
+            }
             const QVariant newValue = isRating ? QVariant(std::clamp(wanted.toInt(), 0, 5))
                                                : QVariant(wanted.toString());
             if (!db.setTrackField(trackId, field, newValue, QStringLiteral("phone"))) {
@@ -3393,6 +3402,15 @@ bool QmlPcSyncProxy::sendNotes() {
         }
         if (fields.isEmpty()) {
             continue;
+        }
+        // Values the user chose in a conflict ("Phone").
+        const QVariantMap confirmed = note.value(QStringLiteral("confirmed")).toMap();
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            if (confirmed.value(it.key()).toBool()) {
+                QVariantMap field = it.value().toMap();
+                field.insert(QStringLiteral("confirmed"), true);
+                it.value() = field;
+            }
         }
         const QJsonObject item{{QStringLiteral("key"), key},
                 {QStringLiteral("modified"), note.value(QStringLiteral("modified")).toString()},
