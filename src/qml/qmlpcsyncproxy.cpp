@@ -46,6 +46,7 @@
 #include "library/trackcollectionmanager.h"
 #include "moc_qmlpcsyncproxy.cpp"
 #include "qml/qmllibraryproxy.h"
+#include "qml/qmltracknotesproxy.h"
 #ifdef FLXXX3_REKORDBOX_DB
 #include "qml/rekordboxmasterdb.h"
 #include "library/flxxx3/flxxx3db.h"
@@ -1160,6 +1161,24 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         reply(pSocket, 200, QJsonObject{{QStringLiteral("accepted"), accepted}});
         return;
     }
+    if (method == "POST" && path == "/flxxx3/notes") {
+        // Stars, comments and texts changed on the phone.
+        if (!usesMasterDb()) {
+            reply(pSocket,
+                    409,
+                    QJsonObject{{QStringLiteral("error"),
+                            QStringLiteral("rekordbox library (master.db) not found on the PC")}});
+            return;
+        }
+        const QJsonObject answer = receiveNotes(
+                QJsonDocument::fromJson(body).object().value(QStringLiteral("notes")).toArray());
+        if (answer.contains(QStringLiteral("error"))) {
+            reply(pSocket, 500, answer);
+            return;
+        }
+        reply(pSocket, 200, answer);
+        return;
+    }
     reply(pSocket, 404, QJsonObject{{QStringLiteral("error"), QStringLiteral("unknown")}});
 }
 
@@ -1409,6 +1428,15 @@ void QmlPcSyncProxy::sync() {
         }
         m_syncAfterSend = false;
     }
+    // Then stars, comments and texts (once per sync; their answer calls sync() again).
+    if (!m_notesSent) {
+        m_notesSent = true;
+        if (sendNotes()) {
+            setStatus(QStringLiteral("Sending stars and comments …"), true);
+            return;
+        }
+    }
+    m_notesSent = false;
     if (!m_pNetwork) {
         m_pNetwork = new QNetworkAccessManager(this);
     }
@@ -1453,6 +1481,7 @@ void QmlPcSyncProxy::sync() {
         m_lastSync = QDateTime::currentDateTimeUtc();
         m_pcOnline = true;
         match();
+        takePcValuesIntoNotes();
         saveLibrary();
         saveClient();
         setStatus(QStringLiteral("Done: %1 tracks, %2 playlists")
@@ -2137,6 +2166,17 @@ QString QmlPcSyncProxy::describeChange(const QJsonObject& change) const {
         return QStringLiteral("Move ") + nameOf(playlist) + QStringLiteral(" to ") +
                 nameOf(change.value(QStringLiteral("parent")).toString());
     }
+    if (op == QLatin1String("field")) {
+        const QString field = change.value(QStringLiteral("field")).toString();
+        const QJsonValue value = change.value(QStringLiteral("value"));
+        if (field == QLatin1String("rating")) {
+            return QStringLiteral("Set %1 star(s) on ").arg(value.toInt()) +
+                    trackOf(change.value(QStringLiteral("track")).toString());
+        }
+        return QStringLiteral("Set the %1 of ").arg(field) +
+                trackOf(change.value(QStringLiteral("track")).toString()) + QStringLiteral(" to \"") +
+                value.toString() + QLatin1Char('"');
+    }
     if (op == QLatin1String("deleteTrack")) {
         return QStringLiteral("Delete ") +
                 trackOf(change.value(QStringLiteral("track")).toString()) +
@@ -2159,6 +2199,10 @@ int QmlPcSyncProxy::changesWeight() const {
     int weight = 0;
     for (const QJsonValue& value : m_changes) {
         const QJsonObject change = value.toObject();
+        // Stars / comments / texts: no confirmation (master.db is backed up before writing).
+        if (change.value(QStringLiteral("op")).toString() == QLatin1String("field")) {
+            continue;
+        }
         weight += 1;
         if (change.value(QStringLiteral("op")).toString() == QLatin1String("delete")) {
             const QString text = change.value(QStringLiteral("text")).toString();
@@ -2819,6 +2863,22 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
     // A playlist made earlier may have its rekordbox id by now.
     const QString resolved = resolvePlaylistId(playlist);
     bool changed = false;
+    if (op == QLatin1String("field")) {
+        // A star rating, comment or text of a track.
+        const QString track = change.value(QStringLiteral("track")).toString();
+        QJsonArray tracks = m_library.value(QStringLiteral("tracks")).toArray();
+        for (int i = 0; i < tracks.size(); ++i) {
+            QJsonObject entry = tracks.at(i).toObject();
+            if (entry.value(QStringLiteral("id")).toString() == track) {
+                entry.insert(change.value(QStringLiteral("field")).toString(),
+                        change.value(QStringLiteral("value")));
+                tracks[i] = entry;
+                m_library.insert(QStringLiteral("tracks"), tracks);
+                return true;
+            }
+        }
+        return false;
+    }
     if (op == QLatin1String("deleteTrack")) {
         // Out of the collection and out of every playlist.
         const QString track = change.value(QStringLiteral("track")).toString();
@@ -3192,12 +3252,224 @@ void QmlPcSyncProxy::writeChanges() {
     takeOwnTrackChanges();
     m_changes = QJsonArray();
     saveChanges();
-    kLogger.warning() << count << "playlist changes written to rekordbox";
+    // The stars / comments / texts of the phone are in rekordbox now.
+    if (s_pConfig) {
+        mixxx::flxxx3db::Database db;
+        if (db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig))) {
+            QList<qint64> delivered;
+            for (const auto& change : db.pendingChanges(QStringLiteral("rekordbox"))) {
+                if (change.entity == QLatin1String("track")) {
+                    delivered.append(change.id);
+                }
+            }
+            if (!delivered.isEmpty()) {
+                db.markDelivered(QStringLiteral("rekordbox"), delivered);
+            }
+        }
+    }
+    kLogger.warning() << count << "changes written to rekordbox";
     setChangesState(QString());
     emit changesChanged();
     m_dbStamp = 0;
     loadLocalCollection();
 #endif
+}
+
+// Computer: the notes of a phone. A field is taken when the PC still has the value the phone
+// started from (or has the new value already); otherwise it is a conflict the phone decides.
+QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
+    QJsonArray results;
+#ifdef FLXXX3_REKORDBOX_DB
+    loadLocalCollection();
+    mixxx::flxxx3db::Database db;
+    QString error;
+    if (!s_pConfig || !db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig), &error)) {
+        return QJsonObject{{QStringLiteral("error"), QStringLiteral("flxxx3.db: ") + error}};
+    }
+    static const QStringList kFields = {QStringLiteral("rating"),
+            QStringLiteral("comment"),
+            QStringLiteral("title"),
+            QStringLiteral("artist"),
+            QStringLiteral("album"),
+            QStringLiteral("genre")};
+    int taken = 0;
+    int conflicts = 0;
+    for (const QJsonValue& value : notes) {
+        const QJsonObject note = value.toObject();
+        QJsonObject result;
+        result.insert(QStringLiteral("key"), note.value(QStringLiteral("key")));
+        result.insert(QStringLiteral("modified"), note.value(QStringLiteral("modified")));
+        const QString id = note.value(QStringLiteral("id")).toString();
+        const qint64 trackId = db.trackIdForSource(QStringLiteral("rekordbox"), id);
+        const auto track = trackId > 0 ? db.track(trackId) : std::nullopt;
+        if (!track) {
+            result.insert(QStringLiteral("unknown"), true);
+            results.append(result);
+            continue;
+        }
+        QJsonArray accepted;
+        QJsonObject open;
+        const QJsonObject fields = note.value(QStringLiteral("fields")).toObject();
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            const QString& field = it.key();
+            if (!kFields.contains(field)) {
+                continue;
+            }
+            const QJsonValue wanted = it.value().toObject().value(QStringLiteral("value"));
+            const QJsonValue base = it.value().toObject().value(QStringLiteral("base"));
+            QJsonValue current;
+            if (field == QLatin1String("rating")) {
+                current = track->rating;
+            } else if (field == QLatin1String("comment")) {
+                current = track->comment;
+            } else if (field == QLatin1String("title")) {
+                current = track->title;
+            } else if (field == QLatin1String("artist")) {
+                current = track->artist;
+            } else if (field == QLatin1String("album")) {
+                current = track->album;
+            } else {
+                current = track->genre;
+            }
+            const bool isRating = field == QLatin1String("rating");
+            auto same = [isRating](const QJsonValue& a, const QJsonValue& b) {
+                return isRating ? a.toInt() == b.toInt() : a.toString() == b.toString();
+            };
+            if (same(current, wanted)) {
+                accepted.append(field);
+                continue;
+            }
+            if (!same(current, base)) {
+                open.insert(field, current); // changed on the PC / in rekordbox meanwhile
+                ++conflicts;
+                continue;
+            }
+            const QVariant newValue = isRating ? QVariant(std::clamp(wanted.toInt(), 0, 5))
+                                               : QVariant(wanted.toString());
+            if (!db.setTrackField(trackId, field, newValue, QStringLiteral("phone"))) {
+                kLogger.warning() << "note not taken:" << db.lastError();
+                continue;
+            }
+            addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("field")},
+                    {QStringLiteral("track"), id},
+                    {QStringLiteral("field"), field},
+                    {QStringLiteral("value"), QJsonValue::fromVariant(newValue)}});
+            accepted.append(field);
+            ++taken;
+        }
+        result.insert(QStringLiteral("accepted"), accepted);
+        if (!open.isEmpty()) {
+            result.insert(QStringLiteral("conflicts"), open);
+        }
+        results.append(result);
+    }
+    kLogger.warning() << "notes from the phone:" << notes.size() << "tracks," << taken
+                      << "values taken," << conflicts << "conflicts";
+#else
+    Q_UNUSED(notes);
+#endif
+    return QJsonObject{{QStringLiteral("results"), results}};
+}
+
+// Phone: the notes not yet on the PC go there (only tracks the PC knows).
+bool QmlPcSyncProxy::sendNotes() {
+    QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    if (!pNotes || m_token.isEmpty() || m_host.isEmpty()) {
+        return false;
+    }
+    QJsonArray batch;
+    int bytes = 0;
+    for (const QVariant& value : pNotes->pendingNotes()) {
+        const QVariantMap note = value.toMap();
+        const QString key = note.value(QStringLiteral("key")).toString();
+        const QString id = trackIdForUrl(QUrl::fromLocalFile(key).toString());
+        if (id.isEmpty()) {
+            continue; // a file the PC does not have
+        }
+        // Fields with an open conflict wait for the decision.
+        QVariantMap fields = QmlTrackNotesProxy::changedFields(note);
+        for (const QString& field : note.value(QStringLiteral("conflicts")).toMap().keys()) {
+            fields.remove(field);
+        }
+        if (fields.isEmpty()) {
+            continue;
+        }
+        const QJsonObject item{{QStringLiteral("key"), key},
+                {QStringLiteral("modified"), note.value(QStringLiteral("modified")).toString()},
+                {QStringLiteral("id"), id},
+                {QStringLiteral("fields"), QJsonObject::fromVariantMap(fields)}};
+        bytes += static_cast<int>(QJsonDocument(item).toJson(QJsonDocument::Compact).size());
+        if (bytes > kMaxRequestBytes - 1024) {
+            break; // the rest with the next sync
+        }
+        batch.append(item);
+    }
+    if (batch.isEmpty()) {
+        return false;
+    }
+    if (!m_pNetwork) {
+        m_pNetwork = new QNetworkAccessManager(this);
+    }
+    QNetworkRequest request(
+            QUrl(QStringLiteral("http://%1:%2/flxxx3/notes").arg(m_host).arg(m_port)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setTransferTimeout(15000);
+    const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("notes"), batch}})
+                                    .toJson(QJsonDocument::Compact);
+    QNetworkReply* pReply = m_pNetwork->post(request, body);
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
+        pReply->deleteLater();
+        const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
+        QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+        if (code == 200 && pNotes) {
+            for (const QJsonValue& value : answer.value(QStringLiteral("results")).toArray()) {
+                const QJsonObject result = value.toObject();
+                if (result.value(QStringLiteral("unknown")).toBool()) {
+                    continue;
+                }
+                QStringList accepted;
+                for (const QJsonValue& field : result.value(QStringLiteral("accepted")).toArray()) {
+                    accepted.append(field.toString());
+                }
+                pNotes->noteSent(result.value(QStringLiteral("key")).toString(),
+                        result.value(QStringLiteral("modified")).toString(),
+                        accepted,
+                        result.value(QStringLiteral("conflicts")).toObject().toVariantMap());
+            }
+        } else if (code != 200) {
+            kLogger.warning() << "notes not sent:" << code
+                              << answer.value(QStringLiteral("error")).toString();
+        }
+        sync(); // the collection (m_notesSent: the notes are not sent twice)
+    });
+    return true;
+}
+
+// Phone: notes follow the values the PC has now.
+void QmlPcSyncProxy::takePcValuesIntoNotes() {
+    QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    if (!pNotes) {
+        return;
+    }
+    QHash<QString, QJsonObject> tracks;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        tracks.insert(track.value(QStringLiteral("id")).toString(), track);
+    }
+    for (const QString& key : pNotes->noteKeys()) {
+        const QString id = trackIdForUrl(QUrl::fromLocalFile(key).toString());
+        if (id.isEmpty() || !tracks.contains(id)) {
+            continue;
+        }
+        const QJsonObject track = tracks.value(id);
+        QVariantMap values;
+        for (const char* field : {"rating", "comment", "title", "artist", "album", "genre"}) {
+            values.insert(QLatin1String(field), track.value(QLatin1String(field)).toVariant());
+        }
+        pNotes->takePcValues(key, values);
+    }
 }
 
 // Phone: the changes to the computer.

@@ -18,6 +18,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <functional>
+#include <tuple>
 
 #include "library/dao/analysisdao.h"
 #include "library/flxxx3/flxxx3db.h"
@@ -326,11 +327,30 @@ QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) 
                     QFileInfo(path).suffix().toLower());
         }
         if (!localCues.contains(t.uuid)) {
-            const QList<Database::Cue> cues = cuesOf.value(content);
-            if (!db.setCues(t.id, cues, kSourceRekordbox)) {
-                return db.lastError();
+            QList<Database::Cue> cues = cuesOf.value(content);
+            // Only when they changed (each change goes on the change list for the phone).
+            QList<Database::Cue> before = old.trackId > 0 ? db.cues(t.id) : QList<Database::Cue>();
+            const auto order = [](const Database::Cue& a, const Database::Cue& b) {
+                return std::tie(a.kind, a.slot, a.positionMs) < std::tie(b.kind, b.slot, b.positionMs);
+            };
+            std::sort(cues.begin(), cues.end(), order);
+            std::sort(before.begin(), before.end(), order);
+            const bool same = cues.size() == before.size() &&
+                    std::equal(cues.cbegin(),
+                            cues.cend(),
+                            before.cbegin(),
+                            [](const Database::Cue& a, const Database::Cue& b) {
+                                return a.kind == b.kind && a.slot == b.slot &&
+                                        qFuzzyCompare(1.0 + a.positionMs, 1.0 + b.positionMs) &&
+                                        qFuzzyCompare(1.0 + a.lengthMs, 1.0 + b.lengthMs) &&
+                                        a.name == b.name;
+                            });
+            if (!same) {
+                if (!db.setCues(t.id, cues, kSourceRekordbox)) {
+                    return db.lastError();
+                }
+                cueCount += static_cast<int>(cues.size());
             }
-            cueCount += static_cast<int>(cues.size());
         }
         // Beat grid and waveform summary from the analysis file of rekordbox.
         if (!anlz.isEmpty()) {

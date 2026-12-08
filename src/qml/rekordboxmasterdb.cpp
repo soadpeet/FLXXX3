@@ -128,6 +128,10 @@ class Statement {
         sqlite3_bind_int64(m_pStmt, index, value);
         return *this;
     }
+    Statement& null(int index) {
+        sqlite3_bind_null(m_pStmt, index);
+        return *this;
+    }
     /// The next row (false: no more rows or an error).
     bool next() {
         return m_pStmt && sqlite3_step(m_pStmt) == SQLITE_ROW;
@@ -977,6 +981,137 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                     movedXml.insert(playlist, parent);
                 } else {
                     touchedXml.insert(playlist);
+                }
+                ++applied;
+            } else if (op == QLatin1String("field")) {
+                // A star rating, comment or text of a track (artist, album and genre are
+                // names in their own tables: an existing entry of that name, else a new one).
+                const QString track = change.value(QStringLiteral("track")).toString();
+                const QString field = change.value(QStringLiteral("field")).toString();
+                {
+                    Statement query(db,
+                            "SELECT 1 FROM djmdContent WHERE ID = ? AND rb_local_deleted = 0");
+                    query.text(1, track);
+                    if (!query.next()) {
+                        continue;
+                    }
+                }
+                QByteArray column;
+                QString text;
+                qint64 number = 0;
+                bool isNumber = false;
+                bool isNull = false;
+                if (field == QLatin1String("rating")) {
+                    column = "Rating";
+                    number = std::clamp(change.value(QStringLiteral("value")).toInt(), 0, 5);
+                    isNumber = true;
+                } else if (field == QLatin1String("comment")) {
+                    column = "Commnt";
+                    text = change.value(QStringLiteral("value")).toString();
+                } else if (field == QLatin1String("title")) {
+                    column = "Title";
+                    text = change.value(QStringLiteral("value")).toString();
+                } else if (field == QLatin1String("artist") || field == QLatin1String("album") ||
+                        field == QLatin1String("genre")) {
+                    const QByteArray table = field == QLatin1String("artist")
+                            ? QByteArrayLiteral("djmdArtist")
+                            : field == QLatin1String("album") ? QByteArrayLiteral("djmdAlbum")
+                                                              : QByteArrayLiteral("djmdGenre");
+                    column = field == QLatin1String("artist")
+                            ? QByteArrayLiteral("ArtistID")
+                            : field == QLatin1String("album") ? QByteArrayLiteral("AlbumID")
+                                                              : QByteArrayLiteral("GenreID");
+                    const QString name = change.value(QStringLiteral("value")).toString().trimmed();
+                    if (name.isEmpty()) {
+                        isNull = true;
+                    } else {
+                        const QByteArray find = "SELECT ID FROM " + table +
+                                " WHERE Name = ? AND rb_local_deleted = 0 ORDER BY ID LIMIT 1";
+                        Statement query(db, find.constData());
+                        query.text(1, name);
+                        if (query.next()) {
+                            text = query.textAt(0);
+                        } else {
+                            // A new entry with the columns this table has.
+                            QStringList columns;
+                            {
+                                const QByteArray info = "PRAGMA table_info(" + table + ")";
+                                Statement infoQuery(db, info.constData());
+                                while (infoQuery.next()) {
+                                    columns.append(infoQuery.textAt(1));
+                                }
+                            }
+                            QString id;
+                            for (int attempt = 0; attempt < 1000 && id.isEmpty(); ++attempt) {
+                                const quint32 candidate = QRandomGenerator::system()->generate() >> 4;
+                                if (candidate < 100) {
+                                    continue;
+                                }
+                                const QByteArray taken = "SELECT 1 FROM " + table + " WHERE ID = ?";
+                                Statement check(db, taken.constData());
+                                check.text(1, QString::number(candidate));
+                                if (!check.next()) {
+                                    id = QString::number(candidate);
+                                }
+                            }
+                            if (id.isEmpty()) {
+                                return fail(QStringLiteral("no free id in ") +
+                                        QString::fromLatin1(table));
+                            }
+                            QList<QPair<QByteArray, QVariant>> values = {
+                                    {"ID", id},
+                                    {"Name", name},
+                                    {"UUID", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                                    {"rb_data_status", 0},
+                                    {"rb_local_data_status", 0},
+                                    {"rb_local_deleted", 0},
+                                    {"rb_local_synced", 0},
+                                    {"rb_local_usn", ++usn},
+                                    {"created_at", now},
+                                    {"updated_at", now}};
+                            QByteArray names;
+                            QByteArray marks;
+                            QList<QVariant> bound;
+                            for (const auto& value : std::as_const(values)) {
+                                if (!columns.contains(QString::fromLatin1(value.first))) {
+                                    continue;
+                                }
+                                names += (names.isEmpty() ? "" : ", ") + value.first;
+                                marks += marks.isEmpty() ? "?" : ", ?";
+                                bound.append(value.second);
+                            }
+                            const QByteArray sql =
+                                    "INSERT INTO " + table + " (" + names + ") VALUES (" + marks + ")";
+                            Statement insert(db, sql.constData());
+                            for (int i = 0; i < bound.size(); ++i) {
+                                if (bound.at(i).typeId() == QMetaType::QString) {
+                                    insert.text(i + 1, bound.at(i).toString());
+                                } else {
+                                    insert.integer(i + 1, bound.at(i).toLongLong());
+                                }
+                            }
+                            if (!insert.run()) {
+                                return fail(insert.error());
+                            }
+                            text = id;
+                        }
+                    }
+                } else {
+                    continue;
+                }
+                const QByteArray sql = "UPDATE djmdContent SET " + column +
+                        " = ?, updated_at = ?, rb_local_usn = ? WHERE ID = ?";
+                Statement update(db, sql.constData());
+                if (isNull) {
+                    update.null(1);
+                } else if (isNumber) {
+                    update.integer(1, number);
+                } else {
+                    update.text(1, text);
+                }
+                update.text(2, now).integer(3, ++usn).text(4, track);
+                if (!update.run()) {
+                    return fail(update.error());
                 }
                 ++applied;
             } else if (op == QLatin1String("deleteTrack")) {

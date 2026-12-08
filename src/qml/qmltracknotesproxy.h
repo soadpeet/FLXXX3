@@ -32,10 +32,13 @@ class QmlTrackNotesProxy : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     // Notes that were not synchronised yet.
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
+    // Values changed here and on the PC differently (to be decided, see conflicts()).
+    Q_PROPERTY(int conflictCount READ conflictCount NOTIFY changed)
     QML_NAMED_ELEMENT(TrackNotes)
     QML_SINGLETON
   public:
     explicit QmlTrackNotesProxy(QObject* parent = nullptr);
+    ~QmlTrackNotesProxy() override;
 
     static QmlTrackNotesProxy* create(
             QQmlEngine* pQmlEngine, [[maybe_unused]] QJSEngine* pJsEngine) {
@@ -49,6 +52,11 @@ class QmlTrackNotesProxy : public QObject {
         return m_revision;
     }
     int pendingCount() const;
+    int conflictCount() const;
+    /// The one instance QML made (null before QML first used TrackNotes).
+    static QmlTrackNotesProxy* instance() {
+        return s_pInstance;
+    }
 
     /// The note of a track (url or path): { rating, comment, modified, synced } or an empty map.
     Q_INVOKABLE QVariantMap note(const QString& url) const;
@@ -63,6 +71,29 @@ class QmlTrackNotesProxy : public QObject {
     Q_INVOKABLE void setField(const QVariantMap& track, const QString& name, const QString& value);
     /// All notes that were not synchronised yet (for the synchronisation with the computer).
     Q_INVOKABLE QVariantList pendingNotes() const;
+
+    // ---- Synchronisation with the computer (QmlPcSyncProxy) ----
+    // The values of a note by name: "rating", "comment", "title", "artist", "album", "genre".
+    /// What the note changed: field -> {value, base} (only fields that differ from the base).
+    static QVariantMap changedFields(const QVariantMap& note);
+    /// The PC answered a sent note (`modified`: the time of the note when it was sent; a note
+    /// changed since is left as it is). `accepted`: fields the PC has now; `conflicts`: field ->
+    /// the value on the PC (that changed differently since).
+    void noteSent(const QString& key,
+            const QString& modified,
+            const QStringList& accepted,
+            const QVariantMap& conflicts);
+    /// The values the PC has now for the track of the note (field -> value). Fields not changed
+    /// here (or already on the PC) follow them, so changes made in rekordbox show up here.
+    void takePcValues(const QString& key, const QVariantMap& values);
+    QStringList noteKeys() const {
+        return m_notes.keys();
+    }
+    /// The open conflicts: [{ key, title, artist, field, phone, pc }].
+    Q_INVOKABLE QVariantList conflicts() const;
+    /// Decides a conflict: `keepPhone` sends the value of the phone again (it then replaces the
+    /// one of the PC), otherwise the value of the PC is taken here.
+    Q_INVOKABLE void resolveConflict(const QString& key, const QString& field, bool keepPhone);
 
     /// The key of a track: the cleaned local path (lower case on Windows).
     static QString keyOf(const QString& urlOrPath);
@@ -100,6 +131,7 @@ class QmlTrackNotesProxy : public QObject {
     QString filePath() const;
 
     static inline UserSettingsPointer s_pConfig;
+    static inline QmlTrackNotesProxy* s_pInstance = nullptr;
     QHash<QString, QVariantMap> m_notes;
     int m_revision = 0;
     bool m_loaded = false;

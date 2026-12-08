@@ -39,6 +39,13 @@ constexpr int kFileVersion = 1;
 QmlTrackNotesProxy::QmlTrackNotesProxy(QObject* parent)
         : QObject(parent) {
     load();
+    s_pInstance = this;
+}
+
+QmlTrackNotesProxy::~QmlTrackNotesProxy() {
+    if (s_pInstance == this) {
+        s_pInstance = nullptr;
+    }
 }
 
 QString QmlTrackNotesProxy::keyOf(const QString& urlOrPath) {
@@ -233,6 +240,186 @@ void QmlTrackNotesProxy::setField(
     note.insert(QStringLiteral("fields"), fields);
     note.insert(QStringLiteral("baseFields"), baseFields);
     storeNote(track, note);
+}
+
+namespace {
+const QStringList kTextFields = {QStringLiteral("title"),
+        QStringLiteral("artist"),
+        QStringLiteral("album"),
+        QStringLiteral("genre")};
+
+QVariant valueOf(const QVariantMap& note, const QString& field, bool base) {
+    if (field == QLatin1String("rating")) {
+        return note.value(base ? QStringLiteral("baseRating") : QStringLiteral("rating")).toInt();
+    }
+    if (field == QLatin1String("comment")) {
+        return note.value(base ? QStringLiteral("baseComment") : QStringLiteral("comment"))
+                .toString();
+    }
+    const QVariantMap fields =
+            note.value(base ? QStringLiteral("baseFields") : QStringLiteral("fields")).toMap();
+    return fields.contains(field) ? fields.value(field) : QVariant();
+}
+
+void setValueOf(QVariantMap* pNote, const QString& field, const QVariant& value, bool base) {
+    if (field == QLatin1String("rating")) {
+        pNote->insert(base ? QStringLiteral("baseRating") : QStringLiteral("rating"),
+                qBound(0, value.toInt(), 5));
+        return;
+    }
+    if (field == QLatin1String("comment")) {
+        pNote->insert(base ? QStringLiteral("baseComment") : QStringLiteral("comment"),
+                value.toString());
+        return;
+    }
+    const QString key = base ? QStringLiteral("baseFields") : QStringLiteral("fields");
+    QVariantMap fields = pNote->value(key).toMap();
+    fields.insert(field, value.toString());
+    pNote->insert(key, fields);
+}
+
+bool sameValue(const QString& field, const QVariant& a, const QVariant& b) {
+    if (field == QLatin1String("rating")) {
+        return a.toInt() == b.toInt();
+    }
+    return a.toString() == b.toString();
+}
+} // namespace
+
+int QmlTrackNotesProxy::conflictCount() const {
+    int count = 0;
+    for (auto it = m_notes.constBegin(); it != m_notes.constEnd(); ++it) {
+        count += static_cast<int>(it.value().value(QStringLiteral("conflicts")).toMap().size());
+    }
+    return count;
+}
+
+QVariantMap QmlTrackNotesProxy::changedFields(const QVariantMap& note) {
+    QVariantMap changed;
+    QStringList fields{QStringLiteral("rating"), QStringLiteral("comment")};
+    fields += kTextFields;
+    for (const QString& field : std::as_const(fields)) {
+        const QVariant value = valueOf(note, field, false);
+        if (!value.isValid()) {
+            continue;
+        }
+        const QVariant base = valueOf(note, field, true);
+        if (!sameValue(field, value, base)) {
+            changed.insert(field,
+                    QVariantMap{{QStringLiteral("value"), value},
+                            {QStringLiteral("base"), base}});
+        }
+    }
+    return changed;
+}
+
+void QmlTrackNotesProxy::noteSent(const QString& key,
+        const QString& modified,
+        const QStringList& accepted,
+        const QVariantMap& conflicts) {
+    auto it = m_notes.find(key);
+    if (it == m_notes.end() ||
+            it.value().value(QStringLiteral("modified")).toString() != modified) {
+        return; // changed again since: goes with the next sync
+    }
+    QVariantMap& note = it.value();
+    for (const QString& field : accepted) {
+        // The PC has this value now: it is the new starting point.
+        setValueOf(&note, field, valueOf(note, field, false), true);
+    }
+    QVariantMap open = note.value(QStringLiteral("conflicts")).toMap();
+    for (auto c = conflicts.constBegin(); c != conflicts.constEnd(); ++c) {
+        open.insert(c.key(), c.value());
+    }
+    for (const QString& field : accepted) {
+        open.remove(field);
+    }
+    if (open.isEmpty()) {
+        note.remove(QStringLiteral("conflicts"));
+    } else {
+        note.insert(QStringLiteral("conflicts"), open);
+    }
+    note.insert(QStringLiteral("synced"), changedFields(note).isEmpty());
+    save();
+    ++m_revision;
+    emit changed();
+}
+
+void QmlTrackNotesProxy::takePcValues(const QString& key, const QVariantMap& values) {
+    auto it = m_notes.find(key);
+    if (it == m_notes.end()) {
+        return;
+    }
+    QVariantMap& note = it.value();
+    const QVariantMap open = note.value(QStringLiteral("conflicts")).toMap();
+    bool changedNote = false;
+    for (auto v = values.constBegin(); v != values.constEnd(); ++v) {
+        const QString& field = v.key();
+        const QVariant value = valueOf(note, field, false);
+        if (open.contains(field) ||
+                (value.isValid() && !sameValue(field, value, valueOf(note, field, true)))) {
+            continue; // changed here and not on the PC yet
+        }
+        if (!value.isValid() && field != QLatin1String("rating") &&
+                field != QLatin1String("comment")) {
+            continue; // a text this note never changed: the list shows the PC value anyway
+        }
+        if (!sameValue(field, value, v.value())) {
+            setValueOf(&note, field, v.value(), false);
+            setValueOf(&note, field, v.value(), true);
+            changedNote = true;
+        }
+    }
+    if (changedNote) {
+        save();
+        ++m_revision;
+        emit changed();
+    }
+}
+
+QVariantList QmlTrackNotesProxy::conflicts() const {
+    QVariantList list;
+    for (auto it = m_notes.constBegin(); it != m_notes.constEnd(); ++it) {
+        const QVariantMap open = it.value().value(QStringLiteral("conflicts")).toMap();
+        for (auto c = open.constBegin(); c != open.constEnd(); ++c) {
+            list.append(QVariantMap{{QStringLiteral("key"), it.key()},
+                    {QStringLiteral("title"), it.value().value(QStringLiteral("title"))},
+                    {QStringLiteral("artist"), it.value().value(QStringLiteral("artist"))},
+                    {QStringLiteral("field"), c.key()},
+                    {QStringLiteral("phone"), valueOf(it.value(), c.key(), false)},
+                    {QStringLiteral("pc"), c.value()}});
+        }
+    }
+    return list;
+}
+
+void QmlTrackNotesProxy::resolveConflict(const QString& key, const QString& field, bool keepPhone) {
+    auto it = m_notes.find(key);
+    if (it == m_notes.end()) {
+        return;
+    }
+    QVariantMap& note = it.value();
+    QVariantMap open = note.value(QStringLiteral("conflicts")).toMap();
+    if (!open.contains(field)) {
+        return;
+    }
+    const QVariant pc = open.take(field);
+    if (keepPhone) {
+        // The PC value is the new starting point: the phone's value replaces it.
+        setValueOf(&note, field, pc, true);
+    } else {
+        setValueOf(&note, field, pc, false);
+        setValueOf(&note, field, pc, true);
+    }
+    if (open.isEmpty()) {
+        note.remove(QStringLiteral("conflicts"));
+    } else {
+        note.insert(QStringLiteral("conflicts"), open);
+    }
+    note.insert(QStringLiteral("synced"), changedFields(note).isEmpty());
+    save();
+    ++m_revision;
+    emit changed();
 }
 
 QVariantList QmlTrackNotesProxy::pendingNotes() const {

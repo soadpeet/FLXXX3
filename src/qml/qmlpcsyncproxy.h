@@ -353,6 +353,12 @@ class QmlPcSyncProxy : public QObject {
     void setChangesState(const QString& state);
     void writeChanges();  // computer
     void sendChanges();   // phone
+    /// Phone: stars, comments and texts changed here go to the PC (false: nothing to send).
+    bool sendNotes();
+    /// Phone: notes follow what the PC has now (changes made in rekordbox).
+    void takePcValuesIntoNotes();
+    /// Computer: the notes of a phone ({ notes: [{ key, modified, id, fields }] }).
+    QJsonObject receiveNotes(const QJsonArray& notes);
     bool usesMasterDb() const;
     /// Reads the library (flxxx3.db, synced with master.db) in the background; its end calls
     /// loadLocalCollection() again.
@@ -425,6 +431,7 @@ class QmlPcSyncProxy : public QObject {
     QDateTime m_lastBackup;               // computer
     bool m_sending = false;               // phone
     bool m_syncAfterSend = false;         // phone: sync() waits for the changes to go out
+    bool m_notesSent = false;             // phone: the notes of this sync went out already
     QStringList m_seenUids;               // computer: changes already taken (no doubles)
     int m_matched = 0;
     int m_ambiguous = 0;

@@ -418,6 +418,94 @@ Popup {
                     }
                 }
             }
+            // Phone: stars / comments / texts changed here and on the PC differently: which one
+            // stays (the other is replaced with the next sync).
+            Rectangle {
+                id: conflictBox
+
+                readonly property var items: Mixxx.TrackNotes.revision >= 0 ? Mixxx.TrackNotes.conflicts() : []
+
+                function shown(field, value) {
+                    if (field === "rating")
+                        return value > 0 ? value + " ★" : "no stars";
+                    const text = String(value === undefined || value === null ? "" : value);
+                    return text === "" ? "(empty)" : "“" + text + "”";
+                }
+
+                border.color: "#e0a040"
+                border.width: 1
+                color: "#1c1c22"
+                height: conflictColumn.height + Math.round(dialog.u * 1.4)
+                radius: Math.round(dialog.u * 0.7)
+                visible: !dialog.isServer && items.length > 0
+                width: parent.width
+
+                Column {
+                    id: conflictColumn
+
+                    anchors.centerIn: parent
+                    spacing: Math.round(dialog.u * 0.6)
+                    width: parent.width - Math.round(dialog.u * 1.6)
+
+                    Text {
+                        color: "#e0a040"
+                        font.pixelSize: Math.round(dialog.f * 0.92)
+                        font.weight: Font.DemiBold
+                        text: conflictBox.items.length === 1 ? "1 value changed here and on the PC" : conflictBox.items.length + " values changed here and on the PC"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: conflictBox.items
+
+                        Column {
+                            id: conflictRow
+
+                            required property var modelData
+
+                            spacing: Math.round(dialog.u * 0.3)
+                            width: conflictColumn.width
+
+                            Text {
+                                color: "#ffffff"
+                                elide: Text.ElideRight
+                                font.pixelSize: Math.round(dialog.f * 0.85)
+                                text: (conflictRow.modelData.title || conflictRow.modelData.key) + (conflictRow.modelData.artist ? " – " + conflictRow.modelData.artist : "") + "  ·  " + conflictRow.modelData.field
+                                width: parent.width
+                            }
+                            Row {
+                                spacing: Math.round(dialog.u * 0.5)
+                                width: parent.width
+
+                                WideButton {
+                                    height: Math.round(dialog.u * 2.4)
+                                    text: "Phone: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.phone)
+                                    width: (parent.width - parent.spacing) / 2
+                                    onClicked: Mixxx.TrackNotes.resolveConflict(conflictRow.modelData.key, conflictRow.modelData.field, true)
+                                }
+                                WideButton {
+                                    height: Math.round(dialog.u * 2.4)
+                                    text: "PC: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.pc)
+                                    width: (parent.width - parent.spacing) / 2
+                                    onClicked: Mixxx.TrackNotes.resolveConflict(conflictRow.modelData.key, conflictRow.modelData.field, false)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        color: "#9a9aa3"
+                        font.pixelSize: Math.round(dialog.f * 0.78)
+                        text: "“Phone” goes to the PC and rekordbox with the next sync."
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+            // Phone: changes not yet on the PC.
+            Hint {
+                text: Mixxx.TrackNotes.pendingCount === 1 ? "1 track with stars / comments to send" : Mixxx.TrackNotes.pendingCount + " tracks with stars / comments to send"
+                visible: !dialog.isServer && dialog.phase === "connected" && Mixxx.TrackNotes.pendingCount > 0
+            }
             // Computer: what the phone gets.
             Text {
                 color: "#e05050"
