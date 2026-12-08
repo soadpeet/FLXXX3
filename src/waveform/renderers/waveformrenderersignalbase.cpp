@@ -7,6 +7,7 @@
 #include "control/controlproxy.h"
 #include "moc_waveformrenderersignalbase.cpp"
 #include "waveform/rekordbox3band.h"
+#include "waveform/rekordbox3bandscale.h"
 #include "waveform/waveform.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "waveformwidgetrenderer.h"
@@ -259,7 +260,15 @@ float WaveformRendererSignalBase::trackAutoGain(const Waveform* pWaveform, int d
     int histogram[256] = {};
     int nonZero = 0;
     for (int i = 0; i < dataSize; ++i) {
-        const unsigned char v = pData[i].filtered.all;
+        unsigned char v = pData[i].filtered.all;
+        if (!threeBand) {
+            // Own analysis: drawn on the Rekordbox scale (rekordbox3bandscale.h).
+            unsigned char low = pData[i].filtered.low;
+            unsigned char mid = pData[i].filtered.mid;
+            unsigned char high = pData[i].filtered.high;
+            rekordbox3band::ownToRekordbox(&low, &mid, &high);
+            v = std::max(low, std::max(mid, high));
+        }
         ++histogram[v];
         if (v > 0) {
             ++nonZero;
@@ -278,10 +287,9 @@ float WaveformRendererSignalBase::trackAutoGain(const Waveform* pWaveform, int d
     // 0.9: leave room for the ticks at the top and bottom.
     // 3-band data is drawn as it is (no expandPeaks) and, like in Rekordbox, the
     // loudest columns reach a little over half of the height.
-    const float gain = threeBand
-            ? (maxAll > 8 ? std::min(8.0f, 0.56f * 255.0f / static_cast<float>(maxAll)) : 0.56f)
-            : (maxAll > 8 ? std::min(4.0f, 0.855f * 255.0f / expandPeaks(static_cast<float>(maxAll)))
-                          : 0.855f);
+    // The own analysis is drawn the same way (on the Rekordbox scale).
+    const float gain =
+            maxAll > 8 ? std::min(8.0f, 0.56f * 255.0f / static_cast<float>(maxAll)) : 0.56f;
     if (cache.size() > 16) {
         cache.clear();
     }
@@ -311,39 +319,30 @@ WaveformRendererSignalBase::ExampleColumns WaveformRendererSignalBase::exampleCo
                 static_cast<int>(std::lround(firstFrame + (c + 1) * perColumn)));
         const int indexStart = std::max(frameStart * 2, 0);
         const int indexStop = std::min(frameStop * 2, dataSize - 1);
-        uchar all = 0, low = 0, mid = 0, high = 0;
+        uchar low = 0, mid = 0, high = 0;
         for (int i = indexStart; i < indexStop; ++i) {
-            all = std::max(all, data[i].filtered.all);
             low = std::max(low, data[i].filtered.low);
             mid = std::max(mid, data[i].filtered.mid);
             high = std::max(high, data[i].filtered.high);
         }
-        float lowV = low, midV = mid, highV = high;
         if (!result.threeBand) {
-            const float height = expandPeaks(static_cast<float>(all));
-            lowV = height * lowV / 255.f;
-            midV = height * midV / 255.f;
-            highV = height * highV / 255.f;
+            // Own analysis: on the Rekordbox scale, drawn like Rekordbox.
+            rekordbox3band::ownToRekordbox(&low, &mid, &high);
         }
+        const float lowV = low, midV = mid, highV = high;
         // as in waveformrendererfiltered.cpp: [0] low (blue), [1] mid (orange),
         // [2] high (white), [3] inner mid (brown)
         std::array<float, 4> a{lowV, midV, highV, 0.f};
-        if (result.threeBand) {
-            const float mid = a[1] * 0.54f;
+        {
+            const float midPart = a[1] * 0.54f;
             const float withLow = 0.55f * a[0];
-            a[3] = std::min(mid, withLow);
-            a[1] = std::max(0.f, mid - withLow);
+            a[3] = std::min(midPart, withLow);
+            a[1] = std::max(0.f, midPart - withLow);
             a[2] *= 0.45f;
             // layer sizes matched to Rekordbox (see waveformrendererfiltered.cpp)
             a[1] *= 2.0f;
             a[3] *= 1.7f;
             a[2] *= 2.0f;
-        } else {
-            const float lowLevel = a[0];
-            a[1] = std::min(255.f * 0.8f, a[1] * 1.3f);
-            a[0] = std::min(255.f, a[1] + lowLevel * 0.3f);
-            a[3] = a[1] * 0.7f;
-            a[2] = std::min(a[2], a[1] * 0.4f);
         }
         result.layers.push_back(a);
     }

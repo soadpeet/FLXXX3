@@ -8,6 +8,7 @@
 #include "util/math.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 #include "waveform/rekordbox3band.h"
+#include "waveform/rekordbox3bandscale.h"
 #include "waveform/waveform.h"
 
 using namespace rendergraph;
@@ -197,15 +198,9 @@ bool WaveformRendererFiltered::preprocessInner() {
         // 3 bands, 2 channels
         float max[3][2]{};
         uchar u8max[3][2]{};
-#ifdef FLXXX3
-        uchar u8maxAll[2]{};
-#endif
         for (int chn = 0; chn < 2; chn++) {
             for (int i = visualIndexStart + chn; i < visualIndexStop + chn; i += 2) {
                 const WaveformData& waveformData = data[i];
-#ifdef FLXXX3
-                u8maxAll[chn] = math_max(u8maxAll[chn], waveformData.filtered.all);
-#endif
 
                 u8max[0][chn] = math_max(u8max[0][chn], waveformData.filtered.low);
                 u8max[1][chn] = math_max(u8max[1][chn], waveformData.filtered.mid);
@@ -218,12 +213,12 @@ bool WaveformRendererFiltered::preprocessInner() {
         }
 
 #ifdef FLXXX3
-        // The Rekordbox waveform has the column height and the level of each
-        // band (3 bit). A band is drawn with its share of the column height.
+        // Own analysis: the peaks turned to the Rekordbox scale, then drawn like the
+        // Rekordbox 3-band waveform (rekordbox3bandscale.h).
         for (int chn = 0; chn < 2 && !threeBand; chn++) {
-            const float height = expandPeaks(static_cast<float>(u8maxAll[chn]));
+            rekordbox3band::ownToRekordbox(&u8max[0][chn], &u8max[1][chn], &u8max[2][chn]);
             for (int band = 0; band < 3; band++) {
-                max[band][chn] = height * max[band][chn] / 255.f;
+                max[band][chn] = static_cast<float>(u8max[band][chn]);
             }
         }
 #endif
@@ -240,7 +235,7 @@ bool WaveformRendererFiltered::preprocessInner() {
             amplitude[band][0] = max[band][0] * bandGain[band];
             amplitude[band][1] = max[band][1] * bandGain[band];
         }
-        if (threeBand) {
+        {
             // Like Rekordbox: nested layers, low (blue) outside, then mid (brown),
             // high (cream) in the core. Each is drawn with its own level.
             for (int chn = 0; chn < 2; chn++) {
@@ -261,20 +256,6 @@ bool WaveformRendererFiltered::preprocessInner() {
                 amplitude[3][chn] *= 1.7f;
                 amplitude[2][chn] *= 2.0f;
             }
-        } else {
-        // Proportions of the layers, from the outside in: blue (low, small
-        // share), orange (mid), brown (inner part of mid) and the cream core
-        // (high, inside the brown part). The values are tuned by eye.
-        for (int chn = 0; chn < 2; chn++) {
-            // Blue (low) is the outer layer: it always sticks out of the orange
-            // one by a share of its own level, so that it stays visible in loud
-            // parts, where mid is high. Orange leaves room for that rim.
-            const float lowLevel = amplitude[0][chn];
-            amplitude[1][chn] = std::min(255.f * 0.8f, amplitude[1][chn] * 1.3f);
-            amplitude[0][chn] = std::min(255.f, amplitude[1][chn] + lowLevel * 0.3f);
-            amplitude[3][chn] = amplitude[1][chn] * 0.7f;
-            amplitude[2][chn] = std::min(amplitude[2][chn], amplitude[1][chn] * 0.4f);
-        }
         }
         {
             // ADVANCED SETTINGS > WAVEFORM: the size of each layer (not above the full height)
