@@ -25,6 +25,7 @@
 #pragma once
 
 #include <QFuture>
+#include <functional>
 #include <QHash>
 #include <QVariant>
 #include <QFutureWatcher>
@@ -38,6 +39,8 @@
 #include <QSet>
 
 #include "library/treeitemmodel.h"
+#include "track/trackid.h"
+#include "util/db/dbconnectionpool.h"
 #include "util/parented_ptr.h"
 
 class TrackCollectionManager;
@@ -111,6 +114,20 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// True if the folder holds a Rekordbox export (PIONEER/rekordbox/export.pdb).
     /// Such library folders are read like a stick.
     static bool hasRekordboxExport(const QString& folderPath);
+
+    /// Waveform previews of the list rows for files of the computer (not a stick): from the
+    /// analysis file of rekordbox on this computer, else from the own stored analysis.
+    /// prefetchFolderPreview() returns true if the preview is ready; otherwise it is read on
+    /// the worker thread of the list previews and `done` runs on the GUI thread afterwards.
+    /// folderPreviewTrack() is the temporary track that holds it (null: none).
+    static bool prefetchFolderPreview(const QString& location,
+            TrackId trackId,
+            double durationSeconds,
+            UserSettingsPointer pConfig,
+            mixxx::DbConnectionPoolPtr pDbConnectionPool,
+            std::function<void()> done);
+    static bool hasFolderPreview(const QString& location);
+    static TrackPointer folderPreviewTrack(const QString& location);
 #endif
 
   public slots:
@@ -177,6 +194,7 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
 // FLXXX3: entry points for the tests (src/test/rekordboxfeature_test.cpp).
 #include "audio/types.h"
 #include "track/track_decl.h"
+#include "track/trackid.h"
 #include "util/db/dbconnectionpool.h"
 class QSqlDatabase;
 class TreeItem;

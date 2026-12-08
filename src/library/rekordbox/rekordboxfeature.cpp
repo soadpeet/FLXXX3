@@ -60,6 +60,7 @@
 
 #include "track/keyfactory.h"
 #include "track/keyutils.h"
+#include "library/dao/analysisdao.h"
 #include "track/track.h"
 #include "util/color/color.h"
 #include "util/db/dbconnectionpooled.h"
@@ -2922,6 +2923,105 @@ void RekordboxFeature::onTracksFound() {
     emit showTrackModel(m_pRekordboxPlaylistModel);
 }
 
+#ifdef FLXXX3
+// ---- Waveform previews of the list rows for files of the computer ----
+bool RekordboxFeature::hasFolderPreview(const QString& location) {
+    QMutexLocker locker(&s_trackCacheMutex);
+    return s_previewCache.contains(location);
+}
+
+TrackPointer RekordboxFeature::folderPreviewTrack(const QString& location) {
+    QMutexLocker locker(&s_trackCacheMutex);
+    return s_previewCache.value(location);
+}
+
+bool RekordboxFeature::prefetchFolderPreview(const QString& location,
+        TrackId trackId,
+        double durationSeconds,
+        UserSettingsPointer pConfig,
+        mixxx::DbConnectionPoolPtr pDbConnectionPool,
+        std::function<void()> done) {
+    if (location.isEmpty()) {
+        return true;
+    }
+    {
+        QMutexLocker locker(&s_trackCacheMutex);
+        if (s_previewCache.contains(location)) {
+            return true;
+        }
+        if (s_prefetchRunning.contains(location)) {
+            return false;
+        }
+        s_prefetchRunning.insert(location);
+    }
+    // What rekordbox on this computer knows about the file (taken here, on the GUI thread).
+    LocalTrack local;
+    bool hasLocal = false;
+    {
+        QMutexLocker locker(&s_localMutex);
+        const auto it = s_localTracks.constFind(localKey(location));
+        if (it != s_localTracks.cend() && !it->anlzPath.isEmpty()) {
+            local = it.value();
+            hasLocal = true;
+        }
+    }
+    QtConcurrent::run(prefetchPool(),
+            [location, trackId, durationSeconds, pConfig, pDbConnectionPool, local, hasLocal, done]() {
+                TrackPointer track;
+                if (durationSeconds > 0.0) {
+                    track = Track::newTemporary(location);
+                    track->setAudioProperties(mixxx::audio::ChannelCount(2),
+                            mixxx::audio::SampleRate(44100),
+                            mixxx::audio::Bitrate(),
+                            mixxx::Duration::fromSeconds(durationSeconds));
+                    if (hasLocal && QFileInfo::exists(local.anlzPath)) {
+                        QMutexLocker applyLocker(&s_applyMutex);
+                        t_summaryOnly = true;
+                        applyRekordboxTrackData(
+                                track, location, local.anlzPath, local.keyText, local.color);
+                        t_summaryOnly = false;
+                    }
+                    if (!track->getWaveformSummary() && trackId.isValid() && pConfig &&
+                            pDbConnectionPool) {
+                        // The own analysis of FLXXX3 (stored with the library).
+                        mixxx::DbConnectionPooler pooler(pDbConnectionPool);
+                        AnalysisDao analysisDao(pConfig);
+                        analysisDao.initialize(mixxx::DbConnectionPooled(pDbConnectionPool));
+                        const QList<AnalysisDao::AnalysisInfo> analyses =
+                                analysisDao.getAnalysesForTrackByType(
+                                        trackId, AnalysisDao::AnalysisType::TYPE_WAVESUMMARY);
+                        if (!analyses.isEmpty()) {
+                            WaveformPointer pSummary(
+                                    WaveformFactory::loadWaveformFromAnalysis(analyses.first()));
+                            if (pSummary) {
+                                track->setWaveformSummary(pSummary);
+                            }
+                        }
+                    }
+                    if (track->getWaveformSummary()) {
+                        // The track lives on the GUI thread from now on (QML uses it there).
+                        track->moveToThread(QCoreApplication::instance()->thread());
+                    } else {
+                        track.reset();
+                    }
+                }
+                {
+                    // Also without a preview: remembered as done, otherwise the rows ask again
+                    // after every signal.
+                    QMutexLocker locker(&s_trackCacheMutex);
+                    if (s_previewCache.size() >= 500) {
+                        s_previewCache.erase(s_previewCache.begin());
+                    }
+                    s_previewCache.insert(location, track);
+                    s_prefetchRunning.remove(location);
+                }
+                if (done) {
+                    QMetaObject::invokeMethod(QCoreApplication::instance(), done, Qt::QueuedConnection);
+                }
+            });
+    return false;
+}
+#endif
 #ifdef BUILD_TESTING
 // FLXXX3 (AI disclaimer: written by an AI agent, Claude): entry points for
 // src/test/rekordboxfeature_test.cpp into the functions of this file.

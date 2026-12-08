@@ -8,6 +8,7 @@
 #include <qnamespace.h>
 
 #include <QObject>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
@@ -15,9 +16,12 @@
 
 #include "library/basetracktablemodel.h"
 #include "library/columncache.h"
+#include "library/library.h"
 #include "library/starrating.h"
 #include "moc_qmllibrarytracklistmodel.cpp"
 #include "qml/asyncimageprovider.h"
+#include "qml/qmlconfigproxy.h"
+#include "qml/qmllibraryproxy.h"
 #include "qml/qmllibrarytracklistcolumn.h"
 #include "qml_owned_ptr.h"
 #include "qmltrackproxy.h"
@@ -237,6 +241,25 @@ bool QmlLibraryTrackListModel::prefetch(int row) {
                 Qt::UniqueConnection);
         return pRekordbox->prefetchTrack(sourceModel()->index(row, 0));
     }
+    // Files of the computer: rekordbox analysis of this computer or the own analysis.
+    auto* const pTrackModel = dynamic_cast<TrackModel*>(sourceModel());
+    if (pTrackModel && row >= 0 && row < sourceModel()->rowCount()) {
+        const QString location = getUrl(row).toLocalFile();
+        const TrackId trackId = pTrackModel->getTrackId(sourceModel()->index(row, 0));
+        const double seconds = rowInfo(row).value(QStringLiteral("duration")).toDouble();
+        Library* const pLibrary = QmlLibraryProxy::get();
+        QPointer<QmlLibraryTrackListModel> pThis(this);
+        return RekordboxFeature::prefetchFolderPreview(location,
+                trackId,
+                seconds,
+                QmlConfigProxy::get(),
+                pLibrary ? pLibrary->dbConnectionPool() : mixxx::DbConnectionPoolPtr(),
+                [pThis]() {
+                    if (pThis) {
+                        emit pThis->trackPrefetched();
+                    }
+                });
+    }
 #else
     Q_UNUSED(row);
 #endif
@@ -248,6 +271,9 @@ bool QmlLibraryTrackListModel::hasPreview(int row) const {
     auto* const pRekordbox = dynamic_cast<RekordboxPlaylistModel*>(sourceModel());
     if (pRekordbox) {
         return pRekordbox->hasPreview(sourceModel()->index(row, 0));
+    }
+    if (row >= 0 && row < rowCount()) {
+        return RekordboxFeature::hasFolderPreview(getUrl(row).toLocalFile());
     }
 #else
     Q_UNUSED(row);
@@ -264,6 +290,13 @@ QmlTrackProxy* QmlLibraryTrackListModel::getPreviewTrack(int row) const {
     auto* const pRekordbox = dynamic_cast<RekordboxPlaylistModel*>(sourceModel());
     if (pRekordbox) {
         const TrackPointer pTrack = pRekordbox->previewTrack(sourceModel()->index(row, 0));
+        if (!pTrack) {
+            return nullptr;
+        }
+        return make_qml_owned<QmlTrackProxy>(pTrack);
+    }
+    if (row >= 0 && row < rowCount()) {
+        const TrackPointer pTrack = RekordboxFeature::folderPreviewTrack(getUrl(row).toLocalFile());
         if (!pTrack) {
             return nullptr;
         }
