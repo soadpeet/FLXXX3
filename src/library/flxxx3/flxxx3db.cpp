@@ -196,6 +196,13 @@ const char* const kSchemaV2[] = {
         "ALTER TABLE history_sessions ADD COLUMN name TEXT",
 };
 
+// Layout 3: where the analysis file of a source lies, and its name for the file (rekordbox: .../USBANLZ/.../ANLZ0000.DAT).
+const char* const kSchemaV3[] = {
+        "ALTER TABLE track_sources ADD COLUMN analysis_path TEXT",
+        // The name the source gives the file (rekordbox: FileNameL, may differ from the path).
+        "ALTER TABLE track_sources ADD COLUMN file_name TEXT",
+};
+
 } // namespace
 
 QString Database::defaultPath(const UserSettingsPointer& pConfig) {
@@ -221,6 +228,8 @@ bool Database::open(const QString& path, QString* pError) {
     QDir().mkpath(QFileInfo(path).absolutePath());
     m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     m_db.setDatabaseName(path);
+    // Several connections (start, sync in the background): wait for each other.
+    m_db.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=10000"));
     bool ok = m_db.open();
     if (!ok) {
         fail(QStringLiteral("cannot open %1: %2").arg(path, m_db.lastError().text()));
@@ -305,7 +314,15 @@ bool Database::migrate() {
             }
         }
     }
-    // Later layouts: if (version < 3) { ... }
+    if (version < 3) {
+        for (const char* sql : kSchemaV3) {
+            if (!exec(QString::fromUtf8(sql))) {
+                rollback();
+                return false;
+            }
+        }
+    }
+    // Later layouts: if (version < 4) { ... }
     if (!exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion)) || !commit()) {
         rollback();
         return false;

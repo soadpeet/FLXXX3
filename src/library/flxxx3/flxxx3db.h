@@ -28,7 +28,7 @@ namespace flxxx3db {
 /// (each object has its own connection).
 class Database {
   public:
-    static constexpr int kSchemaVersion = 2;
+    static constexpr int kSchemaVersion = 3;
 
     /// <settings>/flxxx3.db
     static QString defaultPath(const UserSettingsPointer& pConfig);

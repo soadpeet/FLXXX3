@@ -354,6 +354,9 @@ class QmlPcSyncProxy : public QObject {
     void writeChanges();  // computer
     void sendChanges();   // phone
     bool usesMasterDb() const;
+    /// Reads the library (flxxx3.db, synced with master.db) in the background; its end calls
+    /// loadLocalCollection() again.
+    void startLibraryRead(qint64 stamp);
     void mergeMusicFolders(QJsonObject* pLibrary);
     qint64 musicFoldersStamp() const;
     QString describeChange(const QJsonObject& change) const;
