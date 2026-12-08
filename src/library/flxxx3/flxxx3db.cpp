@@ -186,6 +186,16 @@ const char* const kSchemaV1[] = {
         " PRIMARY KEY (change_id, target))",
 };
 
+// Layout version 2: ids of playlists in other libraries, names of history sessions.
+const char* const kSchemaV2[] = {
+        "CREATE TABLE playlist_sources ("
+        " playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,"
+        " source TEXT NOT NULL,"
+        " source_id TEXT NOT NULL,"
+        " PRIMARY KEY (source, source_id))",
+        "ALTER TABLE history_sessions ADD COLUMN name TEXT",
+};
+
 } // namespace
 
 QString Database::defaultPath(const UserSettingsPointer& pConfig) {
@@ -287,7 +297,15 @@ bool Database::migrate() {
             }
         }
     }
-    // Later layouts: if (version < 2) { ALTER TABLE ... }
+    if (version < 2) {
+        for (const char* sql : kSchemaV2) {
+            if (!exec(QString::fromUtf8(sql))) {
+                rollback();
+                return false;
+            }
+        }
+    }
+    // Later layouts: if (version < 3) { ... }
     if (!exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion)) || !commit()) {
         rollback();
         return false;
@@ -912,14 +930,45 @@ QList<qint64> Database::playlistTracks(qint64 playlistId) const {
     return result;
 }
 
-// ---- History ----
-
-qint64 Database::startHistorySession(const QString& device) {
+bool Database::setPlaylistSource(
+        qint64 playlistId, const QString& source, const QString& sourceId) {
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
-            "INSERT INTO history_sessions (device, started) VALUES (:device, :now)"));
+            "INSERT OR REPLACE INTO playlist_sources (playlist_id, source, source_id) "
+            "VALUES (:id, :source, :sourceId)"));
+    query.bindValue(QStringLiteral(":id"), playlistId);
+    query.bindValue(QStringLiteral(":source"), source);
+    query.bindValue(QStringLiteral(":sourceId"), sourceId);
+    if (!query.exec()) {
+        fail(QStringLiteral("setPlaylistSource: ") + query.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+qint64 Database::playlistIdForSource(const QString& source, const QString& sourceId) const {
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+            "SELECT playlist_id FROM playlist_sources WHERE source=:source AND "
+            "source_id=:sourceId"));
+    query.bindValue(QStringLiteral(":source"), source);
+    query.bindValue(QStringLiteral(":sourceId"), sourceId);
+    if (query.exec() && query.next()) {
+        return query.value(0).toLongLong();
+    }
+    return 0;
+}
+
+// ---- History ----
+
+qint64 Database::startHistorySession(
+        const QString& device, const QString& name, const QString& started) {
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+            "INSERT INTO history_sessions (device, name, started) VALUES (:device, :name, :now)"));
     query.bindValue(QStringLiteral(":device"), nullIfEmpty(device));
-    query.bindValue(QStringLiteral(":now"), nowUtc());
+    query.bindValue(QStringLiteral(":name"), nullIfEmpty(name));
+    query.bindValue(QStringLiteral(":now"), started.isEmpty() ? nowUtc() : started);
     if (!query.exec()) {
         fail(QStringLiteral("startHistorySession: ") + query.lastError().text());
         return 0;
@@ -927,15 +976,15 @@ qint64 Database::startHistorySession(const QString& device) {
     return query.lastInsertId().toLongLong();
 }
 
-bool Database::addHistoryTrack(qint64 sessionId, qint64 trackId) {
+bool Database::addHistoryTrack(qint64 sessionId, qint64 trackId, const QString& played) {
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
             "INSERT INTO history_tracks (session_id, seq, track_id, played) VALUES (:session, "
             "(SELECT COALESCE(MAX(seq), -1) + 1 FROM history_tracks WHERE session_id=:session), "
             ":track, :now)"));
     query.bindValue(QStringLiteral(":session"), sessionId);
-    query.bindValue(QStringLiteral(":track"), trackId);
-    query.bindValue(QStringLiteral(":now"), nowUtc());
+    query.bindValue(QStringLiteral(":track"), trackId > 0 ? QVariant(trackId) : QVariant());
+    query.bindValue(QStringLiteral(":now"), played.isEmpty() ? nowUtc() : played);
     if (!query.exec()) {
         fail(QStringLiteral("addHistoryTrack: ") + query.lastError().text());
         return false;
@@ -950,6 +999,9 @@ bool Database::logChange(const QString& entity,
         const QString& op,
         const QJsonObject& payload,
         const QString& origin) {
+    if (!m_changeLogging) {
+        return true;
+    }
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
             "INSERT INTO changes (entity, entity_uuid, op, payload, origin, created) "

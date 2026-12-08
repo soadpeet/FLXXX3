@@ -16,6 +16,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
+#include <QThreadPool>
 #include <QtGlobal>
 #include <gsl/pointers>
 
@@ -53,6 +54,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 
+#include "qml/flxxx3dbimport.h"
 #include "qml/qmlapplicationproxy.h"
 #include "qml/qmlconfigproxy.h"
 #include "qml/qmleffectsmanagerproxy.h"
@@ -858,13 +860,31 @@ void CoreServices::initializeQMLSingletons() {
     mixxx::qml::QmlConfigProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlTrackNotesProxy::registerUserSettings(getSettings());
     {
-        // FLXXX3's own library database: created or brought up to date at the start.
+        // FLXXX3's own library database: created or brought up to date at the start; the
+        // first takeover (rekordbox, Mixxx library, FLXXX3 files) runs once in the background.
         mixxx::flxxx3db::Database flxxx3Db;
         QString error;
         const QString path = mixxx::flxxx3db::Database::defaultPath(getSettings());
         if (flxxx3Db.open(path, &error)) {
             qWarning() << "FLXXX3: flxxx3.db ready, layout" << flxxx3Db.schemaVersion() << ","
                        << flxxx3Db.trackCount() << "tracks";
+            if (flxxx3Db.meta(QStringLiteral("import_done")).isEmpty() && getLibrary()) {
+                const UserSettingsPointer pConfig = getSettings();
+                const mixxx::DbConnectionPoolPtr pPool = getLibrary()->dbConnectionPool();
+                QThreadPool::globalInstance()->start([pConfig, pPool]() {
+                    const auto result = mixxx::flxxx3db::importOnce(pConfig, pPool);
+                    if (!result.ran) {
+                        return;
+                    }
+                    if (!result.ok) {
+                        qWarning() << "FLXXX3: takeover into flxxx3.db failed:" << result.error;
+                        return;
+                    }
+                    for (const QString& line : result.summary) {
+                        qWarning() << "FLXXX3: takeover:" << line;
+                    }
+                });
+            }
         } else {
             qWarning() << "FLXXX3: flxxx3.db not available:" << error;
         }

@@ -2935,6 +2935,18 @@ TrackPointer RekordboxFeature::folderPreviewTrack(const QString& location) {
     return s_previewCache.value(location);
 }
 
+void RekordboxFeature::readAnalysisForImport(
+        const TrackPointer& pTrack, const QString& anlzPath) {
+    if (!pTrack || anlzPath.isEmpty() || !QFileInfo::exists(anlzPath)) {
+        return;
+    }
+    const int timingOffset = rekordboxTimingOffset(pTrack->getLocation());
+    QMutexLocker applyLocker(&s_applyMutex);
+    t_summaryOnly = true;
+    readAnalyzeFiles(pTrack, pTrack->getSampleRate(), timingOffset, anlzPath);
+    t_summaryOnly = false;
+}
+
 bool RekordboxFeature::prefetchFolderPreview(const QString& location,
         TrackId trackId,
         double durationSeconds,

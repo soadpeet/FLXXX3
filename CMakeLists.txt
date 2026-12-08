@@ -4203,6 +4203,8 @@ if(QML)
     target_sources(mixxx-qml-lib PRIVATE src/qml/rekordboxmasterdb.cpp)
     target_compile_definitions(mixxx-qml-lib PRIVATE FLXXX3_REKORDBOX_DB)
   endif()
+  # The first takeover into flxxx3.db (rekordbox, Mixxx library, FLXXX3 files).
+  target_sources(mixxx-qml-lib PRIVATE src/qml/flxxx3dbimport.cpp)
   # The FLXXX3 product switch for QML (Mixxx.Product.ui).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlproductproxy.cpp)
 

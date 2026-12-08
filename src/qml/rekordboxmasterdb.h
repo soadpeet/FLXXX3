@@ -43,6 +43,12 @@ class RekordboxMasterDb {
     /// { tracks: [{ id, title, artist, album, genre, duration, bpm, key, rating, comment,
     ///   path, file }], playlists: [{ id, name, folder, children | tracks }] }.
     static QJsonObject readLibrary(const QString& dbPath, QString* pError);
+    /// Everything for the takeover into flxxx3.db (read only, from a copy). Arrays of rows
+    /// with the column names of rekordbox: "tracks" (djmdContent with the names of artist,
+    /// album, genre, label, remixer, composer, key, the color code and the full path of the
+    /// analysis file in "anlz"), "cues", "playlists", "playlistTracks", "myTags",
+    /// "songMyTags", "histories", "historyTracks". Rows rekordbox marks as deleted are left out.
+    static QJsonObject readForImport(const QString& dbPath, QString* pError);
 
     /// Applies the changes in one transaction (with `makeBackup` after a backup). Changes that
     /// no longer fit (playlist gone, track not in the collection) are skipped. `pNewIds` gets

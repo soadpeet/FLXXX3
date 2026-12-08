@@ -28,7 +28,7 @@ namespace flxxx3db {
 /// (each object has its own connection).
 class Database {
   public:
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
 
     /// <settings>/flxxx3.db
     static QString defaultPath(const UserSettingsPointer& pConfig);
@@ -172,10 +172,17 @@ class Database {
     QList<Playlist> playlists() const;
     bool setPlaylistTracks(qint64 playlistId, const QList<qint64>& trackIds);
     QList<qint64> playlistTracks(qint64 playlistId) const;
+    /// The id of a playlist in another library (rekordbox).
+    bool setPlaylistSource(qint64 playlistId, const QString& source, const QString& sourceId);
+    qint64 playlistIdForSource(const QString& source, const QString& sourceId) const;
 
     // ---- History ----
-    qint64 startHistorySession(const QString& device);
-    bool addHistoryTrack(qint64 sessionId, qint64 trackId);
+    /// `name`: e.g. the name of a rekordbox history; `started` empty: now.
+    qint64 startHistorySession(const QString& device,
+            const QString& name = QString(),
+            const QString& started = QString());
+    /// `played` empty: now.
+    bool addHistoryTrack(qint64 sessionId, qint64 trackId, const QString& played = QString());
 
     // ---- Change list (what still has to go to the other side) ----
     struct Change {
@@ -187,6 +194,10 @@ class Database {
         QString origin;
         QString created;
     };
+    /// Off: changes are not put on the change list (the first takeover is no change).
+    void setChangeLogging(bool on) {
+        m_changeLogging = on;
+    }
     bool logChange(const QString& entity,
             const QString& entityUuid,
             const QString& op,
@@ -209,6 +220,7 @@ class Database {
     QString m_connectionName;
     QSqlDatabase m_db;
     mutable QString m_lastError;
+    bool m_changeLogging = true;
 };
 
 } // namespace flxxx3db

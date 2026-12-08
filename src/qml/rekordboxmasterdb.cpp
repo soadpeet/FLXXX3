@@ -163,6 +163,28 @@ class Statement {
     bool isNull(int column) const {
         return sqlite3_column_type(m_pStmt, column) == SQLITE_NULL;
     }
+    /// The current row as an object (column names as keys, numbers stay numbers).
+    QJsonObject rowObject() const {
+        QJsonObject row;
+        const int count = sqlite3_column_count(m_pStmt);
+        for (int i = 0; i < count; ++i) {
+            const QString name = QString::fromUtf8(sqlite3_column_name(m_pStmt, i));
+            switch (sqlite3_column_type(m_pStmt, i)) {
+            case SQLITE_INTEGER:
+                row.insert(name, static_cast<double>(sqlite3_column_int64(m_pStmt, i)));
+                break;
+            case SQLITE_FLOAT:
+                row.insert(name, sqlite3_column_double(m_pStmt, i));
+                break;
+            case SQLITE_NULL:
+                break;
+            default:
+                row.insert(name, textAt(i));
+                break;
+            }
+        }
+        return row;
+    }
 
   private:
     Database& m_db;
@@ -518,6 +540,97 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
     // The copy is not needed any more.
     QDir(dir).removeRecursively();
     return library;
+}
+
+QJsonObject RekordboxMasterDb::readForImport(const QString& dbPath, QString* pError) {
+    if (!QFileInfo::exists(dbPath)) {
+        *pError = QStringLiteral("master.db not found: ") + dbPath;
+        return {};
+    }
+    const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                                .filePath(QStringLiteral("flxxx3-rekordbox-import"));
+    if (!copyDatabase(dbPath, dir, pError)) {
+        return {};
+    }
+    const QString copy = QDir(dir).filePath(QFileInfo(dbPath).fileName());
+    QJsonObject result;
+    {
+        Database db;
+        if (!db.open(copy, pError)) {
+            return {};
+        }
+        const auto rows = [&](const char* sql, const QString& key) {
+            QJsonArray array;
+            Statement query(db, sql);
+            if (!query.ok()) {
+                *pError = key + QStringLiteral(": ") + query.error();
+                return false;
+            }
+            while (query.next()) {
+                array.append(query.rowObject());
+            }
+            result.insert(key, array);
+            return true;
+        };
+        const bool ok =
+                rows("SELECT c.ID, c.UUID, c.Title, a.Name AS Artist, al.Name AS Album, "
+                     "g.Name AS Genre, l.Name AS Label, r.Name AS Remixer, "
+                     "cp.Name AS Composer, c.ReleaseYear, c.BPM, k.ScaleName AS KeyText, "
+                     "c.Length, c.Rating, c.Commnt, col.ColorCode, c.BitRate, c.SampleRate, "
+                     "c.FileSize, c.FolderPath, c.StockDate, c.DateCreated, c.created_at, "
+                     "c.DJPlayCount, c.AnalysisDataPath, c.updated_at "
+                     "FROM djmdContent c "
+                     "LEFT JOIN djmdArtist a ON a.ID = c.ArtistID "
+                     "LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID "
+                     "LEFT JOIN djmdGenre g ON g.ID = c.GenreID "
+                     "LEFT JOIN djmdLabel l ON l.ID = c.LabelID "
+                     "LEFT JOIN djmdArtist r ON r.ID = c.RemixerID "
+                     "LEFT JOIN djmdArtist cp ON cp.ID = c.ComposerID "
+                     "LEFT JOIN djmdKey k ON k.ID = c.KeyID "
+                     "LEFT JOIN djmdColor col ON col.ID = c.ColorID "
+                     "WHERE c.rb_local_deleted = 0 ORDER BY c.ID",
+                        QStringLiteral("tracks")) &&
+                rows("SELECT ContentID, Kind, InMsec, OutMsec, Comment, Color, "
+                     "ColorTableIndex, updated_at FROM djmdCue WHERE rb_local_deleted = 0 "
+                     "ORDER BY ContentID, InMsec",
+                        QStringLiteral("cues")) &&
+                rows("SELECT ID, Seq, Name, Attribute, ParentID, SmartList FROM djmdPlaylist "
+                     "WHERE rb_local_deleted = 0 ORDER BY ParentID, Seq",
+                        QStringLiteral("playlists")) &&
+                rows("SELECT PlaylistID, ContentID, TrackNo FROM djmdSongPlaylist "
+                     "WHERE rb_local_deleted = 0 ORDER BY PlaylistID, TrackNo",
+                        QStringLiteral("playlistTracks")) &&
+                rows("SELECT ID, Seq, Name, Attribute, ParentID FROM djmdMyTag "
+                     "WHERE rb_local_deleted = 0 ORDER BY ParentID, Seq",
+                        QStringLiteral("myTags")) &&
+                rows("SELECT MyTagID, ContentID FROM djmdSongMyTag "
+                     "WHERE rb_local_deleted = 0",
+                        QStringLiteral("songMyTags")) &&
+                rows("SELECT ID, Seq, Name, Attribute, ParentID, DateCreated FROM djmdHistory "
+                     "WHERE rb_local_deleted = 0 ORDER BY DateCreated, Seq",
+                        QStringLiteral("histories")) &&
+                rows("SELECT HistoryID, ContentID, TrackNo FROM djmdSongHistory "
+                     "WHERE rb_local_deleted = 0 ORDER BY HistoryID, TrackNo",
+                        QStringLiteral("historyTracks"));
+        if (!ok) {
+            QDir(dir).removeRecursively();
+            return {};
+        }
+        // The analysis files: <folder of master.db>/share/PIONEER/USBANLZ/...
+        const QString shareDir = QFileInfo(dbPath).dir().filePath(QStringLiteral("share"));
+        QJsonArray tracks = result.value(QStringLiteral("tracks")).toArray();
+        for (int i = 0; i < tracks.size(); ++i) {
+            QJsonObject track = tracks.at(i).toObject();
+            const QString anlz = track.value(QStringLiteral("AnalysisDataPath")).toString();
+            if (!anlz.isEmpty()) {
+                track.insert(QStringLiteral("anlz"), shareDir + anlz);
+            }
+            tracks.replace(i, track);
+        }
+        result.insert(QStringLiteral("tracks"), tracks);
+    }
+    QDir(dir).removeRecursively();
+    return result;
 }
 
 bool RekordboxMasterDb::applyChanges(const QString& dbPath,

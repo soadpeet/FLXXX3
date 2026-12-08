@@ -127,6 +127,10 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
             mixxx::DbConnectionPoolPtr pDbConnectionPool,
             std::function<void()> done);
     static bool hasFolderPreview(const QString& location);
+    /// For the takeover into flxxx3.db: reads beat grid and waveform summary of the analysis
+    /// file `anlzPath` (.DAT of rekordbox on this computer) onto `pTrack` (a temporary track
+    /// with sample rate and duration set). Any thread.
+    static void readAnalysisForImport(const TrackPointer& pTrack, const QString& anlzPath);
     static TrackPointer folderPreviewTrack(const QString& location);
 #endif
 
