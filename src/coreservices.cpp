@@ -1,6 +1,8 @@
 #include "util/flxstartmark.h"
 #include "coreservices.h"
 
+#include "library/flxxx3/flxxx3db.h"
+
 #ifdef FLXXX3_STREAM_OUTPUT
 #include "soundio/flxxx3streamoutput.h"
 #endif
@@ -855,6 +857,18 @@ void CoreServices::initializeQMLSingletons() {
     mixxx::qml::QmlPlayerManagerProxy::registerPlayerManager(getPlayerManager());
     mixxx::qml::QmlConfigProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlTrackNotesProxy::registerUserSettings(getSettings());
+    {
+        // FLXXX3's own library database: created or brought up to date at the start.
+        mixxx::flxxx3db::Database flxxx3Db;
+        QString error;
+        const QString path = mixxx::flxxx3db::Database::defaultPath(getSettings());
+        if (flxxx3Db.open(path, &error)) {
+            qWarning() << "FLXXX3: flxxx3.db ready, layout" << flxxx3Db.schemaVersion() << ","
+                       << flxxx3Db.trackCount() << "tracks";
+        } else {
+            qWarning() << "FLXXX3: flxxx3.db not available:" << error;
+        }
+    }
     mixxx::qml::QmlPcSyncProxy::registerUserSettings(getSettings());
     mixxx::qml::QmlStreamOutputProxy::registerUserSettings(getSettings());
 // FLXXX3 on Windows: the stream output (UTILITY > STREAM OUTPUT) is started by the UI
