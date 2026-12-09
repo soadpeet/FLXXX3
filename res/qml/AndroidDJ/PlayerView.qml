@@ -1798,7 +1798,7 @@ Rectangle {
 
     // ================= PREPARATION: the deck above the library =================
     // PREPARATION with deck 1 and deck 2: everything above the list as low as it goes.
-    readonly property bool prepCompact: root.prep && prepDeck.twoDecks
+    readonly property bool prepCompact: root.prep
     DJ.PrepDeck {
         id: prepDeck
 

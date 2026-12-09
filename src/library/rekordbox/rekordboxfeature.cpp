@@ -1219,6 +1219,9 @@ namespace {
 // summary waveform is built then (the full waveform of a track is 1 to 2 MB; 300 preloaded rows
 // made the app grow by several hundred MB and the system swapped).
 thread_local bool t_summaryOnly = false;
+// Set while only the detail waveform of rekordbox is read (track taken over before: its cues
+// and beat grid stay as they are in FLXXX3).
+thread_local bool t_waveformOnly = false;
 } // namespace
 #endif
 
@@ -1397,6 +1400,13 @@ void readAnalyze(TrackPointer track,
     RekordboxWaveformColumns monoColumns;
 
     for (const auto& section : *anlz.sections()) {
+#ifdef FLXXX3
+        if (t_waveformOnly &&
+                section->fourcc() != rekordbox_anlz_t::SECTION_TAGS_WAVE_COLOR_SCROLL &&
+                section->fourcc() != rekordbox_anlz_t::SECTION_TAGS_WAVE_SCROLL) {
+            continue;
+        }
+#endif
         switch (section->fourcc()) {
         case rekordbox_anlz_t::SECTION_TAGS_WAVE_COLOR_SCROLL: {
             if (ignoreCues || (track->getWaveform() && track->getWaveformSummary())) {
@@ -2388,6 +2398,14 @@ bool importLocalData(const TrackPointer& pTrack) {
     // More memory cues than FLXXX3 shows: its cues are not written back (would drop the rest).
     const bool watch = memoryCount <= kLastMemoryCueIndex - kFirstMemoryCueIndex + 1;
     if (takenBefore && pTrack->getBeats()) {
+        // The waveform of rekordbox as for every other track (else an old analysis of
+        // FLXXX3 itself could show up, which looks different).
+        if (!(pTrack->getWaveform() && pTrack->getWaveformSummary()) &&
+                !entry.anlzPath.isEmpty() && QFileInfo::exists(entry.anlzPath)) {
+            t_waveformOnly = true;
+            readAnalyzeFiles(pTrack, pTrack->getSampleRate(), timingOffset, entry.anlzPath);
+            t_waveformOnly = false;
+        }
         if (watch) {
             watchLocalTrack(pTrack, entry.contentId, timingOffset);
         }

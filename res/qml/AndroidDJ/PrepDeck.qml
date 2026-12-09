@@ -107,7 +107,7 @@ Item {
         return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : (y < cueBand.y ? "[Channel2]" : "");
     }
 
-    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * 0.4)
+    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * 0.3)
     readonly property real elapsed: durationControl.value * positionControl.value
 
     // ---- cues of the deck (hot cues 0-7 on the pads, memory cues from index 16) ----
@@ -439,7 +439,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: Math.round(deck.u * 0.8)
         anchors.top: parent.top
-        height: Math.round(deck.u * 3.0)
+        height: Math.round(deck.u * 2.5)
 
         Column {
             anchors.left: parent.left
@@ -575,11 +575,11 @@ Item {
         spacing: 2
 
         Lane {
-            height: Math.round(deck.u * (deck.twoDecks ? 3.4 : 6.8))
+            height: Math.round(deck.u * (deck.twoDecks ? 3.0 : 5.2))
             laneGroup: deck.twoDecks ? "[Channel1]" : deck.group
         }
         Lane {
-            height: Math.round(deck.u * 3.4)
+            height: Math.round(deck.u * 3.0)
             laneGroup: "[Channel2]"
             visible: deck.twoDecks
         }
@@ -587,7 +587,7 @@ Item {
         Row {
             id: cueBand
 
-            height: Math.round(deck.u * 1.5)
+            height: Math.round(deck.u * 1.25)
             spacing: 2
             width: parent.width
 
@@ -624,7 +624,7 @@ Item {
         anchors.right: parent.right
         anchors.top: lanes.bottom
         anchors.topMargin: 2
-        height: Math.round(deck.u * (deck.twoDecks ? 1.8 : 2.4))
+        height: Math.round(deck.u * (deck.twoDecks ? 1.5 : 1.9))
         spacing: 2
 
         Repeater {
@@ -660,7 +660,7 @@ Item {
         border.color: lit ? litColor : "#3a3a44"
         border.width: 1
         color: buttonArea.pressed ? "#2e2e38" : (lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.22) : (buttonArea.containsMouse ? "#22222a" : "#16161b"))
-        height: Math.round(deck.u * 1.7)
+        height: Math.round(deck.u * 1.45)
         opacity: deck.loaded || button.always ? 1 : 0.4
         radius: Math.round(deck.u * 0.3)
         width: Math.max(Math.round(deck.u * 2.0), buttonText.implicitWidth + Math.round(deck.u * 0.9))
@@ -723,7 +723,7 @@ Item {
     Flow {
         id: buttonRow
 
-        spacing: Math.round(deck.u * 0.7)
+        spacing: Math.round(deck.u * 0.5)
 
         anchors {
             left: parent.left
@@ -731,7 +731,7 @@ Item {
             right: parent.right
             rightMargin: Math.round(deck.u * 0.8)
             top: overviewRow.bottom
-            topMargin: Math.round(deck.u * 0.4)
+            topMargin: Math.round(deck.u * 0.3)
         }
 
         Column {
