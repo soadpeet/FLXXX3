@@ -25,6 +25,9 @@ Item {
     readonly property real visualGain: Mixxx.Product.ui ? AdvSettings.values.waveGain : Mixxx.Config.waveformVisualGainAll
     // FLXXX3: small waveform of the other deck (beat match aid) follows the zoom of this deck.
     property string zoomGroupOverride: ""
+    // FLXXX3 PREPARATION: the left mouse button moves the track, the mouse wheel zooms.
+    property bool mouseScrub: false
+    signal scrubStarted()
     property int frameRateOverride: 0
     readonly property string zoomGroup: zoomGroupOverride !== "" ? zoomGroupOverride : (Mixxx.Config.waveformZoomSynchronization ? "[Channel1]" : group)
 
@@ -310,6 +313,36 @@ Item {
         onCentroidChanged: {
             if (active)
                 scratchPositionControl.value = -centroid.position.x * waveformDisplay.audioSamplePerPixel * 2;
+        }
+    }
+    // FLXXX3 PREPARATION: drag with the left mouse button (the track follows the mouse like
+    // the jog wheel), zoom with the wheel (up: closer).
+    MouseArea {
+        acceptedButtons: Qt.LeftButton
+        anchors.fill: parent
+        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        enabled: root.mouseScrub
+        visible: root.mouseScrub
+
+        function stopScrub() {
+            scratchPositionEnableControl.value = 0;
+            scratchPositionControl.value = 0;
+        }
+
+        onCanceled: stopScrub()
+        onPositionChanged: mouse => {
+            if (pressed)
+                scratchPositionControl.value = -mouse.x * waveformDisplay.audioSamplePerPixel * 2;
+        }
+        onPressed: mouse => {
+            root.scrubStarted();
+            scratchPositionControl.value = -mouse.x * waveformDisplay.audioSamplePerPixel * 2;
+            scratchPositionEnableControl.value = 1;
+        }
+        onReleased: stopScrub()
+        onWheel: wheel => {
+            const steps = wheel.angleDelta.y / 120;
+            zoomControl.value = Math.max(1, Math.min(10, zoomControl.value - steps * 0.5));
         }
     }
     MouseArea {

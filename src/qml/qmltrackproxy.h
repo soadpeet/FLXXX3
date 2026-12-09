@@ -72,6 +72,15 @@ class QmlTrackProxy : public QObject {
     QUrl getCoverArtUrl() const;
     QUrl getTrackLocationUrl() const;
 
+    /// FLXXX3 PREPARATION: the hot cues and memory cues of the track (index as in
+    /// hotcue_<index + 1>_..., memory cues from 16), sorted by position: {index, position
+    /// and end (seconds, end -1: no loop), label, color (RGB)}. Changes: cuesChanged().
+    Q_INVOKABLE QVariantList cueList() const;
+    /// FLXXX3 PREPARATION: the first beat of the grid in the track (seconds; -1: no grid).
+    Q_INVOKABLE double firstBeatSeconds() const;
+    /// The name of a cue (rekordbox: its comment).
+    Q_INVOKABLE void setCueLabel(int index, const QString& label);
+
     QmlBeatsModel* getBeatsModel() const {
         return m_pBeatsModel.get();
     }

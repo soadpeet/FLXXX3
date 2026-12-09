@@ -12,7 +12,10 @@ import "." as DJ
 //
 // With a DJ mixer: deck 1 of the mixer works on this deck as well (jog wheel, pads, PLAY,
 // CUE), and the sound goes through channel 1 of the mixer. Without one: mouse and keyboard
-// (SPACE play / pause, 1-8 hot cues, LEFT / RIGHT beat jump).
+// (SPACE play / pause, 1-8 or NUM 1-8 hot cues A-H, M memory cue, Q quantize, LEFT / RIGHT
+// beat jump). A track dragged from the list onto a waveform is loaded there. The moving
+// waveform: drag with the left mouse button, zoom with the wheel. Hot cues and memory cues get
+// colours (hot cues) and names; everything goes to rekordbox like the cues themselves.
 Item {
     id: deck
 
@@ -33,7 +36,10 @@ Item {
     Mixxx.ControlProxy { id: hiddenPlay2; group: "[Channel2]"; key: "play" }
     // 2 DECKS: the deck the buttons work on (it becomes the deck of the player).
     function chooseDeck(group) {
+        if (deck.player.activeGroup === group)
+            return;
         deck.player.activeGroup = group;
+        deck.refreshCues();
     }
     readonly property real u: player.u
     readonly property real f: player.f
@@ -50,6 +56,19 @@ Item {
         const m = Math.floor(s / 60);
         const sec = Math.floor(s % 60);
         return m + ":" + (sec < 10 ? "0" : "") + sec;
+    }
+    // Beat jump back, but not in front of the first beat of the track (there it stops).
+    function jumpBackward() {
+        const first = deck.track ? deck.track.firstBeatSeconds() : -1;
+        if (first < 0 || !(bpmControl.value > 0) || !(durationControl.value > 0)) {
+            deck.tap(jumpBack);
+            return;
+        }
+        const target = deck.elapsed - jumpSize.value * 60 / bpmControl.value;
+        if (target >= first - 0.005)
+            deck.tap(jumpBack);
+        else if (deck.elapsed > first + 0.005)
+            positionControl.value = first / durationControl.value;
     }
     // A button of the mixer: pressed while held.
     function tap(proxy) {
@@ -72,9 +91,124 @@ Item {
     Mixxx.ControlProxy { id: bpmHalve; group: deck.group; key: "beats_set_halve" }
     Mixxx.ControlProxy { id: bpmDouble; group: deck.group; key: "beats_set_double" }
     Mixxx.ControlProxy { id: gridUndo; group: deck.group; key: "beats_undo_adjustment" }
+    Mixxx.ControlProxy { id: quantizeControl; group: deck.group; key: "quantize" }
+    Mixxx.ControlProxy { id: loaded1; group: "[Channel1]"; key: "track_loaded" }
+    Mixxx.ControlProxy { id: loaded2; group: "[Channel2]"; key: "track_loaded" }
+    function loadedOf(group) {
+        return (group === "[Channel2]" ? loaded2 : loaded1).value > 0;
+    }
+    // Dragging a track from the list: the deck under the mouse (shown framed), "" elsewhere.
+    property string dropGroup: ""
+    function groupAt(x, y) {
+        if (x < 0 || x > deck.width || y < 0 || y > deck.height)
+            return "";
+        if (!deck.twoDecks)
+            return deck.group;
+        return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : (y < cueBand.y ? "[Channel2]" : "");
+    }
 
-    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * (twoDecks ? 0.4 : 0.7))
+    implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * 0.4)
     readonly property real elapsed: durationControl.value * positionControl.value
+
+    // ---- cues of the deck (hot cues 0-7 on the pads, memory cues from index 16) ----
+    readonly property int firstMemory: 16
+    readonly property int memorySlots: 20
+    readonly property color memoryColor: "#e03030"
+    property var cues: []
+    readonly property var memoryCues: cues.filter(c => c.index >= firstMemory)
+    function refreshCues() {
+        deck.cues = deck.track && deck.loaded ? deck.track.cueList() : [];
+    }
+    function cueOf(index) {
+        for (const c of deck.cues) {
+            if (c.index === index)
+                return c;
+        }
+        return null;
+    }
+    // The memory cue at the play position (a little room), or null.
+    function memoryHere() {
+        for (const c of deck.memoryCues) {
+            if (Math.abs(c.position - deck.elapsed) < 0.05)
+                return c;
+        }
+        return null;
+    }
+    function callMemory(forward) {
+        const now = deck.elapsed;
+        const list = deck.memoryCues;
+        let target = null;
+        if (forward) {
+            target = list.find(c => c.position > now + 0.05) || null;
+        } else {
+            for (const c of list) {
+                if (c.position < now - 0.05)
+                    target = c;
+            }
+        }
+        if (target)
+            memorySlots.itemAt(target.index - deck.firstMemory).go();
+    }
+    function setMemory() {
+        if (deck.memoryHere())
+            return;
+        const used = deck.memoryCues.map(c => c.index);
+        for (let i = 0; i < deck.memorySlots; ++i) {
+            if (used.indexOf(deck.firstMemory + i) < 0) {
+                memorySlots.itemAt(i).make();
+                return;
+            }
+        }
+    }
+    onTrackChanged: Qt.callLater(deck.refreshCues)
+    onLoadedChanged: Qt.callLater(deck.refreshCues)
+    Connections {
+        function onCuesChanged() {
+            Qt.callLater(deck.refreshCues);
+        }
+
+        ignoreUnknownSignals: true
+        target: deck.track
+    }
+    // The controls of the memory cue slots (hotcue_17 ... hotcue_36).
+    Item {
+        visible: false
+
+        Repeater {
+            id: memorySlots
+
+            model: deck.memorySlots
+
+            Item {
+                id: slot
+
+                required property int index
+                readonly property int number: deck.firstMemory + index + 1
+
+                function make() {
+                    setControl.value = 1;
+                    setControl.value = 0;
+                    colorControl.value = 0xe03030;
+                }
+                function go() {
+                    gotoControl.value = 1;
+                    gotoControl.value = 0;
+                }
+                function remove() {
+                    clearControl.value = 1;
+                    clearControl.value = 0;
+                }
+
+                Mixxx.ControlProxy { id: setControl; group: deck.group; key: "hotcue_" + slot.number + "_set" }
+                Mixxx.ControlProxy { id: gotoControl; group: deck.group; key: "hotcue_" + slot.number + "_goto" }
+                Mixxx.ControlProxy { id: clearControl; group: deck.group; key: "hotcue_" + slot.number + "_clear" }
+                Mixxx.ControlProxy { id: colorControl; group: deck.group; key: "hotcue_" + slot.number + "_color" }
+            }
+        }
+    }
+    // Loops (a loop that is on goes onto an empty hot cue pad as a hot loop).
+    Mixxx.ControlProxy { id: loopEnabled; group: deck.group; key: "loop_enabled" }
+    Mixxx.ControlProxy { id: reloopToggle; group: deck.group; key: "reloop_toggle" }
 
     Rectangle {
         anchors.fill: parent
@@ -91,214 +225,420 @@ Item {
     // A lane: title line, moving waveform, the whole track, the volume of the
     // deck (left edge; LOW when its low end is killed). 2 DECKS: a click on the title line chooses
     // the deck the buttons below work on (and where a track from the list goes).
-    component Lane: Item {
+    // A moving waveform as in the DJ mode (2 DECKS: deck 1 and deck 2 on top of each other, so
+    // the beats can be seen together). The left mouse button moves the track, the wheel zooms.
+    component Lane: Rectangle {
         id: lane
 
         property string laneGroup: "[Channel1]"
         readonly property bool chosen: !deck.twoDecks || lane.laneGroup === deck.group
-        readonly property var lanePlayer: Mixxx.PlayerManager.getPlayer(lane.laneGroup)
-        readonly property var laneTrack: lanePlayer ? lanePlayer.currentTrack : null
         readonly property bool laneLoaded: laneLoadedControl.value > 0
-        readonly property string laneUrl: laneTrack && laneTrack.trackLocationUrl ? String(laneTrack.trackLocationUrl) : ""
-        readonly property real laneElapsed: laneDuration.value * lanePosition.value
-        property var levels: []
-        // The key as the library shows it (Camelot from rekordbox), else the one of the deck.
-        readonly property string keyText: {
-            if (lane.laneUrl === "")
-                return "";
-            let wanted = lane.laneUrl;
-            try {
-                wanted = decodeURIComponent(wanted);
-            } catch (e) {}
-            for (const entry of deck.player.queue) {
-                let url = String(entry.url);
-                try {
-                    url = decodeURIComponent(url);
-                } catch (e) {}
-                if (url === wanted)
-                    return deck.player.keyTextOf(entry.info);
-            }
-            return lane.laneTrack ? String(lane.laneTrack.keyText || "") : "";
-        }
-
-        function readSketch() {
-            lane.levels = [];
-            if (lane.laneUrl !== "")
-                Mixxx.TrackNotes.sketch(lane.laneUrl, 200);
-        }
-        onLaneUrlChanged: Qt.callLater(lane.readSketch)
-        onVisibleChanged: if (visible) Qt.callLater(lane.readSketch)
-        onLaneLoadedChanged: if (laneLoaded) Qt.callLater(lane.readSketch)
-        Connections {
-            function onSketchReady(url, levels) {
-                if (url === lane.laneUrl)
-                    lane.levels = levels;
-            }
-
-            target: Mixxx.TrackNotes
-        }
 
         Mixxx.ControlProxy { id: laneLoadedControl; group: lane.laneGroup; key: "track_loaded" }
-        Mixxx.ControlProxy { id: lanePosition; group: lane.laneGroup; key: "playposition" }
-        Mixxx.ControlProxy { id: laneDuration; group: lane.laneGroup; key: "duration" }
-        Mixxx.ControlProxy { id: laneBpm; group: lane.laneGroup; key: "bpm" }
-        Mixxx.ControlProxy { id: lanePlay; group: lane.laneGroup; key: "play" }
-        Mixxx.ControlProxy { id: laneVolume; group: lane.laneGroup; key: "volume" }
-        Mixxx.ControlProxy { id: laneLowKill; group: "[EqualizerRack1_" + lane.laneGroup + "_Effect1]"; key: "button_parameter1" }
-        Mixxx.ControlProxy { id: laneMidKill; group: "[EqualizerRack1_" + lane.laneGroup + "_Effect1]"; key: "button_parameter2" }
 
-        height: laneOverview.y + laneOverview.height + Math.round(deck.u * (deck.twoDecks ? 0.15 : 0.3))
+        border.color: deck.dropGroup === lane.laneGroup ? deck.player.accent : "transparent"
+        border.width: 2
+        clip: true
+        color: "#000000"
         width: parent ? parent.width : 0
 
-        // The chosen deck (2 DECKS): a light band behind it.
-        Rectangle {
+        Skin.WaveformDisplay {
             anchors.fill: parent
-            color: deck.twoDecks && lane.chosen ? Qt.rgba(1, 1, 1, 0.035) : "transparent"
+            anchors.margins: 2
+            group: lane.laneGroup
+            mouseScrub: true
+            visible: lane.laneLoaded
+
+            onScrubStarted: deck.chooseDeck(lane.laneGroup)
         }
-        // Volume of the deck.
+        Text {
+            anchors.centerIn: parent
+            color: "#6e6e78"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            text: deck.twoDecks ? "DECK " + (lane.laneGroup === "[Channel1]" ? "1" : "2") + "  ·  drag a track here"
+                                : "PREPARATION  ·  click a track or drag it here"
+            visible: !lane.laneLoaded
+        }
+        // 2 DECKS: the number of the deck, framed while it is the one the buttons work on.
         Rectangle {
-            id: volumeBar
+            border.color: lane.chosen ? deck.player.accent : "#3a3a44"
+            color: lane.chosen ? Qt.rgba(1, 0.48, 0.1, 0.25) : Qt.rgba(0, 0, 0, 0.6)
+            height: Math.round(deck.u * 1.1)
+            radius: Math.round(deck.u * 0.2)
+            visible: deck.twoDecks
+            width: height
+            x: Math.round(deck.u * 0.3)
+            y: Math.round(deck.u * 0.3)
 
-            anchors.bottom: laneOverview.bottom
-            anchors.left: parent.left
-            anchors.leftMargin: Math.round(deck.u * 0.25)
-            anchors.top: laneTitle.top
-            color: Qt.rgba(1, 1, 1, 0.08)
-            radius: 2
-            width: Math.round(deck.u * 0.3)
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                color: lanePlay.value > 0 ? "#3ddc84" : "#5a5a64"
-                height: parent.height * Math.max(0, Math.min(1, laneVolume.value))
-                radius: 2
-                width: parent.width
-            }
-        }
-
-        Item {
-            id: laneTitle
-
-            height: Math.round(deck.u * (deck.twoDecks ? 1.5 : 2.4))
-
-            anchors {
-                left: parent.left
-                leftMargin: Math.round(deck.u * 0.8)
-                right: parent.right
-                rightMargin: Math.round(deck.u * 0.8)
-                top: parent.top
-            }
-
-            Rectangle {
-                id: deckBadge
-
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                border.color: lane.chosen ? deck.player.accent : "#3a3a44"
-                color: lane.chosen ? Qt.rgba(1, 0.48, 0.1, 0.2) : "transparent"
-                height: Math.round(deck.u * 1.1)
-                radius: Math.round(deck.u * 0.25)
-                visible: deck.twoDecks
-                width: height
-
-                Text {
-                    anchors.centerIn: parent
-                    color: "#ffffff"
-                    font.pixelSize: Math.round(deck.f * 0.65)
-                    font.weight: Font.DemiBold
-                    text: lane.laneGroup === "[Channel1]" ? "1" : "2"
-                }
-            }
             Text {
-                anchors.left: deck.twoDecks ? deckBadge.right : parent.left
-                anchors.leftMargin: deck.twoDecks ? Math.round(deck.u * 0.5) : 0
-                anchors.right: laneInfo.left
-                anchors.rightMargin: deck.u
-                anchors.verticalCenter: parent.verticalCenter
-                color: lane.laneLoaded ? "#ffffff" : "#8a8a96"
-                elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * (deck.twoDecks ? 0.78 : 0.9))
+                anchors.centerIn: parent
+                color: "#ffffff"
+                font.pixelSize: Math.round(deck.f * 0.65)
                 font.weight: Font.DemiBold
-                text: lane.laneLoaded && lane.laneTrack ? (lane.laneTrack.title || "?") + (lane.laneTrack.artist ? "   ·   " + lane.laneTrack.artist : "")
-                                                        : (deck.twoDecks ? "empty  ·  click here, then a track in the list" : "PREPARATION  ·  click a track to load it")
-            }
-            Text {
-                id: laneInfo
-
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                color: "#c8c8d0"
-                font.family: "monospace"
-                font.pixelSize: Math.round(deck.f * (deck.twoDecks ? 0.7 : 0.8))
-                text: lane.laneLoaded ? (laneLowKill.value > 0 ? (laneMidKill.value > 0 ? "LOW+MID KILL   " : "LOW KILL   ") : "") + laneBpm.value.toFixed(2) + " BPM   " + lane.keyText + "   "
-                                        + deck.timeText(lane.laneElapsed) + " / -" + deck.timeText(laneDuration.value - lane.laneElapsed) : ""
+                text: lane.laneGroup === "[Channel1]" ? "1" : "2"
             }
             MouseArea {
                 anchors.fill: parent
-                enabled: deck.twoDecks
                 onClicked: deck.chooseDeck(lane.laneGroup)
             }
         }
+    }
+    // A hot cue pad below the waveform as in the DJ mode (A-H): click sets / jumps (held: plays
+    // from there), right click deletes, the corner opens colour and name.
+    component CueCell: Rectangle {
+        id: cell
 
-        // Moving waveform (2 DECKS: both at the same place, so the beats can be seen together).
-        Rectangle {
-            id: laneWave
+        required property string cellGroup
+        required property int index
+        readonly property bool ownDeck: cell.cellGroup === deck.group
+        readonly property var cueInfo: cue.isSet && ownDeck ? deck.cueOf(index) : null
+        readonly property string name: cueInfo ? (cueInfo.label || (cueInfo.end >= 0 ? "LOOP" : "")) : ""
 
-            clip: true
-            color: "#060608"
-            height: Math.round(deck.u * (deck.twoDecks ? 2.9 : 6.5))
+        border.color: cue.isSet ? cue.color : "#3a3a3a"
+        border.width: 1
+        color: cellArea.pressed ? "#2e2e38" : (cue.isSet ? Qt.alpha(cue.color, 0.35) : (cellArea.containsMouse ? "#24242a" : "#1c1c1c"))
+        radius: 2
 
-            anchors {
-                left: parent.left
-                leftMargin: Math.round(deck.u * 0.8)
-                right: parent.right
-                top: laneTitle.bottom
+        Skin.Hotcue {
+            id: cue
+
+            group: cell.cellGroup
+            hotcueNumber: cell.index + 1
+        }
+        Row {
+            anchors.left: parent.left
+            anchors.leftMargin: Math.round(deck.u * 0.3)
+            anchors.right: parent.right
+            anchors.rightMargin: Math.round(deck.u * 1.0)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Math.round(deck.u * 0.35)
+
+            Text {
+                id: letter
+
+                color: cue.isSet ? "#ffffff" : "#6a6a6a"
+                font.bold: true
+                font.pixelSize: Math.max(9, Math.round(cell.height * 0.45))
+                text: String.fromCharCode(65 + cell.index)
             }
-
-            Skin.WaveformDisplay {
-                anchors.fill: parent
-                group: lane.laneGroup
-                visible: lane.laneLoaded
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#e8e8ee"
+                elide: Text.ElideRight
+                font.pixelSize: Math.max(8, Math.round(cell.height * 0.32))
+                text: cell.name
+                width: parent.width - letter.width - parent.spacing
             }
         }
+        MouseArea {
+            id: cellArea
 
-        // The whole track: a click jumps there.
-        DJ.PlayerWaveform {
-            id: laneOverview
-
-            active: lane.laneLoaded
-            height: Math.round(deck.u * (deck.twoDecks ? 0.9 : 1.6))
-            levels: lane.laneLoaded ? lane.levels : []
-            player: deck.player
-            position: lanePosition.value
-            restColor: "#4a4a54"
-
-            anchors {
-                left: parent.left
-                leftMargin: Math.round(deck.u * 0.8)
-                right: parent.right
-                rightMargin: Math.round(deck.u * 0.8)
-                top: laneWave.bottom
-                topMargin: Math.round(deck.u * 0.2)
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            anchors.fill: parent
+            enabled: deck.loadedOf(cell.cellGroup)
+            hoverEnabled: true
+            onPressed: mouse => {
+                deck.chooseDeck(cell.cellGroup);
+                if (mouse.button === Qt.LeftButton)
+                    cue.activate = 1;
             }
+            onReleased: mouse => {
+                if (mouse.button === Qt.LeftButton) {
+                    cue.activate = 0;
+                } else {
+                    cue.clear = 1;
+                    cue.clear = 0;
+                }
+            }
+        }
+        // Colour and name of the hot cue.
+        Rectangle {
+            anchors.margins: Math.round(deck.u * 0.2)
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            border.color: colorArea.containsMouse ? "#ffffff" : Qt.rgba(0, 0, 0, 0.6)
+            border.width: 1
+            color: cue.color
+            height: width
+            radius: Math.round(width * 0.25)
+            visible: cue.isSet
+            width: Math.round(Math.min(cell.height * 0.45, deck.u * 0.7))
 
-            onSeek: position => lanePosition.value = position
+            MouseArea {
+                id: colorArea
+
+                anchors.fill: parent
+                anchors.margins: -Math.round(deck.u * 0.15)
+                hoverEnabled: true
+                onClicked: {
+                    deck.chooseDeck(cell.cellGroup);
+                    colorPopup.openFor(cell, cell.index);
+                }
+            }
         }
     }
 
+    // ---- header: the track, the buttons of the player (they are not at the bottom in
+    // PREPARATION), time, BPM, key and the volume ----
+    Mixxx.ControlProxy { id: headerVolume; group: deck.group; key: "volume" }
+    readonly property string keyText: {
+        if (!deck.track)
+            return "";
+        let wanted = String(deck.track.trackLocationUrl || "");
+        try {
+            wanted = decodeURIComponent(wanted);
+        } catch (e) {}
+        for (const entry of deck.player.queue) {
+            let url = String(entry.url);
+            try {
+                url = decodeURIComponent(url);
+            } catch (e) {}
+            if (url === wanted)
+                return deck.player.keyTextOf(entry.info);
+        }
+        return String(deck.track.keyText || "");
+    }
+    component HeadButton: Item {
+        id: headButton
+
+        property string icon: ""
+        property bool on: false
+        property bool main: false
+        signal clicked
+
+        height: Math.round(deck.u * (main ? 2.3 : 1.7))
+        width: height
+
+        Rectangle {
+            anchors.fill: parent
+            color: headButton.main ? (headArea.pressed ? Qt.darker(deck.player.accent, 1.2) : headArea.containsMouse ? Qt.lighter(deck.player.accent, 1.1) : deck.player.accent)
+                                   : (headArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+            radius: width / 2
+        }
+        DJ.PlayerIcon {
+            anchors.centerIn: parent
+            color: headButton.main ? "#111111" : (headButton.on ? deck.player.accent : (headArea.containsMouse ? "#ffffff" : "#c8c8d0"))
+            height: Math.round(parent.height * (headButton.main ? 0.42 : 0.56))
+            name: headButton.icon
+            width: height
+        }
+        MouseArea {
+            id: headArea
+
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            onClicked: headButton.clicked()
+        }
+    }
+    Item {
+        id: header
+
+        anchors.left: parent.left
+        anchors.leftMargin: Math.round(deck.u * 0.8)
+        anchors.right: parent.right
+        anchors.rightMargin: Math.round(deck.u * 0.8)
+        anchors.top: parent.top
+        height: Math.round(deck.u * 3.0)
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: headButtons.left
+            anchors.rightMargin: deck.u
+            anchors.verticalCenter: parent.verticalCenter
+
+            Text {
+                color: deck.loaded ? "#ffffff" : "#8a8a96"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.85)
+                font.weight: Font.DemiBold
+                text: deck.loaded && deck.track ? (deck.track.title || "?") : "PREPARATION"
+                width: parent.width
+            }
+            Text {
+                color: "#a6a6b0"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.65)
+                text: deck.loaded && deck.track ? (deck.twoDecks ? "DECK " + (deck.group === "[Channel2]" ? "2" : "1") + "  ·  " : "") + (deck.track.artist || "")
+                                                : "click or drag a track"
+                width: parent.width
+            }
+        }
+        Row {
+            id: headButtons
+
+            anchors.centerIn: parent
+            spacing: Math.round(deck.u * 0.7)
+
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "shuffle"
+                on: deck.player.shuffle
+                onClicked: deck.player.shuffle = !deck.player.shuffle
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "prev"
+                onClicked: deck.player.previous()
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: playControl.value > 0 ? "pause" : "play"
+                main: true
+                onClicked: if (deck.loaded) playControl.value = playControl.value > 0 ? 0 : 1
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "next"
+                onClicked: deck.player.next(false)
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "repeat"
+                on: deck.player.repeat
+                onClicked: deck.player.repeat = !deck.player.repeat
+            }
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Math.round(deck.u * 0.9)
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#c8c8d0"
+                font.family: "monospace"
+                font.pixelSize: Math.round(deck.f * 0.75)
+                text: deck.loaded ? deck.timeText(deck.elapsed) + " / -" + deck.timeText(durationControl.value - deck.elapsed) : ""
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#a6a6b0"
+                font.pixelSize: Math.round(deck.f * 0.75)
+                text: deck.loaded && bpmControl.value > 0 ? bpmControl.value.toFixed(2) + " BPM" : ""
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#ffffff"
+                font.pixelSize: Math.round(deck.f * 0.9)
+                font.weight: Font.Bold
+                text: deck.loaded ? deck.keyText : ""
+            }
+            DJ.PlayerIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#c8c8d0"
+                height: Math.round(deck.u * 1.1)
+                level: headerVolume.value <= 0.001 ? 0 : (headerVolume.value < 0.34 ? 1 : (headerVolume.value < 0.67 ? 2 : 3))
+                name: "volume"
+                width: height
+            }
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                height: Math.round(deck.u * 1.0)
+                width: Math.round(deck.u * 5)
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Qt.rgba(1, 1, 1, 0.14)
+                    height: 3
+                    radius: 1.5
+                    width: parent.width
+
+                    Rectangle {
+                        color: "#e6e6ea"
+                        height: parent.height
+                        radius: height / 2
+                        width: parent.width * Math.max(0, Math.min(1, headerVolume.value))
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onPositionChanged: mouse => {
+                        if (pressed)
+                            headerVolume.value = Math.max(0, Math.min(1, mouse.x / width));
+                    }
+                    onPressed: mouse => headerVolume.value = Math.max(0, Math.min(1, mouse.x / width))
+                    onWheel: wheel => headerVolume.value = Math.max(0, Math.min(1, headerVolume.value + (wheel.angleDelta.y / 120) * 0.05))
+                }
+            }
+        }
+    }
+
+    // ---- top: the waveforms, the hot cue pads, the deck panels of the DJ mode and the buttons ----
     Column {
         id: lanes
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
+        anchors.top: header.bottom
+        spacing: 2
 
         Lane {
+            height: Math.round(deck.u * (deck.twoDecks ? 3.4 : 6.8))
             laneGroup: deck.twoDecks ? "[Channel1]" : deck.group
         }
         Lane {
+            height: Math.round(deck.u * 3.4)
             laneGroup: "[Channel2]"
             visible: deck.twoDecks
+        }
+        // Hot cues A-H of each deck (2 DECKS: side by side, like the DJ mode).
+        Row {
+            id: cueBand
+
+            height: Math.round(deck.u * 1.5)
+            spacing: 2
+            width: parent.width
+
+            Repeater {
+                model: deck.twoDecks ? ["[Channel1]", "[Channel2]"] : [deck.group]
+
+                Row {
+                    id: cueRow
+
+                    required property string modelData
+
+                    height: cueBand.height
+                    spacing: 2
+                    width: (cueBand.width - 2 * (deck.twoDecks ? 1 : 0)) / (deck.twoDecks ? 2 : 1)
+
+                    Repeater {
+                        model: 8
+
+                        CueCell {
+                            cellGroup: cueRow.modelData
+                            height: cueRow.height
+                            width: (cueRow.width - 2 * 7) / 8
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The whole track of each deck with its cues (a click jumps there; 2 DECKS: side by side).
+    Row {
+        id: overviewRow
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: lanes.bottom
+        anchors.topMargin: 2
+        height: Math.round(deck.u * (deck.twoDecks ? 1.8 : 2.4))
+        spacing: 2
+
+        Repeater {
+            model: deck.twoDecks ? ["[Channel1]", "[Channel2]"] : [deck.group]
+
+            Skin.WaveformOverview {
+                required property string modelData
+
+                alwaysInteractive: true
+                backgroundColor: "#000000"
+                group: modelData
+                height: overviewRow.height
+                width: (overviewRow.width - (deck.twoDecks ? 2 : 0)) / (deck.twoDecks ? 2 : 1)
+            }
         }
     }
     // ---- buttons ----
@@ -306,6 +646,8 @@ Item {
         id: button
 
         property string text: ""
+        // A second, small line (e.g. the name of a cue).
+        property string subText: ""
         property string tip: ""
         property bool lit: false
         // Works also without a track (1 DECK / 2 DECKS).
@@ -318,19 +660,37 @@ Item {
         border.color: lit ? litColor : "#3a3a44"
         border.width: 1
         color: buttonArea.pressed ? "#2e2e38" : (lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.22) : (buttonArea.containsMouse ? "#22222a" : "#16161b"))
-        height: Math.round(deck.u * (deck.twoDecks ? 1.7 : 2.2))
+        height: Math.round(deck.u * 1.7)
         opacity: deck.loaded || button.always ? 1 : 0.4
         radius: Math.round(deck.u * 0.3)
-        width: Math.max(Math.round(deck.u * 2.6), buttonText.implicitWidth + Math.round(deck.u * 1.2))
+        width: Math.max(Math.round(deck.u * 2.0), buttonText.implicitWidth + Math.round(deck.u * 0.9))
 
-        Text {
-            id: buttonText
+        ToolTip.delay: 600
+        ToolTip.text: button.tip
+        ToolTip.visible: button.tip !== "" && buttonArea.containsMouse
 
+        Column {
             anchors.centerIn: parent
-            color: button.lit ? "#ffffff" : "#d4d4dc"
-            font.pixelSize: Math.round(deck.f * 0.68)
-            font.weight: Font.DemiBold
-            text: button.text
+            width: parent.width - Math.round(deck.u * 0.4)
+
+            Text {
+                id: buttonText
+
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: button.lit ? "#ffffff" : "#d4d4dc"
+                font.pixelSize: Math.round(deck.f * 0.58)
+                font.weight: Font.DemiBold
+                text: button.text
+            }
+            Text {
+                color: "#c8c8d0"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.46)
+                horizontalAlignment: Text.AlignHCenter
+                text: button.subText
+                visible: button.subText !== ""
+                width: parent.width
+            }
         }
         MouseArea {
             id: buttonArea
@@ -352,8 +712,8 @@ Item {
         }
     }
     component Group: Text {
-        // 2 DECKS: no group names (room for the list).
-        visible: !deck.twoDecks
+        // No group names (the buttons say what they do; room for the list).
+        visible: false
         color: "#6e6e78"
         font.letterSpacing: 1
         font.pixelSize: Math.round(deck.f * 0.5)
@@ -363,15 +723,15 @@ Item {
     Flow {
         id: buttonRow
 
-        spacing: Math.round(deck.u * (deck.twoDecks ? 0.9 : 1.4))
+        spacing: Math.round(deck.u * 0.7)
 
         anchors {
             left: parent.left
             leftMargin: Math.round(deck.u * 0.8)
             right: parent.right
             rightMargin: Math.round(deck.u * 0.8)
-            top: lanes.bottom
-            topMargin: Math.round(deck.u * (deck.twoDecks ? 0.3 : 0.6))
+            top: overviewRow.bottom
+            topMargin: Math.round(deck.u * 0.4)
         }
 
         Column {
@@ -381,7 +741,7 @@ Item {
                 text: "TRANSPORT"
             }
             Row {
-                spacing: Math.round(deck.u * 0.3)
+                spacing: Math.round(deck.u * 0.2)
 
                 DeckButton {
                     text: "CUE"
@@ -389,18 +749,18 @@ Item {
                     onReleased: cueControl.value = 0
                 }
                 DeckButton {
-                    lit: playControl.value > 0
-                    litColor: "#3ddc84"
-                    text: playControl.value > 0 ? "PAUSE" : "PLAY"
-                    onPressed: playControl.value = playControl.value > 0 ? 0 : 1
-                }
-                DeckButton {
                     text: "◀ " + jumpSize.value
-                    onPressed: deck.tap(jumpBack)
+                    onPressed: deck.jumpBackward()
                 }
                 DeckButton {
                     text: jumpSize.value + " ▶"
                     onPressed: deck.tap(jumpForward)
+                }
+                DeckButton {
+                    lit: quantizeControl.value > 0
+                    text: "QUANTIZE"
+                    tip: "Cues, loops and jumps snap to the beat (Q)"
+                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
                 }
             }
         }
@@ -411,7 +771,7 @@ Item {
                 text: "DECKS"
             }
             Row {
-                spacing: Math.round(deck.u * 0.3)
+                spacing: Math.round(deck.u * 0.2)
 
                 DeckButton {
                     always: true
@@ -431,56 +791,137 @@ Item {
             spacing: Math.round(deck.u * 0.2)
 
             Group {
-                text: "HOT CUES  (click: set / jump, right click: delete, corner: colour)"
+                text: "LOOP"
             }
             Row {
-                spacing: Math.round(deck.u * 0.25)
+                spacing: Math.round(deck.u * 0.2)
 
                 Repeater {
-                    model: 8
+                    model: [1, 2, 4, 8, 16]
 
                     DeckButton {
-                        id: pad
+                        id: loopButton
 
-                        required property int index
+                        required property int modelData
 
-                        lit: cue.isSet
-                        litColor: cue.color
-                        text: String.fromCharCode(65 + index)
-                        width: Math.round(deck.u * 2.4)
-                        onPressed: cue.activate = 1
-                        onReleased: cue.activate = 0
-                        onRightClicked: {
-                            cue.clear = 1;
-                            cue.clear = 0;
+                        lit: loopActive.value > 0
+                        litColor: "#3ddc84"
+                        text: String(modelData)
+                        tip: modelData + " beat loop on / off"
+                        width: Math.round(deck.u * 1.7)
+                        onPressed: deck.tap(loopToggle)
+
+                        Mixxx.ControlProxy { id: loopToggle; group: deck.group; key: "beatloop_" + loopButton.modelData + "_toggle" }
+                        Mixxx.ControlProxy { id: loopActive; group: deck.group; key: "beatloop_" + loopButton.modelData + "_enabled" }
+                    }
+                }
+                DeckButton {
+                    lit: loopEnabled.value > 0
+                    litColor: "#3ddc84"
+                    text: loopEnabled.value > 0 ? "EXIT" : "RELOOP"
+                    onPressed: deck.tap(reloopToggle)
+                }
+            }
+        }
+        Column {
+            spacing: Math.round(deck.u * 0.2)
+
+            Group {
+                text: "MEMORY CUES"
+            }
+            Row {
+                spacing: Math.round(deck.u * 0.2)
+
+                DeckButton {
+                    lit: deck.memoryHere() !== null
+                    litColor: deck.memoryColor
+                    text: "MEMORY"
+                    tip: "Memory cue at the play position (M)"
+                    onPressed: deck.setMemory()
+                }
+                DeckButton {
+                    text: "◀ CALL"
+                    onPressed: deck.callMemory(false)
+                }
+                DeckButton {
+                    text: "CALL ▶"
+                    onPressed: deck.callMemory(true)
+                }
+                DeckButton {
+                    opacity: deck.memoryHere() !== null ? 1 : 0.4
+                    text: "DELETE"
+                    tip: "Deletes the memory cue at the play position"
+                    onPressed: {
+                        const c = deck.memoryHere();
+                        if (c)
+                            memorySlots.itemAt(c.index - deck.firstMemory).remove();
+                    }
+                }
+            }
+            // The memory cues of the track: click jumps, right click deletes, corner: name.
+            Flow {
+                spacing: Math.round(deck.u * 0.2)
+                visible: deck.memoryCues.length > 0
+                width: Math.round(deck.u * 22)
+
+                Repeater {
+                    model: deck.memoryCues
+
+                    Rectangle {
+                        id: chip
+
+                        required property var modelData
+                        readonly property bool here: Math.abs(modelData.position - deck.elapsed) < 0.05
+
+                        border.color: here ? deck.memoryColor : "#3a3a44"
+                        border.width: 1
+                        color: chipArea.containsMouse ? "#22222a" : "#16161b"
+                        height: Math.round(deck.u * 1.3)
+                        radius: Math.round(deck.u * 0.2)
+                        width: chipText.implicitWidth + Math.round(deck.u * 1.6)
+
+                        Text {
+                            id: chipText
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Math.round(deck.u * 0.3)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#d4d4dc"
+                            font.pixelSize: Math.round(deck.f * 0.5)
+                            text: "▼ " + deck.timeText(chip.modelData.position) + (chip.modelData.end >= 0 ? " LOOP" : "") + (chip.modelData.label ? "  " + chip.modelData.label : "")
                         }
+                        MouseArea {
+                            id: chipArea
 
-                        Skin.Hotcue {
-                            id: cue
-
-                            group: deck.group
-                            hotcueNumber: pad.index + 1
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: mouse => {
+                                const slot = memorySlots.itemAt(chip.modelData.index - deck.firstMemory);
+                                if (mouse.button === Qt.RightButton)
+                                    slot.remove();
+                                else
+                                    slot.go();
+                            }
                         }
-                        // The colour of the hot cue: a click opens the colours of rekordbox.
                         Rectangle {
-                            anchors.bottom: parent.bottom
-                            anchors.margins: Math.round(deck.u * 0.18)
                             anchors.right: parent.right
-                            border.color: colorArea.containsMouse ? "#ffffff" : Qt.rgba(0, 0, 0, 0.6)
+                            anchors.rightMargin: Math.round(deck.u * 0.2)
+                            anchors.verticalCenter: parent.verticalCenter
+                            border.color: nameArea.containsMouse ? "#ffffff" : Qt.rgba(0, 0, 0, 0.6)
                             border.width: 1
-                            color: cue.color
+                            color: deck.memoryColor
                             height: width
                             radius: Math.round(width * 0.25)
-                            visible: cue.isSet
-                            width: Math.round(deck.u * 0.65)
+                            width: Math.round(deck.u * 0.55)
 
                             MouseArea {
-                                id: colorArea
+                                id: nameArea
 
                                 anchors.fill: parent
-                                anchors.margins: -Math.round(deck.u * 0.15)
+                                anchors.margins: -Math.round(deck.u * 0.12)
                                 hoverEnabled: true
-                                onClicked: colorPopup.openFor(pad, pad.index + 1)
+                                onClicked: colorPopup.openFor(chip, chip.modelData.index)
                             }
                         }
                     }
@@ -494,7 +935,7 @@ Item {
                 text: "BEAT GRID"
             }
             Row {
-                spacing: Math.round(deck.u * 0.3)
+                spacing: Math.round(deck.u * 0.2)
 
                 DeckButton {
                     text: "◀ GRID"
@@ -528,7 +969,10 @@ Item {
     Popup {
         id: colorPopup
 
-        property int hotcue: 1
+        // The cue (index of hotcue_<index + 1>); memory cues (16 and up) have no colour here.
+        property int cueIndex: 0
+        readonly property bool hotCue: cueIndex < deck.firstMemory
+        readonly property int hotcue: cueIndex + 1
         readonly property var colors: [0xDE44CF, 0xB432FF, 0xAA72FF, 0x6473FF, 0x305AFF, 0x50B4FF, 0x00E0FF, 0x1FA392, 0x10B176, 0x28E214, 0xA5E116, 0xB4BE04, 0xC3AF04, 0xE0641B, 0xE62828, 0xFF127B]
         // The colour FLXXX3 gives a hot cue without one (rekordbox: no colour).
         readonly property int noColor: 0xFF8000
@@ -537,17 +981,28 @@ Item {
         function hex(value) {
             return "#" + value.toString(16).padStart(6, "0");
         }
-        function openFor(item, number) {
-            colorPopup.hotcue = number;
+        function openFor(item, index) {
+            colorPopup.cueIndex = index;
+            const c = deck.cueOf(index);
+            nameField.text = c ? c.label : "";
             const point = item.mapToItem(deck, 0, item.height);
             colorPopup.x = Math.max(0, Math.min(point.x, deck.width - colorPopup.implicitWidth));
             colorPopup.y = point.y + Math.round(deck.u * 0.2);
             colorPopup.open();
+            nameField.forceActiveFocus();
+            nameField.selectAll();
+        }
+        function storeName() {
+            const c = deck.cueOf(colorPopup.cueIndex);
+            if (deck.track && c && c.label !== nameField.text.trim())
+                deck.track.setCueLabel(colorPopup.cueIndex, nameField.text);
         }
 
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         dim: false
+        focus: true
         modal: true
+        onClosed: colorPopup.storeName()
         padding: Math.round(deck.u * 0.5)
 
         background: Rectangle {
@@ -567,8 +1022,34 @@ Item {
         Column {
             spacing: Math.round(deck.u * 0.35)
 
+            Text {
+                color: "#8a8a96"
+                font.letterSpacing: 1
+                font.pixelSize: Math.round(deck.f * 0.5)
+                text: colorPopup.hotCue ? "HOT CUE " + String.fromCharCode(65 + colorPopup.cueIndex) : "MEMORY CUE"
+            }
+            TextField {
+                id: nameField
+
+                color: "#ffffff"
+                font.pixelSize: Math.round(deck.f * 0.62)
+                maximumLength: 60
+                placeholderText: "Name"
+                placeholderTextColor: "#5a5a64"
+                width: colorPopup.cell * 4 + Math.round(deck.u * 0.3) * 3
+
+                background: Rectangle {
+                    border.color: nameField.activeFocus ? deck.player.accent : "#3a3a44"
+                    border.width: 1
+                    color: "#121216"
+                    radius: Math.round(deck.u * 0.15)
+                }
+
+                onAccepted: colorPopup.close()
+            }
             Grid {
                 columns: 4
+                visible: colorPopup.hotCue
                 spacing: Math.round(deck.u * 0.3)
 
                 Repeater {
@@ -595,6 +1076,7 @@ Item {
                 }
             }
             Text {
+                visible: colorPopup.hotCue
                 color: resetArea.containsMouse ? "#d4d4dc" : "#6e6e78"
                 font.pixelSize: Math.round(deck.f * 0.62)
                 text: "Reset"
@@ -622,8 +1104,18 @@ Item {
     }
     Shortcut {
         enabled: deck.visible && deck.keysFree && deck.loaded
+        sequence: "M"
+        onActivated: deck.setMemory()
+    }
+    Shortcut {
+        enabled: deck.visible && deck.keysFree && deck.loaded
+        sequence: "Q"
+        onActivated: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+    }
+    Shortcut {
+        enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Left"
-        onActivated: deck.tap(jumpBack)
+        onActivated: deck.jumpBackward()
     }
     Shortcut {
         enabled: deck.visible && deck.keysFree && deck.loaded
@@ -646,7 +1138,7 @@ Item {
             }
             Shortcut {
                 enabled: deck.visible && deck.keysFree && deck.loaded
-                sequence: String(keyCue.index + 1)
+                sequences: [String(keyCue.index + 1), "Num+" + (keyCue.index + 1)]
                 onActivated: {
                     keyHotcue.activate = 1;
                     keyHotcue.activate = 0;

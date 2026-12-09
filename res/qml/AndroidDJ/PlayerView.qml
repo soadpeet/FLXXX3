@@ -45,7 +45,8 @@ Rectangle {
         return v >= 9 && v <= 32 ? v : 13;
     }
     readonly property real sideWidth: desktop ? Math.round(u * sideUnits) : 0
-    readonly property real barHeight: desktop ? Math.round(u * 6.2) : 0
+    // PREPARATION: no bar at the bottom (its buttons are at the top of the deck).
+    readonly property real barHeight: desktop && !prep ? Math.round(u * 6.2) : 0
     // The columns of the track table for a row `w` wide: widths and x of each.
     // Computer: the columns of the table (a right click on the column names chooses them).
     readonly property var tableColumnChoices: [
@@ -1569,21 +1570,33 @@ Rectangle {
         const p = root.mapFromItem(null, scenePoint.x, scenePoint.y);
         root.dragPoint = p;
         root.dragOverBar = p.y >= root.height - root.barHeight;
+        // PREPARATION: over a waveform of the deck.
+        if (root.prep) {
+            const d = prepDeck.mapFromItem(null, scenePoint.x, scenePoint.y);
+            prepDeck.dropGroup = prepDeck.groupAt(d.x, d.y);
+        }
     }
     function dragEnd(info, url) {
         const over = root.dragOverBar;
+        const prepGroup = root.prep ? prepDeck.dropGroup : "";
         root.dragging = false;
         root.dragOverBar = false;
-        if (over)
+        prepDeck.dropGroup = "";
+        if (prepGroup !== "") {
+            root.activeGroup = prepGroup;
+            // Loaded into the deck at once (the deck of the player may change a moment later).
+            Qt.callLater(() => root.dropTrack(info, url, true));
+        } else if (over) {
             root.dropTrack(info, url);
+        }
     }
     // Dropped on the bar: with a track loaded it goes to the queue, otherwise it is loaded
     // (not started).
-    function dropTrack(info, url) {
+    function dropTrack(info, url, load) {
         url = String(url || "");
         if (url === "")
             return;
-        if (root.current && !root.queueDone) {
+        if (!load && root.current && !root.queueDone) {
             root.queueTrack(info, url, false);
             return;
         }
@@ -4532,7 +4545,7 @@ Rectangle {
 
         color: Qt.rgba(0.03, 0.03, 0.04, 0.2 + 0.58 * root.windowOpacity)
         height: root.barHeight
-        visible: root.desktop
+        visible: root.desktop && !root.prep
         z: 20
 
         anchors {

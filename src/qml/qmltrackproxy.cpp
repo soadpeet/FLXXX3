@@ -5,7 +5,10 @@
 #include "mixer/basetrackplayer.h"
 #include "moc_qmltrackproxy.cpp"
 #include "qml/asyncimageprovider.h"
+#include "track/cue.h"
 #include "track/track.h"
+
+#include <algorithm>
 #include "util/parented_ptr.h"
 
 #define PROPERTY_IMPL_GETTER(TYPE, NAME, GETTER) \
@@ -166,6 +169,74 @@ void QmlTrackProxy::slotHotcuesChanged() {
     }
     m_pHotcuesModel->setCues(hotcues);
     emit cuesChanged();
+}
+
+QVariantList QmlTrackProxy::cueList() const {
+    QVariantList list;
+    if (!m_pTrack) {
+        return list;
+    }
+    const double sampleRate = m_pTrack->getSampleRate().toDouble();
+    if (sampleRate <= 0) {
+        return list;
+    }
+    QList<CuePointer> cues;
+    for (const CuePointer& pCue : m_pTrack->getCuePoints()) {
+        if (pCue->getHotCue() != Cue::kNoHotCue && pCue->getPosition().isValid()) {
+            cues.append(pCue);
+        }
+    }
+    std::sort(cues.begin(), cues.end(), [](const CuePointer& a, const CuePointer& b) {
+        return a->getPosition() < b->getPosition();
+    });
+    for (const CuePointer& pCue : std::as_const(cues)) {
+        const auto end = pCue->getEndPosition();
+        list.append(QVariantMap{{QStringLiteral("index"), pCue->getHotCue()},
+                {QStringLiteral("position"), pCue->getPosition().value() / sampleRate},
+                {QStringLiteral("end"),
+                        pCue->getType() == mixxx::CueType::Loop && end.isValid()
+                                ? end.value() / sampleRate
+                                : -1.0},
+                {QStringLiteral("label"), pCue->getLabel()},
+                {QStringLiteral("color"),
+                        static_cast<int>(static_cast<QRgb>(pCue->getColor()) & 0xFFFFFF)}});
+    }
+    return list;
+}
+
+double QmlTrackProxy::firstBeatSeconds() const {
+    if (!m_pTrack) {
+        return -1;
+    }
+    const mixxx::BeatsPointer pBeats = m_pTrack->getBeats();
+    const double sampleRate = m_pTrack->getSampleRate().toDouble();
+    if (!pBeats || sampleRate <= 0) {
+        return -1;
+    }
+    auto it = pBeats->iteratorFrom(mixxx::audio::FramePos(0));
+    if (it == pBeats->cend() || !(*it).isValid()) {
+        return -1;
+    }
+    // A beat a hair before the start of the track (the grid of rekordbox is rounded to
+    // milliseconds) is shown as the first one: it counts.
+    auto previous = it;
+    --previous;
+    if ((*previous).isValid() && (*previous).value() > -0.1 * sampleRate) {
+        it = previous;
+    }
+    return std::max(0.0, (*it).value()) / sampleRate;
+}
+
+void QmlTrackProxy::setCueLabel(int index, const QString& label) {
+    if (!m_pTrack) {
+        return;
+    }
+    for (const CuePointer& pCue : m_pTrack->getCuePoints()) {
+        if (pCue->getHotCue() == index) {
+            pCue->setLabel(label.trimmed());
+            return;
+        }
+    }
 }
 
 PROPERTY_IMPL(QString, artist, getArtist, setArtist)

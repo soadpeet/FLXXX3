@@ -1423,6 +1423,19 @@ void readAnalyze(TrackPointer track,
 
             QVector<mixxx::audio::FramePos> beats;
             QVector<int> beatTimesMs;
+            // The first beat of the grid is not always the first beat of a bar (rekordbox
+            // numbers the beats 1-4). The grid starts at the first "1": the bar lines
+            // (orange) are drawn from there.
+            int firstDownbeat = 0;
+            for (const auto& beat : *beatGridTag->beats()) {
+                if (beat->beat_number() == 1 || firstDownbeat >= 3) {
+                    break;
+                }
+                ++firstDownbeat;
+            }
+            if (firstDownbeat >= static_cast<int>(beatGridTag->beats()->size())) {
+                firstDownbeat = 0;
+            }
 
             for (const auto& beat : *beatGridTag->beats()) {
                 int time = static_cast<int>(beat->time()) - timingOffset;
@@ -1457,7 +1470,8 @@ void readAnalyze(TrackPointer track,
                         minOffset = std::min(minOffset, offset);
                         maxOffset = std::max(maxOffset, offset);
                     }
-                    gridStartMs = (minOffset + maxOffset) / 2.0;
+                    gridStartMs = (minOffset + maxOffset) / 2.0 +
+                            firstDownbeat * beatLengthMs;
                     maxDeviationMs = (maxOffset - minOffset) / 2.0;
                 }
                 // Real tempo changes deviate by far more than this.
@@ -1479,6 +1493,8 @@ void readAnalyze(TrackPointer track,
                 }
             }
             if (!pBeats) {
+                // The beats before the first "1" come from the tempo of the grid.
+                beats.remove(0, std::max(0, std::min(firstDownbeat, static_cast<int>(beats.size()) - 2)));
                 pBeats = mixxx::Beats::fromBeatPositions(
                         sampleRate,
                         beats,
@@ -2354,8 +2370,9 @@ bool importLocalData(const TrackPointer& pTrack) {
         }
         entry = it.value();
         loadLocalStamps();
-        // "c1": since the hot cues have the colours of rekordbox (taken over once more).
-        stamp = entry.stamp + QStringLiteral("|c1");
+        // "c1": since the hot cues have the colours of rekordbox, "c2": since the beat grid
+        // starts at the first beat of a bar (both: taken over once more).
+        stamp = entry.stamp + QStringLiteral("|c2");
         if (!entry.anlzPath.isEmpty()) {
             stamp += QLatin1Char('|') +
                     QString::number(QFileInfo(entry.anlzPath).lastModified().toMSecsSinceEpoch());

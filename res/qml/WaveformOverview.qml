@@ -7,6 +7,8 @@ import "Theme"
 Item {
     // FLXXX3: the CDJ view draws the overview on black.
     property color backgroundColor: Theme.deckBackgroundColor
+    // FLXXX3 PREPARATION: a click always moves the track (no lock while it plays).
+    property bool alwaysInteractive: false
 
     id: root
 
@@ -135,7 +137,7 @@ Item {
             group: root.group
             // FLXXX3: no moving by touch while the track plays and the
             // channel fader is up (20 % or more).
-            interactive: !Mixxx.Product.ui ||
+            interactive: root.alwaysInteractive || !Mixxx.Product.ui ||
                     !(overviewPlayControl.value > 0 && overviewVolumeControl.value >= 0.2)
         }
     }

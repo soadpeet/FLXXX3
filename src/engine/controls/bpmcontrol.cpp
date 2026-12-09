@@ -1222,6 +1222,20 @@ void BpmControl::slotBeatsTranslate(double v) {
     const mixxx::BeatsPointer pBeats = pTrack->getBeats();
     if (pBeats) {
         const auto currentPosition = frameInfo().currentPosition.toLowerFrameBoundary();
+#ifdef FLXXX3
+        // "1 HERE": the beat here becomes the first beat of a bar (a constant tempo grid
+        // starts here; bars are counted from it).
+        if (pBeats->hasConstantTempo() && currentPosition.isValid()) {
+            const auto anchoredBeats = mixxx::Beats::fromConstTempo(pBeats->getSampleRate(),
+                    currentPosition,
+                    pBeats->getLastMarkerBpm(),
+                    pBeats->getSubVersion());
+            if (anchoredBeats) {
+                pTrack->trySetBeats(anchoredBeats);
+                return;
+            }
+        }
+#endif
         const auto closestBeat = pBeats->findClosestBeat(currentPosition);
         const mixxx::audio::FrameDiff_t frameOffset = currentPosition - closestBeat;
         const auto translatedBeats = pBeats->tryTranslate(frameOffset);
