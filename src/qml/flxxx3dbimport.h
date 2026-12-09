@@ -7,13 +7,12 @@
 #include <QString>
 #include <QStringList>
 
+#include "library/flxxx3/flxxx3db.h"
 #include "preferences/usersettings.h"
 #include "util/db/dbconnectionpool.h"
 
 namespace mixxx {
 namespace flxxx3db {
-
-class Database;
 
 /// Everything that writes flxxx3.db in larger batches (the first takeover, the sync with
 /// rekordbox) holds this lock, so they never run at the same time.
@@ -55,6 +54,10 @@ struct SyncResult {
     QString summary;
 };
 SyncResult syncFromRekordbox(Database* pDb, const QString& masterDbPath, bool force = false);
+
+/// Cues in the form rekordbox has them ([kind, in ms, out ms (-1: none), comment], as in
+/// rekordboxLibrary()) for flxxx3.db.
+QList<Database::Cue> cuesOfRekordbox(const QJsonArray& cues);
 
 /// The rekordbox part of flxxx3.db in the form RekordboxMasterDb::readLibrary() gives it
 /// (track and playlist ids are the ids of rekordbox), for QmlPcSyncProxy.

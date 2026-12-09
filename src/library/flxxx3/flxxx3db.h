@@ -139,9 +139,11 @@ class Database {
             const QByteArray& data,
             const QString& version,
             const QString& origin);
-    QByteArray beatgrid(qint64 trackId, QString* pVersion = nullptr) const;
+    QByteArray beatgrid(qint64 trackId,
+            QString* pVersion = nullptr,
+            QString* pOrigin = nullptr) const;
 
-    /// Phrases (intro, outro, end, ...) as JSON, see qml/phraseanalysis.
+    /// Phrases (intro, outro, end, ...) as JSON (not filled at present).
     bool setPhrases(qint64 trackId, const QJsonObject& phrases, const QString& origin);
     QJsonObject phrases(qint64 trackId) const;
 

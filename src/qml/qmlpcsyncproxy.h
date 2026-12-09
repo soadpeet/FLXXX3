@@ -359,6 +359,11 @@ class QmlPcSyncProxy : public QObject {
     void takePcValuesIntoNotes();
     /// Computer: the notes of a phone ({ notes: [{ key, modified, id, fields }] }).
     QJsonObject receiveNotes(const QJsonArray& notes);
+    // Computer: cues changed on a deck (rekordbox kinds) and stars / comments given in the
+    // player of the computer: into flxxx3.db and onto the change list for rekordbox.
+    void deckCuesChanged(const QString& location, const QJsonArray& cues);
+    void takePlayerNotes();
+    bool m_playerNotesConnected = false;
     bool usesMasterDb() const;
     /// Reads the library (flxxx3.db, synced with master.db) in the background; its end calls
     /// loadLocalCollection() again.

@@ -268,6 +268,29 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         QTimer::singleShot(15000, this, &QmlPcSyncProxy::rematch);
     }
     if (serverAvailable()) {
+#ifdef FLXXX3_REKORDBOX_DB
+        // Beat grids and previews of the rekordbox tracks from flxxx3.db; cues changed on a
+        // deck go back to it and to rekordbox.
+        if (s_pConfig) {
+            RekordboxFeature::setOwnDatabase(mixxx::flxxx3db::Database::defaultPath(s_pConfig));
+        }
+        QPointer<QmlPcSyncProxy> pThis(this);
+        RekordboxFeature::setLocalCuesChangedHandler(
+                [pThis](const QString& location, const QList<RekordboxFeature::LocalCue>& cues) {
+                    if (!pThis) {
+                        return;
+                    }
+                    QJsonArray list;
+                    for (const RekordboxFeature::LocalCue& cue : cues) {
+                        list.append(QJsonArray{cue.kind,
+                                cue.inMs,
+                                cue.outMs > cue.inMs ? cue.outMs : -1,
+                                cue.comment,
+                                cue.colorCode});
+                    }
+                    pThis->deckCuesChanged(location, list);
+                });
+#endif
         // The list of connected phones goes out of date without a request.
         m_pConnectedTimer = new QTimer(this);
         m_pConnectedTimer->setInterval(2000);
@@ -369,6 +392,18 @@ void QmlPcSyncProxy::loadLocalCollection() {
         return;
     }
     flxStartMark("library: loadLocalCollection");
+#ifdef FLXXX3_REKORDBOX_DB
+    // Stars / comments given in the player of the computer: also into rekordbox.
+    if (!m_playerNotesConnected && QmlTrackNotesProxy::instance()) {
+        m_playerNotesConnected = true;
+        connect(QmlTrackNotesProxy::instance(),
+                &QmlTrackNotesProxy::changed,
+                this,
+                &QmlPcSyncProxy::takePlayerNotes,
+                Qt::QueuedConnection);
+        takePlayerNotes();
+    }
+#endif
     // On the computer the paths in the collection are the files themselves.
     auto findFiles = [this]() {
         m_matches.clear();
@@ -452,6 +487,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
                           << m_outside << "outside the music folders," << m_own
                           << "only in the music folders";
         emit libraryChanged();
+        takePlayerNotes();
         return;
     }
 #endif
@@ -485,6 +521,9 @@ void QmlPcSyncProxy::loadLocalCollection() {
 }
 
 QmlPcSyncProxy::~QmlPcSyncProxy() {
+    if (serverAvailable()) {
+        RekordboxFeature::setLocalCuesChangedHandler(nullptr);
+    }
     stopServer();
 }
 
@@ -2012,12 +2051,14 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             entry.color = kColors[color - 1];
         }
         entry.stamp = info.value(QStringLiteral("stamp")).toString();
+        entry.contentId = track.value(QStringLiteral("id")).toString();
         for (const QJsonValue& value : info.value(QStringLiteral("cues")).toArray()) {
             const QJsonArray cue = value.toArray();
             entry.cues.append(RekordboxFeature::LocalCue{cue.at(0).toInt(),
                     cue.at(1).toInt(),
                     cue.at(2).toInt(),
-                    cue.at(3).toString()});
+                    cue.at(3).toString(),
+                    cue.at(4).toInt()});
         }
         local.insert(key, entry);
     }
@@ -2177,6 +2218,12 @@ QString QmlPcSyncProxy::describeChange(const QJsonObject& change) const {
                 trackOf(change.value(QStringLiteral("track")).toString()) + QStringLiteral(" to \"") +
                 value.toString() + QLatin1Char('"');
     }
+    if (op == QLatin1String("cues")) {
+        return QStringLiteral("Set the cues of ") +
+                trackOf(change.value(QStringLiteral("track")).toString()) + QStringLiteral(" (") +
+                QString::number(change.value(QStringLiteral("cues")).toArray().size()) +
+                QStringLiteral(")");
+    }
     if (op == QLatin1String("deleteTrack")) {
         return QStringLiteral("Delete ") +
                 trackOf(change.value(QStringLiteral("track")).toString()) +
@@ -2200,7 +2247,8 @@ int QmlPcSyncProxy::changesWeight() const {
     for (const QJsonValue& value : m_changes) {
         const QJsonObject change = value.toObject();
         // Stars / comments / texts: no confirmation (master.db is backed up before writing).
-        if (change.value(QStringLiteral("op")).toString() == QLatin1String("field")) {
+        const QString op = change.value(QStringLiteral("op")).toString();
+        if (op == QLatin1String("field") || op == QLatin1String("cues")) {
             continue;
         }
         weight += 1;
@@ -2879,6 +2927,16 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
         }
         return false;
     }
+    if (op == QLatin1String("cues")) {
+        // Shown at once by the deck; the list of the computer has no cues.
+        const QString track = change.value(QStringLiteral("track")).toString();
+        for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+            if (value.toObject().value(QStringLiteral("id")).toString() == track) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (op == QLatin1String("deleteTrack")) {
         // Out of the collection and out of every playlist.
         const QString track = change.value(QStringLiteral("track")).toString();
@@ -3252,13 +3310,15 @@ void QmlPcSyncProxy::writeChanges() {
     takeOwnTrackChanges();
     m_changes = QJsonArray();
     saveChanges();
-    // The stars / comments / texts of the phone are in rekordbox now.
+    // The stars / comments / texts (phone, player) and the cues of the decks are in rekordbox
+    // now.
     if (s_pConfig) {
         mixxx::flxxx3db::Database db;
         if (db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig))) {
             QList<qint64> delivered;
             for (const auto& change : db.pendingChanges(QStringLiteral("rekordbox"))) {
-                if (change.entity == QLatin1String("track")) {
+                if (change.entity == QLatin1String("track") ||
+                        change.entity == QLatin1String("cues")) {
                     delivered.append(change.id);
                 }
             }
@@ -3378,6 +3438,136 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
     Q_UNUSED(notes);
 #endif
     return QJsonObject{{QStringLiteral("results"), results}};
+}
+
+#ifdef FLXXX3_REKORDBOX_DB
+namespace {
+// The rekordbox id of a file of the computer's collection (empty: none).
+QString rekordboxIdOfFile(const QJsonObject& library, const QString& location) {
+    const QString key = RekordboxFeature::localKey(location);
+    for (const QJsonValue& value : library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        if (!path.isEmpty() && RekordboxFeature::localKey(path) == key) {
+            const QString id = track.value(QStringLiteral("id")).toString();
+            return id.startsWith(QLatin1String("fx:")) ? QString() : id;
+        }
+    }
+    return QString();
+}
+} // namespace
+#endif
+
+// Computer: the cues of a rekordbox track were changed on a deck.
+void QmlPcSyncProxy::deckCuesChanged(const QString& location, const QJsonArray& cues) {
+#ifdef FLXXX3_REKORDBOX_DB
+    if (!usesMasterDb() || !s_pConfig) {
+        return;
+    }
+    const QString id = rekordboxIdOfFile(m_library, location);
+    if (id.isEmpty()) {
+        return;
+    }
+    mixxx::flxxx3db::Database db;
+    QString error;
+    if (db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig), &error)) {
+        const qint64 trackId = db.trackIdForSource(QStringLiteral("rekordbox"), id);
+        if (trackId > 0 &&
+                !db.setCues(trackId,
+                        mixxx::flxxx3db::cuesOfRekordbox(cues),
+                        QStringLiteral("flxxx3"))) {
+            kLogger.warning() << "cues not kept in flxxx3.db:" << db.lastError();
+        }
+    }
+    // Only the newest cues of a track wait for rekordbox.
+    for (int i = static_cast<int>(m_changes.size()) - 1; i >= 0; --i) {
+        const QJsonObject change = m_changes.at(i).toObject();
+        if (change.value(QStringLiteral("op")).toString() == QLatin1String("cues") &&
+                change.value(QStringLiteral("track")).toString() == id) {
+            m_changes.removeAt(i);
+        }
+    }
+    kLogger.warning() << "cues changed on a deck:" << location << cues.size() << "cues";
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("cues")},
+            {QStringLiteral("track"), id},
+            {QStringLiteral("cues"), cues}});
+#else
+    Q_UNUSED(location);
+    Q_UNUSED(cues);
+#endif
+}
+
+// Computer: stars, comments and texts given in the player of the computer go into flxxx3.db
+// and rekordbox like those of a phone (here they simply count: they were given right now).
+void QmlPcSyncProxy::takePlayerNotes() {
+#ifdef FLXXX3_REKORDBOX_DB
+    QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    if (!serverAvailable() || !pNotes || !usesMasterDb() || !s_pConfig || m_library.isEmpty()) {
+        return;
+    }
+    const QVariantList pending = pNotes->pendingNotes();
+    if (pending.isEmpty()) {
+        return;
+    }
+    QHash<QString, QJsonObject> tracks;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        tracks.insert(track.value(QStringLiteral("id")).toString(), track);
+    }
+    mixxx::flxxx3db::Database db;
+    QString error;
+    if (!db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig), &error)) {
+        kLogger.warning() << "player notes not taken:" << error;
+        return;
+    }
+    int taken = 0;
+    for (const QVariant& value : pending) {
+        const QVariantMap note = value.toMap();
+        const QString key = note.value(QStringLiteral("key")).toString();
+        const QString id = rekordboxIdOfFile(m_library, key);
+        const qint64 trackId = id.isEmpty()
+                ? 0
+                : db.trackIdForSource(QStringLiteral("rekordbox"), id);
+        if (trackId <= 0 || !tracks.contains(id)) {
+            continue; // not a track of rekordbox: stays a note of FLXXX3
+        }
+        const QJsonObject track = tracks.value(id);
+        QStringList accepted;
+        const QVariantMap fields = QmlTrackNotesProxy::changedFields(note);
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            const QString& field = it.key();
+            const bool isRating = field == QLatin1String("rating");
+            const QVariant wanted = it.value().toMap().value(QStringLiteral("value"));
+            const QVariant newValue = isRating ? QVariant(std::clamp(wanted.toInt(), 0, 5))
+                                               : QVariant(wanted.toString());
+            const QJsonValue current = track.value(field);
+            if (isRating ? current.toInt() == newValue.toInt()
+                         : current.toString() == newValue.toString()) {
+                accepted.append(field);
+                continue;
+            }
+            if (!db.setTrackField(trackId, field, newValue, QStringLiteral("flxxx3"))) {
+                kLogger.warning() << "player note not taken:" << db.lastError();
+                continue;
+            }
+            addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("field")},
+                    {QStringLiteral("track"), id},
+                    {QStringLiteral("field"), field},
+                    {QStringLiteral("value"), QJsonValue::fromVariant(newValue)}});
+            accepted.append(field);
+            ++taken;
+        }
+        if (!accepted.isEmpty()) {
+            pNotes->noteSent(key,
+                    note.value(QStringLiteral("modified")).toString(),
+                    accepted,
+                    QVariantMap());
+        }
+    }
+    if (taken > 0) {
+        kLogger.warning() << "player notes for rekordbox:" << taken << "values";
+    }
+#endif
 }
 
 // Phone: the notes not yet on the PC go there (only tracks the PC knows).

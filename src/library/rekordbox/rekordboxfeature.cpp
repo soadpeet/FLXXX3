@@ -33,6 +33,9 @@
 #include "library/library.h"
 #include "library/queryutil.h"
 #include "library/rekordbox/rekordboxconstants.h"
+#ifdef FLXXX3
+#include "library/flxxx3/flxxx3db.h"
+#endif
 #include "platform/platformservices.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
@@ -970,28 +973,52 @@ mixxx::RgbColor snapToRekordboxHotcuePalette(int red, int green, int blue) {
 // are the colours of the pad lights of the players (0000FF for blue, 0070FF for light
 // blue ...), too coarse to tell the colours apart; the code names the colour of the
 // Rekordbox palette. Code 0 (no colour chosen): fall back to the RGB values.
-mixxx::RgbColor rekordboxHotcueColor(int code, int red, int green, int blue) {
-    static const struct {
-        int code;
-        unsigned int color;
-    } kCodes[16] = {{0x01, 0x305AFF}, {0x05, 0x50B4FF}, {0x09, 0x00E0FF},
-            {0x0E, 0x1FA392}, {0x12, 0x10B176}, {0x16, 0x28E214}, {0x1A, 0xA5E116},
-            {0x1E, 0xB4BE04}, {0x20, 0xC3AF04}, {0x26, 0xE0641B}, {0x2A, 0xE62828},
-            {0x2D, 0xFF127B}, {0x31, 0xDE44CF}, {0x34, 0xB432FF}, {0x38, 0xAA72FF},
-            {0x3C, 0x6473FF}};
-    if (code <= 0 || code > 0x3F) {
-        return snapToRekordboxHotcuePalette(red, green, blue);
-    }
-    unsigned int best = kCodes[0].color;
+namespace {
+const struct {
+    int code;
+    unsigned int color;
+} kHotCueColorCodes[16] = {{0x01, 0x305AFF}, {0x05, 0x50B4FF}, {0x09, 0x00E0FF},
+        {0x0E, 0x1FA392}, {0x12, 0x10B176}, {0x16, 0x28E214}, {0x1A, 0xA5E116},
+        {0x1E, 0xB4BE04}, {0x20, 0xC3AF04}, {0x26, 0xE0641B}, {0x2A, 0xE62828},
+        {0x2D, 0xFF127B}, {0x31, 0xDE44CF}, {0x34, 0xB432FF}, {0x38, 0xAA72FF},
+        {0x3C, 0x6473FF}};
+
+// The colour of the nearest code (rekordbox has more codes than colours).
+unsigned int colorOfNearestCode(int code) {
+    unsigned int best = kHotCueColorCodes[0].color;
     int bestDistance = std::numeric_limits<int>::max();
-    for (const auto& entry : kCodes) {
+    for (const auto& entry : kHotCueColorCodes) {
         const int distance = std::abs(entry.code - code);
         if (distance < bestDistance) {
             bestDistance = distance;
             best = entry.color;
         }
     }
-    return mixxx::RgbColor(best);
+    return best;
+}
+} // namespace
+
+QVariant hotCueColorOfCodeImpl(int code) {
+    if (code <= 0 || code > 0x3F) {
+        return QVariant();
+    }
+    return static_cast<int>(colorOfNearestCode(code));
+}
+
+int hotCueColorCodeImpl(int rgb) {
+    for (const auto& entry : kHotCueColorCodes) {
+        if (static_cast<int>(entry.color) == (rgb & 0xFFFFFF)) {
+            return entry.code;
+        }
+    }
+    return 0;
+}
+
+mixxx::RgbColor rekordboxHotcueColor(int code, int red, int green, int blue) {
+    if (code <= 0 || code > 0x3F) {
+        return snapToRekordboxHotcuePalette(red, green, blue);
+    }
+    return mixxx::RgbColor(colorOfNearestCode(code));
 }
 #endif
 
@@ -2123,12 +2150,202 @@ int hotCueIndexOfKind(int kind) {
     return -1;
 }
 
+// flxxx3.db (under s_localMutex), and who hears of cues changed on a deck (GUI thread).
+QString s_ownDbPath;
+std::function<void(const QString&, const QList<RekordboxFeature::LocalCue>&)> s_cuesChanged;
+constexpr int kFirstMemoryCueIndex = 16;
+constexpr int kLastMemoryCueIndex = 35;
+
+QString ownDbPath() {
+    QMutexLocker locker(&s_localMutex);
+    return s_ownDbPath;
+}
+
+// The id of the track in flxxx3.db (0: none). `db` is opened here.
+qint64 ownTrackId(mixxx::flxxx3db::Database* pDb, const QString& contentId) {
+    const QString path = ownDbPath();
+    if (path.isEmpty() || contentId.isEmpty() || !QFileInfo::exists(path) || !pDb->open(path)) {
+        return 0;
+    }
+    return pDb->trackIdForSource(QStringLiteral("rekordbox"), contentId);
+}
+
+// A beat grid changed in FLXXX3 (stored in flxxx3.db) is put on the track; one of rekordbox
+// comes from its analysis file as before.
+bool applyOwnGrid(const TrackPointer& pTrack, const QString& contentId) {
+    mixxx::flxxx3db::Database db;
+    const qint64 id = ownTrackId(&db, contentId);
+    if (id <= 0) {
+        return false;
+    }
+    QString version;
+    QString origin;
+    const QByteArray data = db.beatgrid(id, &version, &origin);
+    if (origin != QLatin1String("flxxx3") || data.isEmpty() || version.isEmpty()) {
+        return false;
+    }
+    const mixxx::BeatsPointer pBeats =
+            mixxx::Beats::fromByteArray(pTrack->getSampleRate(), version, QString(), data);
+    return pBeats && pTrack->trySetBeats(pBeats);
+}
+
+// rekordbox cue kind of a hot cue index of FLXXX3 (memory cues are 16 and up: 0; -1: none).
+int kindOfHotCueIndex(int index) {
+    if (index >= 0 && index <= 2) {
+        return index + 1;
+    }
+    if (index >= 3 && index <= 9) {
+        return index + 2;
+    }
+    if (index >= kFirstMemoryCueIndex && index <= kLastMemoryCueIndex) {
+        return 0;
+    }
+    return -1;
+}
+
+// The cues of the track as rekordbox keeps them (its milliseconds).
+QList<RekordboxFeature::LocalCue> localCuesOf(const TrackPointer& pTrack, int timingOffset) {
+    QList<RekordboxFeature::LocalCue> cues;
+    const double sampleRateKhz = pTrack->getSampleRate().value() / 1000.0;
+    if (sampleRateKhz <= 0) {
+        return cues;
+    }
+    for (const CuePointer& pCue : pTrack->getCuePoints()) {
+        const mixxx::CueType type = pCue->getType();
+        if (type != mixxx::CueType::HotCue && type != mixxx::CueType::Loop) {
+            continue;
+        }
+        const int kind = kindOfHotCueIndex(pCue->getHotCue());
+        const mixxx::audio::FramePos start = pCue->getPosition();
+        if (kind < 0 || !start.isValid()) {
+            continue;
+        }
+        RekordboxFeature::LocalCue cue;
+        cue.kind = kind;
+        cue.inMs = static_cast<int>(std::lround(start.value() / sampleRateKhz)) + timingOffset;
+        const mixxx::audio::FramePos end = pCue->getEndPosition();
+        if (type == mixxx::CueType::Loop && end.isValid() && end > start) {
+            cue.outMs = static_cast<int>(std::lround(end.value() / sampleRateKhz)) + timingOffset;
+        }
+        cue.comment = pCue->getLabel();
+        if (kind != 0) {
+            cue.colorCode = RekordboxFeature::hotCueColorCode(
+                    static_cast<int>(static_cast<QRgb>(pCue->getColor())));
+        }
+        cues.append(cue);
+    }
+    return cues;
+}
+
+// Same cues (a few milliseconds of rounding do not count).
+bool sameLocalCues(QList<RekordboxFeature::LocalCue> a, QList<RekordboxFeature::LocalCue> b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    const auto order = [](const RekordboxFeature::LocalCue& x, const RekordboxFeature::LocalCue& y) {
+        return std::tie(x.kind, x.inMs) < std::tie(y.kind, y.inMs);
+    };
+    std::sort(a.begin(), a.end(), order);
+    std::sort(b.begin(), b.end(), order);
+    for (int i = 0; i < a.size(); ++i) {
+        const auto& x = a.at(i);
+        const auto& y = b.at(i);
+        const bool loopX = x.outMs > x.inMs;
+        const bool loopY = y.outMs > y.inMs;
+        if (x.kind != y.kind || std::abs(x.inMs - y.inMs) > 2 || loopX != loopY ||
+                (loopX && std::abs(x.outMs - y.outMs) > 2) || x.comment != y.comment ||
+                (x.kind != 0 && x.colorCode != y.colorCode)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// GUI thread, a moment after the cues of a deck track changed: what differs from rekordbox
+// goes to the handler (flxxx3.db and rekordbox).
+void checkLocalCues(const TrackPointer& pTrack, int timingOffset) {
+    const QString location = pTrack->getLocation();
+    const QString key = RekordboxFeature::localKey(location);
+    const QList<RekordboxFeature::LocalCue> cues = localCuesOf(pTrack, timingOffset);
+    {
+        QMutexLocker locker(&s_localMutex);
+        const auto it = s_localTracks.find(key);
+        if (it == s_localTracks.end() || sameLocalCues(cues, it->cues)) {
+            return;
+        }
+        it->cues = cues;
+    }
+    if (s_cuesChanged) {
+        s_cuesChanged(location, cues);
+    }
+}
+
+// GUI thread: a beat grid changed on a deck goes into flxxx3.db.
+void storeOwnGrid(const TrackPointer& pTrack, const QString& contentId) {
+    const mixxx::BeatsPointer pBeats = pTrack->getBeats();
+    if (!pBeats) {
+        return;
+    }
+    mixxx::flxxx3db::Database db;
+    const qint64 id = ownTrackId(&db, contentId);
+    if (id <= 0) {
+        return;
+    }
+    const QByteArray data = pBeats->toByteArray();
+    QString version;
+    if (db.beatgrid(id, &version) == data && version == pBeats->getVersion()) {
+        return;
+    }
+    if (db.setBeatgrid(id, data, pBeats->getVersion(), QStringLiteral("flxxx3"))) {
+        qInfo() << "beat grid changed in FLXXX3, kept in flxxx3.db:" << pTrack->getLocation();
+    }
+}
+
+// From now on, changes of cues and beat grid of this track (on a deck) are kept.
+void watchLocalTrack(const TrackPointer& pTrack, const QString& contentId, int timingOffset) {
+    Track* p = pTrack.get();
+    if (!p || p->property("flxxx3Watched").toBool()) {
+        return;
+    }
+    p->setProperty("flxxx3Watched", true);
+    const std::weak_ptr<Track> weak = pTrack;
+    // Several signals in a row (dragging a cue, one per hot cue): one look a moment later.
+    auto later = [weak](const char* what, std::function<void(const TrackPointer&)> check) {
+        const TrackPointer track = weak.lock();
+        if (!track) {
+            return;
+        }
+        const QByteArray flag = QByteArray("flxxx3Pending") + what;
+        if (track->property(flag.constData()).toBool()) {
+            return;
+        }
+        track->setProperty(flag.constData(), true);
+        QTimer::singleShot(1500, QCoreApplication::instance(), [weak, flag, check]() {
+            if (const TrackPointer track = weak.lock()) {
+                track->setProperty(flag.constData(), false);
+                check(track);
+            }
+        });
+    };
+    QObject::connect(p, &Track::cuesUpdated, QCoreApplication::instance(), [later, timingOffset]() {
+        later("Cues", [timingOffset](const TrackPointer& track) {
+            checkLocalCues(track, timingOffset);
+        });
+    });
+    QObject::connect(p, &Track::beatsUpdated, QCoreApplication::instance(), [later, contentId]() {
+        later("Grid", [contentId](const TrackPointer& track) {
+            storeOwnGrid(track, contentId);
+        });
+    });
+}
+
 // True: the track is one of rekordbox on this computer (then nothing else is looked at).
 bool importLocalData(const TrackPointer& pTrack) {
     const QString location = pTrack->getLocation();
     const QString key = RekordboxFeature::localKey(location);
     RekordboxFeature::LocalTrack entry;
     QString stamp;
+    bool takenBefore = false;
     {
         QMutexLocker locker(&s_localMutex);
         const auto it = s_localTracks.constFind(key);
@@ -2137,20 +2354,34 @@ bool importLocalData(const TrackPointer& pTrack) {
         }
         entry = it.value();
         loadLocalStamps();
-        stamp = entry.stamp;
+        // "c1": since the hot cues have the colours of rekordbox (taken over once more).
+        stamp = entry.stamp + QStringLiteral("|c1");
         if (!entry.anlzPath.isEmpty()) {
             stamp += QLatin1Char('|') +
                     QString::number(QFileInfo(entry.anlzPath).lastModified().toMSecsSinceEpoch());
         }
-        // Taken over before and rekordbox did not change it since: what FLXXX3 has stays
-        // (also changes made in FLXXX3).
-        if (s_localStamps.value(key) == stamp && pTrack->getBeats()) {
-            return true;
-        }
+        takenBefore = s_localStamps.value(key) == stamp;
     }
     const int timingOffset = rekordboxTimingOffset(location);
+    // Taken over before and rekordbox did not change it since: what FLXXX3 has stays
+    // (also changes made in FLXXX3).
+    const auto memoryCount = std::count_if(entry.cues.cbegin(), entry.cues.cend(), [](const auto& cue) {
+        return cue.kind == 0;
+    });
+    // More memory cues than FLXXX3 shows: its cues are not written back (would drop the rest).
+    const bool watch = memoryCount <= kLastMemoryCueIndex - kFirstMemoryCueIndex + 1;
+    if (takenBefore && pTrack->getBeats()) {
+        if (watch) {
+            watchLocalTrack(pTrack, entry.contentId, timingOffset);
+        }
+        return true;
+    }
     if (!entry.anlzPath.isEmpty() && QFileInfo::exists(entry.anlzPath)) {
         readAnalyzeFiles(pTrack, pTrack->getSampleRate(), timingOffset, entry.anlzPath);
+    }
+    // A beat grid changed in FLXXX3 stays, also when rekordbox changed the track since.
+    if (applyOwnGrid(pTrack, entry.contentId)) {
+        qInfo() << "beat grid of FLXXX3 (flxxx3.db):" << location;
     }
     if (!entry.keyText.isEmpty()) {
         pTrack->setKeys(KeyFactory::makeBasicKeysNormalized(
@@ -2183,13 +2414,14 @@ bool importLocalData(const TrackPointer& pTrack) {
                 cue.outMs > cue.inMs ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
                 index,
                 cue.comment,
-                mixxx::RgbColor::nullopt());
+                cue.colorCode > 0 ? mixxx::RgbColor::optional_t(mixxx::RgbColor(
+                                            static_cast<mixxx::RgbColor::code_t>(
+                                                    RekordboxFeature::hotCueColorOfCode(cue.colorCode).toInt())))
+                                  : mixxx::RgbColor::nullopt());
     }
     std::sort(memory.begin(), memory.end(), [](const auto& a, const auto& b) {
         return a.inMs < b.inMs;
     });
-    constexpr int kFirstMemoryCueIndex = 16;
-    constexpr int kLastMemoryCueIndex = 35;
     int memoryIndex = kFirstMemoryCueIndex;
     for (const RekordboxFeature::LocalCue& cue : std::as_const(memory)) {
         if (memoryIndex > kLastMemoryCueIndex || sampleRateKhz <= 0) {
@@ -2208,9 +2440,30 @@ bool importLocalData(const TrackPointer& pTrack) {
         saveLocalStamps();
     }
     qInfo() << "rekordbox data taken over:" << location << entry.cues.size() << "cues";
+    if (watch) {
+        watchLocalTrack(pTrack, entry.contentId, timingOffset);
+    }
     return true;
 }
 } // namespace
+
+QVariant RekordboxFeature::hotCueColorOfCode(int code) {
+    return hotCueColorOfCodeImpl(code);
+}
+
+int RekordboxFeature::hotCueColorCode(int rgb) {
+    return hotCueColorCodeImpl(rgb);
+}
+
+void RekordboxFeature::setOwnDatabase(const QString& path) {
+    QMutexLocker locker(&s_localMutex);
+    s_ownDbPath = path;
+}
+
+void RekordboxFeature::setLocalCuesChangedHandler(
+        std::function<void(const QString& location, const QList<LocalCue>& cues)> handler) {
+    s_cuesChanged = std::move(handler);
+}
 
 QString RekordboxFeature::localKey(const QString& location) {
     QString key = QDir::fromNativeSeparators(location);
@@ -2977,8 +3230,9 @@ bool RekordboxFeature::prefetchFolderPreview(const QString& location,
             hasLocal = true;
         }
     }
+    const QString ownDb = hasLocal ? ownDbPath() : QString();
     QtConcurrent::run(prefetchPool(),
-            [location, trackId, durationSeconds, pConfig, pDbConnectionPool, local, hasLocal, done]() {
+            [location, trackId, durationSeconds, pConfig, pDbConnectionPool, local, hasLocal, ownDb, done]() {
                 TrackPointer track;
                 if (durationSeconds > 0.0) {
                     track = Track::newTemporary(location);
@@ -2986,7 +3240,31 @@ bool RekordboxFeature::prefetchFolderPreview(const QString& location,
                             mixxx::audio::SampleRate(44100),
                             mixxx::audio::Bitrate(),
                             mixxx::Duration::fromSeconds(durationSeconds));
-                    if (hasLocal && QFileInfo::exists(local.anlzPath)) {
+                    if (!ownDb.isEmpty() && !local.contentId.isEmpty()) {
+                        // flxxx3.db keeps the preview of each track of rekordbox (one
+                        // connection per worker thread).
+                        thread_local std::unique_ptr<mixxx::flxxx3db::Database> t_pDb;
+                        thread_local QString t_dbPath;
+                        if (!t_pDb || t_dbPath != ownDb) {
+                            t_pDb = std::make_unique<mixxx::flxxx3db::Database>();
+                            t_dbPath = ownDb;
+                            if (!QFileInfo::exists(ownDb) || !t_pDb->open(ownDb)) {
+                                t_pDb.reset();
+                            }
+                        }
+                        const qint64 id = t_pDb ? t_pDb->trackIdForSource(
+                                                          QStringLiteral("rekordbox"),
+                                                          local.contentId)
+                                                : 0;
+                        const QByteArray data = id > 0
+                                ? t_pDb->waveform(id, QStringLiteral("summary"))
+                                : QByteArray();
+                        if (!data.isEmpty()) {
+                            track->setWaveformSummary(WaveformPointer(new Waveform(data)));
+                        }
+                    }
+                    if (hasLocal && !track->getWaveformSummary() &&
+                            QFileInfo::exists(local.anlzPath)) {
                         QMutexLocker applyLocker(&s_applyMutex);
                         t_summaryOnly = true;
                         applyRekordboxTrackData(

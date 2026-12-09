@@ -1,5 +1,6 @@
 import Mixxx 1.0 as Mixxx
 import QtQuick
+import QtQuick.Controls
 import "../" as Skin
 import "." as DJ
 
@@ -34,12 +35,6 @@ Item {
     function chooseDeck(group) {
         deck.player.activeGroup = group;
     }
-    // The beat grid was changed: the phrases again, a moment later.
-    Timer {
-        id: phrasesAgain
-
-        interval: 1500
-    }
     readonly property real u: player.u
     readonly property real f: player.f
     readonly property var track: deckPlayer ? deckPlayer.currentTrack : null
@@ -47,6 +42,7 @@ Item {
     readonly property bool loaded: trackLoaded.value > 0
     // Keys work while nothing else (a menu, a dialog) is open.
     property bool keysEnabled: true
+    readonly property bool keysFree: keysEnabled && !colorPopup.opened
 
     function timeText(s) {
         if (!(s >= 0))
@@ -92,7 +88,7 @@ Item {
     }
 
     // ---- the decks: one lane (1 DECK) or deck 1 and deck 2 on top of each other (2 DECKS) ----
-    // A lane: title line, moving waveform, the whole track with intro / outro, the volume of the
+    // A lane: title line, moving waveform, the whole track, the volume of the
     // deck (left edge; LOW when its low end is killed). 2 DECKS: a click on the title line chooses
     // the deck the buttons below work on (and where a track from the list goes).
     component Lane: Item {
@@ -105,7 +101,6 @@ Item {
         readonly property bool laneLoaded: laneLoadedControl.value > 0
         readonly property string laneUrl: laneTrack && laneTrack.trackLocationUrl ? String(laneTrack.trackLocationUrl) : ""
         readonly property real laneElapsed: laneDuration.value * lanePosition.value
-        property var phrases: null
         property var levels: []
         // The key as the library shows it (Camelot from rekordbox), else the one of the deck.
         readonly property string keyText: {
@@ -126,39 +121,21 @@ Item {
             return lane.laneTrack ? String(lane.laneTrack.keyText || "") : "";
         }
 
-        function readPhrases() {
-            lane.phrases = lane.laneUrl !== "" ? (Mixxx.TrackNotes.phrasesOf(lane.laneUrl) || null) : null;
-            if (lane.phrases && !lane.phrases.bars)
-                lane.phrases = null;
-            if (deck.visible && lane.visible && lane.laneLoaded && !lane.phrases)
-                Mixxx.TrackNotes.analyzePhrases(lane.laneGroup);
+        function readSketch() {
             lane.levels = [];
             if (lane.laneUrl !== "")
                 Mixxx.TrackNotes.sketch(lane.laneUrl, 200);
         }
-        onLaneUrlChanged: Qt.callLater(lane.readPhrases)
-        onVisibleChanged: if (visible) Qt.callLater(lane.readPhrases)
-        onLaneLoadedChanged: if (laneLoaded) Qt.callLater(lane.readPhrases)
+        onLaneUrlChanged: Qt.callLater(lane.readSketch)
+        onVisibleChanged: if (visible) Qt.callLater(lane.readSketch)
+        onLaneLoadedChanged: if (laneLoaded) Qt.callLater(lane.readSketch)
         Connections {
-            function onPhrasesReady(url, result) {
-                if (url === lane.laneUrl)
-                    lane.phrases = result;
-            }
             function onSketchReady(url, levels) {
                 if (url === lane.laneUrl)
                     lane.levels = levels;
             }
 
             target: Mixxx.TrackNotes
-        }
-        Connections {
-            // The beat grid of this deck was changed (buttons below): the phrases again.
-            function onTriggered() {
-                if (lane.chosen)
-                    Mixxx.TrackNotes.analyzePhrases(lane.laneGroup);
-            }
-
-            target: phrasesAgain
         }
 
         Mixxx.ControlProxy { id: laneLoadedControl; group: lane.laneGroup; key: "track_loaded" }
@@ -285,7 +262,7 @@ Item {
             }
         }
 
-        // The whole track: a click jumps there. Intro (green) and outro (orange) of the phrases.
+        // The whole track: a click jumps there.
         DJ.PlayerWaveform {
             id: laneOverview
 
@@ -306,52 +283,6 @@ Item {
             }
 
             onSeek: position => lanePosition.value = position
-
-            Item {
-                anchors.fill: parent
-                visible: !!lane.phrases && !!lane.phrases.bars && laneDuration.value > 0
-
-                readonly property real total: laneDuration.value
-                readonly property real introEnd: visible && lane.phrases.introBars > 0 ? lane.phrases.barStart[lane.phrases.introBars] / total : 0
-                readonly property real outroStart: visible ? lane.phrases.barStart[lane.phrases.outroStart] / total : 1
-                readonly property real musicEnd: visible ? lane.phrases.barStart[lane.phrases.endBar] / total : 1
-
-                Rectangle {
-                    color: Qt.rgba(0.24, 0.86, 0.52, 0.16)
-                    height: parent.height
-                    visible: parent.introEnd > 0
-                    width: parent.width * parent.introEnd
-                }
-                Rectangle {
-                    color: Qt.rgba(1, 0.48, 0.1, 0.18)
-                    height: parent.height
-                    width: parent.width * Math.max(0, parent.musicEnd - parent.outroStart)
-                    x: parent.width * parent.outroStart
-                }
-                Rectangle {
-                    color: "#3ddc84"
-                    height: parent.height
-                    visible: parent.introEnd > 0
-                    width: 2
-                    x: parent.width * parent.introEnd - 1
-                }
-                Rectangle {
-                    color: deck.player.accent
-                    height: parent.height
-                    width: 2
-                    x: parent.width * parent.outroStart - 1
-                }
-                Text {
-                    anchors.right: parent.right
-                    anchors.rightMargin: Math.round(deck.u * 0.2)
-                    anchors.top: parent.top
-                    color: "#c8c8d0"
-                    font.pixelSize: Math.round(deck.f * 0.5)
-                    style: Text.Outline
-                    styleColor: "#000000"
-                    text: lane.phrases ? "intro " + lane.phrases.introBars + " · outro " + lane.phrases.outroBars + (lane.phrases.sure < 0.3 ? " ?" : "") : ""
-                }
-            }
         }
     }
 
@@ -500,7 +431,7 @@ Item {
             spacing: Math.round(deck.u * 0.2)
 
             Group {
-                text: "HOT CUES  (click: set / jump, right click: delete)"
+                text: "HOT CUES  (click: set / jump, right click: delete, corner: colour)"
             }
             Row {
                 spacing: Math.round(deck.u * 0.25)
@@ -530,6 +461,28 @@ Item {
                             group: deck.group
                             hotcueNumber: pad.index + 1
                         }
+                        // The colour of the hot cue: a click opens the colours of rekordbox.
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            anchors.margins: Math.round(deck.u * 0.18)
+                            anchors.right: parent.right
+                            border.color: colorArea.containsMouse ? "#ffffff" : Qt.rgba(0, 0, 0, 0.6)
+                            border.width: 1
+                            color: cue.color
+                            height: width
+                            radius: Math.round(width * 0.25)
+                            visible: cue.isSet
+                            width: Math.round(deck.u * 0.65)
+
+                            MouseArea {
+                                id: colorArea
+
+                                anchors.fill: parent
+                                anchors.margins: -Math.round(deck.u * 0.15)
+                                hoverEnabled: true
+                                onClicked: colorPopup.openFor(pad, pad.index + 1)
+                            }
+                        }
                     }
                 }
             }
@@ -545,44 +498,116 @@ Item {
 
                 DeckButton {
                     text: "◀ GRID"
-                    onPressed: {
-                        deck.tap(gridEarlier);
-                        phrasesAgain.restart();
-                    }
+                    onPressed: deck.tap(gridEarlier)
                 }
                 DeckButton {
                     text: "GRID ▶"
-                    onPressed: {
-                        deck.tap(gridLater);
-                        phrasesAgain.restart();
-                    }
+                    onPressed: deck.tap(gridLater)
                 }
                 DeckButton {
                     text: "1 HERE"
-                    onPressed: {
-                        deck.tap(gridHere);
-                        phrasesAgain.restart();
-                    }
+                    onPressed: deck.tap(gridHere)
                 }
                 DeckButton {
                     text: "BPM ½"
-                    onPressed: {
-                        deck.tap(bpmHalve);
-                        phrasesAgain.restart();
-                    }
+                    onPressed: deck.tap(bpmHalve)
                 }
                 DeckButton {
                     text: "BPM ×2"
-                    onPressed: {
-                        deck.tap(bpmDouble);
-                        phrasesAgain.restart();
-                    }
+                    onPressed: deck.tap(bpmDouble)
                 }
                 DeckButton {
                     text: "UNDO"
-                    onPressed: {
-                        deck.tap(gridUndo);
-                        phrasesAgain.restart();
+                    onPressed: deck.tap(gridUndo)
+                }
+            }
+        }
+    }
+
+    // ---- colour of a hot cue (the 16 colours of rekordbox; Reset: none) ----
+    Popup {
+        id: colorPopup
+
+        property int hotcue: 1
+        readonly property var colors: [0xDE44CF, 0xB432FF, 0xAA72FF, 0x6473FF, 0x305AFF, 0x50B4FF, 0x00E0FF, 0x1FA392, 0x10B176, 0x28E214, 0xA5E116, 0xB4BE04, 0xC3AF04, 0xE0641B, 0xE62828, 0xFF127B]
+        // The colour FLXXX3 gives a hot cue without one (rekordbox: no colour).
+        readonly property int noColor: 0xFF8000
+        readonly property int cell: Math.round(deck.u * 1.5)
+
+        function hex(value) {
+            return "#" + value.toString(16).padStart(6, "0");
+        }
+        function openFor(item, number) {
+            colorPopup.hotcue = number;
+            const point = item.mapToItem(deck, 0, item.height);
+            colorPopup.x = Math.max(0, Math.min(point.x, deck.width - colorPopup.implicitWidth));
+            colorPopup.y = point.y + Math.round(deck.u * 0.2);
+            colorPopup.open();
+        }
+
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        dim: false
+        modal: true
+        padding: Math.round(deck.u * 0.5)
+
+        background: Rectangle {
+            border.color: "#3a3a44"
+            border.width: 1
+            color: "#1c1c22"
+            radius: Math.round(deck.u * 0.3)
+        }
+
+        Mixxx.ControlProxy {
+            id: popupColor
+
+            group: deck.group
+            key: "hotcue_" + colorPopup.hotcue + "_color"
+        }
+
+        Column {
+            spacing: Math.round(deck.u * 0.35)
+
+            Grid {
+                columns: 4
+                spacing: Math.round(deck.u * 0.3)
+
+                Repeater {
+                    model: colorPopup.colors
+
+                    Rectangle {
+                        required property int modelData
+
+                        border.color: "#ffffff"
+                        border.width: Math.round(popupColor.value) === modelData ? 2 : 0
+                        color: colorPopup.hex(modelData)
+                        height: colorPopup.cell
+                        radius: Math.round(deck.u * 0.15)
+                        width: colorPopup.cell
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                popupColor.value = parent.modelData;
+                                colorPopup.close();
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                color: resetArea.containsMouse ? "#d4d4dc" : "#6e6e78"
+                font.pixelSize: Math.round(deck.f * 0.62)
+                text: "Reset"
+
+                MouseArea {
+                    id: resetArea
+
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(deck.u * 0.2)
+                    hoverEnabled: true
+                    onClicked: {
+                        popupColor.value = colorPopup.noColor;
+                        colorPopup.close();
                     }
                 }
             }
@@ -591,17 +616,17 @@ Item {
 
     // ---- keyboard (also without a DJ mixer) ----
     Shortcut {
-        enabled: deck.visible && deck.keysEnabled && deck.loaded
+        enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Space"
         onActivated: playControl.value = playControl.value > 0 ? 0 : 1
     }
     Shortcut {
-        enabled: deck.visible && deck.keysEnabled && deck.loaded
+        enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Left"
         onActivated: deck.tap(jumpBack)
     }
     Shortcut {
-        enabled: deck.visible && deck.keysEnabled && deck.loaded
+        enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Right"
         onActivated: deck.tap(jumpForward)
     }
@@ -620,7 +645,7 @@ Item {
                 hotcueNumber: keyCue.index + 1
             }
             Shortcut {
-                enabled: deck.visible && deck.keysEnabled && deck.loaded
+                enabled: deck.visible && deck.keysFree && deck.loaded
                 sequence: String(keyCue.index + 1)
                 onActivated: {
                     keyHotcue.activate = 1;

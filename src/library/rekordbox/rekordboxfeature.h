@@ -98,19 +98,33 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
         int inMs = 0;
         int outMs = -1; // > inMs: a loop
         QString comment;
+        int colorCode = 0; // hot cues: colour of rekordbox (ColorTableIndex), 0 = none
     };
+    /// The 16 hot cue colours of rekordbox: RGB of a colour code (ColorTableIndex; invalid for
+    /// 0 = no colour), and the code of an RGB colour (0: not one of the 16).
+    static QVariant hotCueColorOfCode(int code);
+    static int hotCueColorCode(int rgb);
     struct LocalTrack {
         QString anlzPath; // .../share/PIONEER/USBANLZ/.../ANLZ0000.DAT (may be empty)
         QString keyText;
         QVariant color;   // RGB as int, or invalid
         QList<LocalCue> cues;
         QString stamp;    // changes when rekordbox changed the track
+        QString contentId; // the id of the track in rekordbox (and in flxxx3.db)
     };
     /// The whole table (by file location, see localKey()). `stampFile`: where the import keeps
     /// what it took over last (a track is read again only when rekordbox changed it).
     static void setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile);
     static QString localKey(const QString& location);
     static void importDataForTrack(const TrackPointer& pTrack);
+    /// flxxx3.db: beat grid and waveform previews of the tracks of rekordbox come from there
+    /// (empty: from the analysis files of rekordbox).
+    static void setOwnDatabase(const QString& path);
+    /// Called (GUI thread) when the cues of a loaded track of rekordbox were changed on a
+    /// deck: its file and the cues as rekordbox keeps them. Beat grid changes go into
+    /// flxxx3.db by themselves.
+    static void setLocalCuesChangedHandler(
+            std::function<void(const QString& location, const QList<LocalCue>& cues)> handler);
     /// True if the folder holds a Rekordbox export (PIONEER/rekordbox/export.pdb).
     /// Such library folders are read like a stick.
     static bool hasRekordboxExport(const QString& folderPath);

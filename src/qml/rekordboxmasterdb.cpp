@@ -463,8 +463,9 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
 
         // The cues of each track (memory cues, hot cues, loops).
         Statement cuesQuery(db,
-                "SELECT ContentID, Kind, InMsec, OutMsec, Comment, updated_at FROM djmdCue "
-                "WHERE rb_local_deleted = 0 ORDER BY ContentID, InMsec");
+                "SELECT ContentID, Kind, InMsec, OutMsec, Comment, updated_at, "
+                "ColorTableIndex FROM djmdCue WHERE rb_local_deleted = 0 "
+                "ORDER BY ContentID, InMsec");
         while (cuesQuery.next()) {
             const QString content = cuesQuery.textAt(0);
             if (!analysis.contains(content)) {
@@ -475,7 +476,8 @@ QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pErro
             cues.append(QJsonArray{cuesQuery.integerAt(1),
                     cuesQuery.integerAt(2),
                     cuesQuery.integerAt(3),
-                    cuesQuery.textAt(4)});
+                    cuesQuery.textAt(4),
+                    cuesQuery.integerAt(1) > 0 ? cuesQuery.integerAt(6) : 0});
             info.insert(QStringLiteral("cues"), cues);
             // Any change of a cue changes the stamp of the track.
             info.insert(QStringLiteral("stamp"),
@@ -1114,6 +1116,186 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                     return fail(update.error());
                 }
                 ++applied;
+            } else if (op == QLatin1String("cues")) {
+                // The cues of a track as they are in FLXXX3 now ([kind, in ms, out ms (-1:
+                // none), comment], kinds as rekordbox has them). A cue that did not change keeps
+                // its row (colour and all); a hot cue that moved keeps the row of its pad; new
+                // ones get rows as rekordbox makes them; the rest is deleted (rekordbox deletes
+                // cue rows as well).
+                const QString track = change.value(QStringLiteral("track")).toString();
+                QString contentUuid;
+                {
+                    Statement query(db,
+                            "SELECT UUID FROM djmdContent WHERE ID = ? AND rb_local_deleted = 0");
+                    query.text(1, track);
+                    if (!query.next()) {
+                        continue;
+                    }
+                    contentUuid = query.textAt(0);
+                }
+                struct Row {
+                    QString id;
+                    qint64 kind = 0;
+                    qint64 inMs = 0;
+                    qint64 outMs = -1;
+                    QString comment;
+                    qint64 colorCode = 0;
+                    bool used = false;
+                };
+                QList<Row> rows;
+                {
+                    Statement query(db,
+                            "SELECT ID, Kind, InMsec, OutMsec, Comment, ColorTableIndex FROM djmdCue "
+                            "WHERE ContentID = ? AND rb_local_deleted = 0 ORDER BY InMsec");
+                    query.text(1, track);
+                    while (query.next()) {
+                        Row row;
+                        row.id = query.textAt(0);
+                        row.kind = query.integerAt(1);
+                        row.inMs = query.integerAt(2);
+                        row.outMs = query.integerAt(3);
+                        row.comment = query.textAt(4);
+                        row.colorCode = query.integerAt(5);
+                        rows.append(row);
+                    }
+                }
+                // rekordbox counts its "frames" in 1/150 s.
+                const auto frameOf = [](qint64 ms) {
+                    return ms * 150 / 1000;
+                };
+                const auto isLoop = [](qint64 inMs, qint64 outMs) {
+                    return outMs > inMs;
+                };
+                bool changedCues = false;
+                for (const QJsonValue& value : change.value(QStringLiteral("cues")).toArray()) {
+                    const QJsonArray cue = value.toArray();
+                    const qint64 kind = cue.at(0).toInt();
+                    const qint64 inMs = std::max(0, cue.at(1).toInt());
+                    qint64 outMs = cue.at(2).toInt(-1);
+                    if (!isLoop(inMs, outMs)) {
+                        outMs = -1;
+                    }
+                    const QString comment = cue.at(3).toString();
+                    // Hot cues: the colour code of rekordbox (0: none). Memory cues keep theirs.
+                    const qint64 colorCode = kind > 0 ? std::clamp(cue.at(4).toInt(), 0, 0x3F) : 0;
+                    if (kind < 0 || kind > 11 || kind == 4) {
+                        continue;
+                    }
+                    Row* pSame = nullptr;
+                    Row* pPad = nullptr;
+                    for (Row& row : rows) {
+                        if (row.used || row.kind != kind) {
+                            continue;
+                        }
+                        if (std::abs(row.inMs - inMs) <= 2 &&
+                                isLoop(row.inMs, row.outMs) == isLoop(inMs, outMs) &&
+                                (!isLoop(inMs, outMs) || std::abs(row.outMs - outMs) <= 2)) {
+                            pSame = &row;
+                            break;
+                        }
+                        if (!pPad && kind != 0) {
+                            pPad = &row;
+                        }
+                    }
+                    if (pSame) {
+                        pSame->used = true;
+                        const qint64 newColor = kind > 0 ? colorCode : pSame->colorCode;
+                        if (pSame->comment != comment || pSame->colorCode != newColor) {
+                            Statement update(db,
+                                    "UPDATE djmdCue SET Comment = ?, ColorTableIndex = ?, "
+                                    "updated_at = ?, rb_local_usn = ? WHERE ID = ?");
+                            update.text(1, comment)
+                                    .integer(2, newColor)
+                                    .text(3, now)
+                                    .integer(4, ++usn)
+                                    .text(5, pSame->id);
+                            if (!update.run()) {
+                                return fail(update.error());
+                            }
+                            changedCues = true;
+                        }
+                        continue;
+                    }
+                    if (pPad) {
+                        pPad->used = true;
+                        Statement update(db,
+                                "UPDATE djmdCue SET InMsec = ?, InFrame = ?, InMpegFrame = 0, "
+                                "InMpegAbs = 0, OutMsec = ?, OutFrame = ?, OutMpegFrame = 0, "
+                                "OutMpegAbs = 0, CueMicrosec = 0, InPointSeekInfo = NULL, "
+                                "OutPointSeekInfo = NULL, Comment = ?, ColorTableIndex = ?, "
+                                "updated_at = ?, rb_local_usn = ? WHERE ID = ?");
+                        update.integer(1, inMs)
+                                .integer(2, frameOf(inMs))
+                                .integer(3, outMs)
+                                .integer(4, outMs > 0 ? frameOf(outMs) : 0)
+                                .text(5, comment)
+                                .integer(6, colorCode)
+                                .text(7, now)
+                                .integer(8, ++usn)
+                                .text(9, pPad->id);
+                        if (!update.run()) {
+                            return fail(update.error());
+                        }
+                        changedCues = true;
+                        continue;
+                    }
+                    QString id;
+                    for (int attempt = 0; attempt < 1000 && id.isEmpty(); ++attempt) {
+                        const quint32 candidate = QRandomGenerator::system()->generate();
+                        if (candidate < 100) {
+                            continue;
+                        }
+                        Statement check(db, "SELECT 1 FROM djmdCue WHERE ID = ?");
+                        check.text(1, QString::number(candidate));
+                        if (!check.next()) {
+                            id = QString::number(candidate);
+                        }
+                    }
+                    if (id.isEmpty()) {
+                        return fail(QStringLiteral("no free cue id"));
+                    }
+                    Statement insert(db,
+                            "INSERT INTO djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, "
+                            "InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs, Kind, Color, "
+                            "ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, "
+                            "InPointSeekInfo, OutPointSeekInfo, ContentUUID, UUID, "
+                            "rb_data_status, rb_local_data_status, rb_local_deleted, "
+                            "rb_local_synced, usn, rb_local_usn, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?, 0, 0, ?, ?, 0, 0, ?, -1, ?, 0, ?, 0, 0, NULL, "
+                            "NULL, ?, ?, 0, 0, 0, 0, NULL, ?, ?, ?)");
+                    insert.text(1, id)
+                            .text(2, track)
+                            .integer(3, inMs)
+                            .integer(4, frameOf(inMs))
+                            .integer(5, outMs)
+                            .integer(6, outMs > 0 ? frameOf(outMs) : 0)
+                            .integer(7, kind)
+                            .integer(8, colorCode)
+                            .text(9, comment)
+                            .text(10, contentUuid)
+                            .text(11, QUuid::createUuid().toString(QUuid::WithoutBraces))
+                            .integer(12, ++usn)
+                            .text(13, now)
+                            .text(14, now);
+                    if (!insert.run()) {
+                        return fail(insert.error());
+                    }
+                    changedCues = true;
+                }
+                Statement remove(db, "DELETE FROM djmdCue WHERE ID = ?");
+                for (const Row& row : std::as_const(rows)) {
+                    if (row.used) {
+                        continue;
+                    }
+                    remove.text(1, row.id);
+                    if (!remove.run()) {
+                        return fail(remove.error());
+                    }
+                    changedCues = true;
+                }
+                if (changedCues) {
+                    ++applied;
+                }
             } else if (op == QLatin1String("deleteTrack")) {
                 // A track out of the collection: out of every playlist (the others move up),
                 // its cues and other data, then the track itself.

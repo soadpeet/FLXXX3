@@ -185,6 +185,8 @@ Database::Cue cueOfRow(const QJsonObject& row) {
     cue.positionMs = static_cast<double>(inMs);
     cue.lengthMs = outMs > inMs ? static_cast<double>(outMs - inMs) : 0.0;
     cue.name = text(row, "Comment");
+    // The colour of rekordbox (its code; 0: none).
+    cue.color = RekordboxFeature::hotCueColorOfCode(static_cast<int>(number(row, "ColorTableIndex")));
     const int slot = hotCueSlot(kind);
     if (slot >= 0) {
         cue.kind = Database::Cue::Kind::Hot;
@@ -223,6 +225,7 @@ bool uuidTaken(const Database& db, const QString& uuid) {
 QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) {
     Database& db = *pDb;
     const QHash<QString, Known> known = knownSources(db, kSourceRekordbox);
+    const bool fillColors = db.meta(QStringLiteral("cue_colors")) != QLatin1String("1");
 
     // What FLXXX3 / the phone changed and rekordbox does not have yet: stays.
     QSet<QString> localFields; // uuid + '/' + field
@@ -282,6 +285,27 @@ QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) 
         const QString anlz = anlzOf.value(content);
         if (old.trackId > 0 && old.stamp == stamp) {
             byContent.insert(content, old.trackId);
+            if (fillColors) {
+                // Once: the hot cue colours (taken since; the cues themselves are there).
+                QSqlQuery update(db.database());
+                update.prepare(QStringLiteral(
+                        "UPDATE cues SET color = :color WHERE track_id = :id AND kind = :kind "
+                        "AND slot = :slot AND abs(position_ms - :pos) < 0.5 AND "
+                        "origin = 'rekordbox'"));
+                for (const Database::Cue& cue : cuesOf.value(content)) {
+                    if (!cue.color.isValid()) {
+                        continue;
+                    }
+                    update.bindValue(QStringLiteral(":color"), cue.color);
+                    update.bindValue(QStringLiteral(":id"), old.trackId);
+                    update.bindValue(QStringLiteral(":kind"), static_cast<int>(cue.kind));
+                    update.bindValue(QStringLiteral(":slot"), cue.slot);
+                    update.bindValue(QStringLiteral(":pos"), cue.positionMs);
+                    if (!update.exec()) {
+                        return update.lastError().text();
+                    }
+                }
+            }
             if ((old.analysisPath != anlz || old.fileName != text(row, "FileNameL")) &&
                     !setSourceFiles(db, content, anlz, text(row, "FileNameL"))) {
                 return QStringLiteral("cannot store the analysis path");
@@ -343,7 +367,7 @@ QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) 
                                 return a.kind == b.kind && a.slot == b.slot &&
                                         qFuzzyCompare(1.0 + a.positionMs, 1.0 + b.positionMs) &&
                                         qFuzzyCompare(1.0 + a.lengthMs, 1.0 + b.lengthMs) &&
-                                        a.name == b.name;
+                                        a.name == b.name && a.color == b.color;
                             });
             if (!same) {
                 if (!db.setCues(t.id, cues, kSourceRekordbox)) {
@@ -352,12 +376,21 @@ QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) 
                 cueCount += static_cast<int>(cues.size());
             }
         }
-        // Beat grid and waveform summary from the analysis file of rekordbox.
+        // Beat grid and waveform summary from the analysis file of rekordbox. A beat grid
+        // changed in FLXXX3 stays until rekordbox analyses the track again (its analysis file
+        // changes; writing cues into rekordbox does not touch it).
         if (!anlz.isEmpty()) {
             const TrackPointer track =
                     temporaryTrack(path, t.sampleRate, t.bitrate, t.durationMs / 1000.0);
             RekordboxFeature::readAnalysisForImport(track, anlz);
-            if (const mixxx::BeatsPointer beats = track->getBeats()) {
+            QString gridOrigin;
+            if (old.trackId > 0) {
+                db.beatgrid(t.id, nullptr, &gridOrigin);
+            }
+            const bool analysedAgain = old.trackId <= 0 ||
+                    old.stamp.section(QLatin1Char('|'), -1) != stamp.section(QLatin1Char('|'), -1);
+            const bool keepGrid = gridOrigin == kOriginFlxxx3 && !analysedAgain;
+            if (const mixxx::BeatsPointer beats = keepGrid ? nullptr : track->getBeats()) {
                 db.setBeatgrid(t.id, beats->toByteArray(), beats->getVersion(), kSourceRekordbox);
             }
             if (const ConstWaveformPointer summary = track->getWaveformSummary()) {
@@ -627,7 +660,8 @@ SyncResult syncFromRekordbox(Database* pDb, const QString& masterDbPath, bool fo
     SyncResult result;
     QMutexLocker locker(&batchMutex());
     const QString stamp = QString::number(qml::RekordboxMasterDb::changeStamp(masterDbPath));
-    if (!force && pDb->meta(QStringLiteral("rekordbox_stamp")) == stamp) {
+    if (!force && pDb->meta(QStringLiteral("rekordbox_stamp")) == stamp &&
+            pDb->meta(QStringLiteral("cue_colors")) == QLatin1String("1")) {
         result.ok = true;
         return result;
     }
@@ -648,6 +682,7 @@ SyncResult syncFromRekordbox(Database* pDb, const QString& masterDbPath, bool fo
     error = applyRekordbox(pDb, rb, &result.summary);
     if (error.isEmpty()) {
         pDb->setMeta(QStringLiteral("rekordbox_stamp"), stamp);
+        pDb->setMeta(QStringLiteral("cue_colors"), QStringLiteral("1"));
     }
     if (!error.isEmpty() || !pDb->commit()) {
         if (error.isEmpty()) {
@@ -661,6 +696,19 @@ SyncResult syncFromRekordbox(Database* pDb, const QString& masterDbPath, bool fo
     result.summary += QStringLiteral("; master.db read %1 ms, written %2 ms")
                               .arg(readMs)
                               .arg(timer.elapsed());
+    return result;
+}
+
+QList<Database::Cue> cuesOfRekordbox(const QJsonArray& cues) {
+    QList<Database::Cue> result;
+    for (const QJsonValue& value : cues) {
+        const QJsonArray cue = value.toArray();
+        result.append(cueOfRow(QJsonObject{{QStringLiteral("Kind"), cue.at(0).toInt()},
+                {QStringLiteral("InMsec"), cue.at(1).toInt()},
+                {QStringLiteral("OutMsec"), cue.at(2).toInt(-1)},
+                {QStringLiteral("Comment"), cue.at(3).toString()},
+                {QStringLiteral("ColorTableIndex"), cue.at(4).toInt()}}));
+    }
     return result;
 }
 
@@ -730,7 +778,7 @@ QJsonObject rekordboxLibrary(const Database& db) {
     QSqlQuery cues(sql);
     cues.setForwardOnly(true);
     cues.exec(QStringLiteral(
-            "SELECT track_id, kind, slot, position_ms, length_ms, name FROM cues "
+            "SELECT track_id, kind, slot, position_ms, length_ms, name, color FROM cues "
             "ORDER BY track_id, position_ms"));
     QHash<qint64, QJsonArray> cuesOf;
     while (cues.next()) {
@@ -751,7 +799,12 @@ QJsonObject rekordboxLibrary(const Database& db) {
         const qint64 inMs = std::llround(cues.value(3).toDouble());
         const double lengthMs = cues.value(4).toDouble();
         const qint64 outMs = lengthMs > 0 ? inMs + std::llround(lengthMs) : -1;
-        cuesOf[trackId].append(QJsonArray{rbKind, inMs, outMs, cues.value(5).toString()});
+        // Hot cues: the colour as rekordbox's code (0: none).
+        const int colorCode = rbKind > 0 && !cues.value(6).isNull()
+                ? RekordboxFeature::hotCueColorCode(cues.value(6).toInt())
+                : 0;
+        cuesOf[trackId].append(
+                QJsonArray{rbKind, inMs, outMs, cues.value(5).toString(), colorCode});
     }
     for (auto it = infoOf.begin(); it != infoOf.end(); ++it) {
         if (cuesOf.contains(it.key())) {

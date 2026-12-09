@@ -107,12 +107,6 @@ class QmlTrackNotesProxy : public QObject {
     /// pieces of the audio. Answers with sketchReady(url, levels); kept for the last tracks.
     Q_INVOKABLE void sketch(const QString& url, int points);
 
-    /// The phrases of the track loaded on deck `group` (intro, outro, energy per bar; see
-    /// phraseanalysis.h), read in the background along its beat grid. Answers with
-    /// phrasesReady(url, result); kept for the last tracks (phrasesOf).
-    Q_INVOKABLE void analyzePhrases(const QString& group);
-    Q_INVOKABLE QVariantMap phrasesOf(const QString& url) const;
-
     /// Listening history of the music player (newest first, at most 500 tracks), kept in
     /// <settings>/flxxx3_history.json. `track`: url, title, artist, album, duration.
     Q_INVOKABLE void addHistory(const QVariantMap& track);
@@ -125,7 +119,6 @@ class QmlTrackNotesProxy : public QObject {
     void changed();
     void historyChanged();
     void sketchReady(const QString& url, const QVariantList& levels);
-    void phrasesReady(const QString& url, const QVariantMap& result);
 
   private:
     QVariantMap startNote(const QVariantMap& track) const;
@@ -142,9 +135,6 @@ class QmlTrackNotesProxy : public QObject {
     bool m_backupDone = false;
     QHash<QString, QVariantList> m_sketches; // url -> levels (the last few tracks)
     QStringList m_sketchOrder;
-    QHash<QString, QVariantMap> m_phrases; // url -> phrases (the last few tracks)
-    QStringList m_phraseOrder;
-    QSet<QString> m_phrasesRunning;
     void loadHistory();
     void saveHistory();
     QVariantList m_history;

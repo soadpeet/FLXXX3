@@ -705,13 +705,17 @@ bool Database::setBeatgrid(qint64 trackId,
     return true;
 }
 
-QByteArray Database::beatgrid(qint64 trackId, QString* pVersion) const {
+QByteArray Database::beatgrid(qint64 trackId, QString* pVersion, QString* pOrigin) const {
     QSqlQuery query(m_db);
-    query.prepare(QStringLiteral("SELECT data, version FROM beatgrids WHERE track_id=:id"));
+    query.prepare(QStringLiteral(
+            "SELECT data, version, origin FROM beatgrids WHERE track_id=:id"));
     query.bindValue(QStringLiteral(":id"), trackId);
     if (query.exec() && query.next()) {
         if (pVersion) {
             *pVersion = query.value(1).toString();
+        }
+        if (pOrigin) {
+            *pOrigin = query.value(2).toString();
         }
         return query.value(0).toByteArray();
     }

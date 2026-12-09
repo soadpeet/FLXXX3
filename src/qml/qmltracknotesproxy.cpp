@@ -14,12 +14,7 @@
 #include <QSaveFile>
 #include <QUrl>
 
-#include "mixer/basetrackplayer.h"
-#include "mixer/playermanager.h"
 #include "moc_qmltracknotesproxy.cpp"
-#include "qml/phraseanalysis.h"
-#include "qml/qmlplayermanagerproxy.h"
-#include "track/beats.h"
 #include "util/logger.h"
 #include "sources/soundsourceproxy.h"
 #include "track/track.h"
@@ -532,80 +527,6 @@ void QmlTrackNotesProxy::sketch(const QString& url, int points) {
                 },
                 Qt::QueuedConnection);
     });
-}
-
-void QmlTrackNotesProxy::analyzePhrases(const QString& group) {
-    const auto pPlayerManager = QmlPlayerManagerProxy::playerManager();
-    BaseTrackPlayer* pPlayer = pPlayerManager ? pPlayerManager->getPlayer(group) : nullptr;
-    const TrackPointer pTrack = pPlayer ? pPlayer->getLoadedTrack() : TrackPointer();
-    if (!pTrack) {
-        return;
-    }
-    const QString path = pTrack->getLocation();
-    const QString url = QUrl::fromLocalFile(path).toString();
-    const mixxx::BeatsPointer pBeats = pTrack->getBeats();
-    const double sampleRate = pTrack->getSampleRate().toDouble();
-    if (!pBeats || sampleRate <= 0) {
-        return;
-    }
-    PhraseInput input;
-    input.path = path;
-    const double endFrame = pTrack->getDuration() * sampleRate;
-    for (auto it = pBeats->iteratorFrom(mixxx::audio::kStartFramePos);
-            it != pBeats->cend() && it->value() <= endFrame && input.beats.size() < 20000;
-            ++it) {
-        input.beats.push_back(it->value() / sampleRate);
-    }
-    // The same grid as last time: the result is still good.
-    const QString signature = QString::number(input.beats.size()) + QLatin1Char('/') +
-            QString::number(input.beats.empty() ? 0.0 : input.beats.front(), 'f', 4);
-    const auto cached = m_phrases.constFind(url);
-    if (cached != m_phrases.constEnd() &&
-            cached.value().value(QStringLiteral("grid")).toString() == signature) {
-        emit phrasesReady(url, cached.value());
-        return;
-    }
-    const QString runningKey = url + QLatin1Char('|') + signature;
-    if (m_phrasesRunning.contains(runningKey)) {
-        return;
-    }
-    m_phrasesRunning.insert(runningKey);
-    QPointer<QmlTrackNotesProxy> pThis(this);
-    QThreadPool::globalInstance()->start([pThis, url, input, signature, runningKey]() {
-        QVariantMap result = mixxx::qml::analyzePhrases(input);
-        QMetaObject::invokeMethod(
-                pThis,
-                [pThis, url, result, signature, runningKey]() mutable {
-                    if (!pThis) {
-                        return;
-                    }
-                    pThis->m_phrasesRunning.remove(runningKey);
-                    if (result.isEmpty()) {
-                        return;
-                    }
-                    result.insert(QStringLiteral("grid"), signature);
-                    result.insert(QStringLiteral("url"), url);
-                    pThis->m_phrases.insert(url, result);
-                    pThis->m_phraseOrder.removeAll(url);
-                    pThis->m_phraseOrder.append(url);
-                    while (pThis->m_phraseOrder.size() > 40) {
-                        pThis->m_phrases.remove(pThis->m_phraseOrder.takeFirst());
-                    }
-                    kLogger.info() << "Phrases" << url << "intro"
-                                   << result.value(QStringLiteral("introBars")).toInt()
-                                   << "bars, outro"
-                                   << result.value(QStringLiteral("outroBars")).toInt()
-                                   << "bars from bar"
-                                   << result.value(QStringLiteral("outroStart")).toInt() << "of"
-                                   << result.value(QStringLiteral("bars")).toInt();
-                    emit pThis->phrasesReady(url, result);
-                },
-                Qt::QueuedConnection);
-    });
-}
-
-QVariantMap QmlTrackNotesProxy::phrasesOf(const QString& url) const {
-    return m_phrases.value(url);
 }
 
 namespace {
