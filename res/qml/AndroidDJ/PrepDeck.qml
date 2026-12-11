@@ -57,9 +57,21 @@ Item {
         colorPopup.close();
     }
     // Height of a moving waveform when the deck fills the screen.
-    readonly property real fillLaneHeight: Math.min(Math.round(u * 9), Math.max(Math.round(u * 4),
-            (height - header.height - cueBand.height - overviewRow.height - phoneTransport.height - buttonRow.height
-             - bottomInset - Math.round(u * 1.6) - 6) / (twoDecks ? 2 : 1)))
+    readonly property real fillLaneHeight: phone
+            ? Math.max(Math.round(u * 4),
+                    height - header.height - overviewRow.height - phoneTime.height - phonePanel.height
+                    - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6))
+            : Math.min(Math.round(u * 9), Math.max(Math.round(u * 4),
+                    (height - header.height - cueBand.height - overviewRow.height - buttonRow.height
+                     - bottomInset - Math.round(u * 1.6) - 6) / (twoDecks ? 2 : 1)))
+    // Phone: the buttons in two pages (cues and loops / beat grid).
+    property string phonePage: "cues"
+    // Half of the free room goes to the waveform, the other half makes the buttons bigger and
+    // spreads them (19.5 u: height of the cues page at scale 1).
+    readonly property real phoneFree: height - header.height - overviewRow.height - phoneTime.height
+            - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6) - u * 19.5
+    readonly property real pscale: phone ? Math.max(1, Math.min(1.9, 1 + phoneFree * 0.5 / (u * 19.5))) : 1
+    readonly property real rowH: Math.round(u * 2.4 * pscale)
     property string phoneTab: "TRANSPORT"
     function groupShown(name) {
         // Phone: all buttons at once (no tabs), only one deck.
@@ -116,6 +128,13 @@ Item {
     Mixxx.ControlProxy { id: bpmDouble; group: deck.group; key: "beats_set_double" }
     Mixxx.ControlProxy { id: gridUndo; group: deck.group; key: "beats_undo_adjustment" }
     Mixxx.ControlProxy { id: quantizeControl; group: deck.group; key: "quantize" }
+    Mixxx.ControlProxy { id: bpmTap; group: deck.group; key: "bpm_tap" }
+    Mixxx.ControlProxy { id: bpmFaster; group: deck.group; key: "beats_adjust_faster" }
+    Mixxx.ControlProxy { id: bpmSlower; group: deck.group; key: "beats_adjust_slower" }
+    Mixxx.ControlProxy { id: loopSize; group: deck.group; key: "beatloop_size" }
+    Mixxx.ControlProxy { id: loopActivate; group: deck.group; key: "beatloop_activate" }
+    Mixxx.ControlProxy { id: loopDouble; group: deck.group; key: "loop_double" }
+    Mixxx.ControlProxy { id: loopHalve; group: deck.group; key: "loop_halve" }
     Mixxx.ControlProxy { id: loaded1; group: "[Channel1]"; key: "track_loaded" }
     Mixxx.ControlProxy { id: loaded2; group: "[Channel2]"; key: "track_loaded" }
     function loadedOf(group) {
@@ -328,16 +347,48 @@ Item {
         readonly property var cueInfo: cue.isSet && ownDeck ? deck.cueOf(index) : null
         readonly property string name: cueInfo ? (cueInfo.label || (cueInfo.end >= 0 ? "LOOP" : "")) : ""
 
-        border.color: cue.isSet ? cue.color : "#3a3a3a"
+        border.color: deck.phone ? "#33333b" : (cue.isSet ? cue.color : "#3a3a3a")
         border.width: 1
-        color: cellArea.pressed ? "#2e2e38" : (cue.isSet ? Qt.alpha(cue.color, 0.35) : (cellArea.containsMouse ? "#24242a" : "#1c1c1c"))
-        radius: 2
+        color: cellArea.pressed ? "#2e2e38" : (deck.phone ? "#26262d" : (cue.isSet ? Qt.alpha(cue.color, 0.35) : (cellArea.containsMouse ? "#24242a" : "#1c1c1c")))
+        radius: deck.phone ? Math.round(deck.u * 0.3) : 2
 
         Skin.Hotcue {
             id: cue
 
             group: cell.cellGroup
             hotcueNumber: cell.index + 1
+        }
+        // Phone: the letter in the middle on its colour, the name below.
+        Column {
+            anchors.centerIn: parent
+            spacing: Math.round(deck.u * 0.1)
+            visible: deck.phone
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: cue.isSet ? cue.color : "transparent"
+                height: Math.round(cell.height * 0.5)
+                radius: Math.round(deck.u * 0.15)
+                width: Math.round(height * 1.15)
+
+                Text {
+                    anchors.centerIn: parent
+                    color: cue.isSet ? "#111111" : "#8a8a96"
+                    font.pixelSize: Math.round(parent.height * 0.7)
+                    font.weight: Font.DemiBold
+                    text: String.fromCharCode(65 + cell.index)
+                }
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: "#c8c8d0"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.45)
+                horizontalAlignment: Text.AlignHCenter
+                text: cell.name
+                visible: cell.name !== ""
+                width: cell.width - Math.round(deck.u * 0.4)
+            }
         }
         Row {
             anchors.left: parent.left
@@ -346,6 +397,7 @@ Item {
             anchors.rightMargin: Math.round(deck.u * 1.0)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Math.round(deck.u * 0.35)
+            visible: !deck.phone
 
             Text {
                 id: letter
@@ -495,7 +547,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: Math.round(deck.u * 0.8)
         anchors.top: parent.top
-        height: Math.round(deck.u * (deck.phone ? 3.4 : 2.5))
+        height: Math.round(deck.u * (deck.phone ? 4.3 : 2.5))
 
         // Phone: a tap on the title opens the library (the deck covers it).
         MouseArea {
@@ -545,14 +597,24 @@ Item {
                 onClicked: deck.libraryRequested()
             }
         }
+        // Phone: down to the library.
+        DJ.PlayerIcon {
+            color: "#c8c8d0"
+            height: Math.round(deck.u * 1.6)
+            name: "down"
+            visible: deck.phone
+            width: height
+            y: Math.round((parent.height - height) / 2)
+        }
         Column {
-            width: deck.phone ? parent.width : headButtons.x - deck.u
+            width: deck.phone ? parent.width - x : headButtons.x - deck.u
+            x: deck.phone ? Math.round(deck.u * 2.4) : 0
             y: Math.round((parent.height - height) / 2)
 
             Text {
                 color: deck.loaded ? "#ffffff" : "#8a8a96"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * 0.85)
+                font.pixelSize: Math.round(deck.f * (deck.phone ? 1.1 : 0.85))
                 font.weight: Font.DemiBold
                 text: deck.loaded && deck.track ? (deck.track.title || "?") : "PREPARATION"
                 width: parent.width
@@ -560,19 +622,21 @@ Item {
             Text {
                 color: "#a6a6b0"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * 0.65)
-                text: deck.loaded && deck.track ? (deck.twoDecks ? "DECK " + (deck.group === "[Channel2]" ? "2" : "1") + "  ·  " : "") + (deck.track.artist || "")
-                                                : (deck.phone ? "tap here to choose a track" : "click or drag a track")
+                font.pixelSize: Math.round(deck.f * (deck.phone ? 0.88 : 0.65))
+                text: deck.loaded && deck.track
+                      ? (deck.phone ? (deck.track.artist || "") + (bpmControl.value > 0 ? "  ·  " + bpmControl.value.toFixed(2) : "") + (deck.keyText ? "  ·  " + deck.keyText : "")
+                                    : (deck.twoDecks ? "DECK " + (deck.group === "[Channel2]" ? "2" : "1") + "  ·  " : "") + (deck.track.artist || ""))
+                      : (deck.phone ? "tap here to choose a track" : "click or drag a track")
                 width: parent.width
             }
         }
         Row {
             id: headButtons
 
-            // Phone: in the bar below the hot cue pads.
-            parent: deck.phone ? phoneTransport : header
+            // Phone: in the bar at the bottom instead.
+            visible: !deck.phone
             x: Math.round((parent.width - width) / 2)
-            y: deck.phone ? 0 : Math.round((parent.height - height) / 2)
+            y: Math.round((parent.height - height) / 2)
             spacing: Math.round(deck.u * 0.7)
 
             HeadButton {
@@ -605,11 +669,10 @@ Item {
             }
         }
         Row {
-            parent: deck.phone ? phoneTransport : header
             spacing: Math.round(deck.u * 0.9)
-            // Phone: a line of its own under the buttons.
-            x: deck.phone ? Math.round((parent.width - width) / 2) : parent.width - width
-            y: deck.phone ? parent.height - height : Math.round((parent.height - height) / 2)
+            visible: !deck.phone
+            x: parent.width - width
+            y: Math.round((parent.height - height) / 2)
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -682,7 +745,7 @@ Item {
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.bottom
+        anchors.top: deck.phone ? phoneTime.bottom : header.bottom
         spacing: 2
 
         Lane {
@@ -699,12 +762,12 @@ Item {
     Row {
         id: cueBand
 
-        visible: !deck.collapsed
+        visible: !deck.collapsed && !deck.phone
 
         // Phone: below the small waveform; computer: right below the moving waveform.
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: deck.phone ? overviewRow.bottom : lanes.bottom
+        anchors.top: lanes.bottom
         anchors.topMargin: 2
 
         // Phone: two rows of four, big enough for a finger.
@@ -749,8 +812,8 @@ Item {
         anchors.rightMargin: Math.round(deck.u * 0.8)
         anchors.top: cueBand.bottom
         anchors.topMargin: deck.phone ? Math.round(deck.u * 0.3) : 0
-        height: deck.phone ? Math.round(deck.u * 4.8) : 0
-        visible: deck.phone && !deck.collapsed
+        height: 0
+        visible: false
     }
 
     // The whole track of each deck with its cues (a click jumps there; 2 DECKS: side by side).
@@ -761,9 +824,9 @@ Item {
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: deck.phone ? lanes.bottom : cueBand.bottom
+        anchors.top: deck.phone ? header.bottom : cueBand.bottom
         anchors.topMargin: 2
-        height: Math.round(deck.u * (deck.twoDecks ? 1.5 : 1.9))
+        height: Math.round(deck.u * (deck.twoDecks ? 1.5 : (deck.phone ? 2.6 : 1.9)))
         spacing: 2
 
         Repeater {
@@ -798,7 +861,7 @@ Item {
 
         border.color: lit ? litColor : "#3a3a44"
         border.width: 1
-        color: buttonArea.pressed ? "#2e2e38" : (lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.22) : (buttonArea.containsMouse ? "#22222a" : "#16161b"))
+        color: buttonArea.pressed ? "#34343e" : (lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.22) : (buttonArea.containsMouse ? "#22222a" : (deck.phone ? "#26262d" : "#16161b")))
         height: Math.round(deck.u * (deck.phone ? 2.9 : 1.45))
         opacity: deck.loaded || button.always ? 1 : 0.4
         radius: Math.round(deck.u * 0.3)
@@ -817,8 +880,8 @@ Item {
 
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: button.lit ? "#ffffff" : "#d4d4dc"
-                font.pixelSize: Math.round(deck.f * (deck.phone ? 0.85 : 0.58))
-                font.weight: Font.DemiBold
+                font.pixelSize: Math.round(deck.f * (deck.phone ? 0.66 * (1 + (deck.pscale - 1) * 0.4) : 0.58))
+                font.weight: deck.phone ? Font.Medium : Font.DemiBold
                 text: button.text
             }
             Text {
@@ -906,7 +969,7 @@ Item {
     Flow {
         id: buttonRow
 
-        visible: !deck.collapsed
+        visible: !deck.collapsed && !deck.phone
 
         spacing: Math.round(deck.u * 0.5)
 
@@ -915,7 +978,7 @@ Item {
             leftMargin: Math.round(deck.u * 0.8)
             right: parent.right
             rightMargin: Math.round(deck.u * 0.8)
-            top: deck.phone ? phoneTransport.bottom : overviewRow.bottom
+            top: overviewRow.bottom
             topMargin: Math.round(deck.u * 0.3)
         }
 
@@ -1152,6 +1215,426 @@ Item {
                 DeckButton {
                     text: "UNDO"
                     onPressed: deck.tap(gridUndo)
+                }
+            }
+        }
+    }
+
+    // ================= phone: one deck, the buttons in two pages =================
+    function sizeText(value) {
+        return value >= 1 ? String(Math.round(value)) : "1/" + Math.round(1 / value);
+    }
+    // Loop size < >: changes the running loop, else the size of the next one.
+    function stepLoop(up) {
+        if (loopEnabled.value > 0) {
+            deck.tap(up ? loopDouble : loopHalve);
+            return;
+        }
+        loopSize.value = Math.max(1 / 32, Math.min(512, up ? loopSize.value * 2 : loopSize.value / 2));
+    }
+    // Bar.beat of the play position (from the first beat of the grid).
+    readonly property string barText: {
+        if (!deck.loaded || !deck.track || bpmControl.value <= 0)
+            return "";
+        const beats = (deck.elapsed - deck.track.firstBeatSeconds()) * bpmControl.value / 60;
+        if (beats < 0)
+            return "–";
+        return (Math.floor(beats / 4) + 1) + "." + (Math.floor(beats) % 4 + 1) + " Bars";
+    }
+    component PhoneLabel: Text {
+        color: "#6e6e78"
+        font.letterSpacing: 1
+        font.pixelSize: Math.round(deck.f * 0.5)
+        height: Math.round(deck.u * 1.1 * (1 + (deck.pscale - 1) * 0.6))
+        verticalAlignment: Text.AlignBottom
+    }
+    // A row of buttons of the same width.
+    component PhoneRow: Row {
+        id: phoneRow
+
+        property real share: 1
+        spacing: Math.round(deck.u * 0.25)
+        width: parent ? parent.width : 0
+    }
+    // Remaining time, bar.beat, elapsed time.
+    Item {
+        id: phoneTime
+
+        anchors.left: parent.left
+        anchors.leftMargin: Math.round(deck.u * 0.5)
+        anchors.right: parent.right
+        anchors.rightMargin: Math.round(deck.u * 0.5)
+        anchors.top: overviewRow.bottom
+        height: deck.phone ? Math.round(deck.u * 1.4) : 0
+        visible: deck.phone && !deck.collapsed
+
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#ececf1"
+            font.family: "monospace"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            text: deck.loaded ? "-" + deck.timeText(durationControl.value - deck.elapsed) : ""
+        }
+        Text {
+            anchors.centerIn: parent
+            color: "#5aa8ff"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            text: deck.barText
+        }
+        Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#ececf1"
+            font.family: "monospace"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            text: deck.loaded ? deck.timeText(deck.elapsed) : ""
+        }
+    }
+    // The two pages (the one not shown takes no input: covered things never react).
+    Item {
+        id: phonePanel
+
+        readonly property real bw: (width - Math.round(deck.u * 0.25) * 3) / 4
+
+        anchors.left: parent.left
+        anchors.leftMargin: Math.round(deck.u * 0.6)
+        anchors.right: parent.right
+        anchors.rightMargin: Math.round(deck.u * 0.6)
+        anchors.top: lanes.bottom
+        height: deck.phone ? Math.max(cuesPage.implicitHeight, gridPage.implicitHeight) : 0
+        visible: deck.phone && !deck.collapsed
+
+        Column {
+            id: cuesPage
+
+            enabled: deck.phonePage === "cues"
+            opacity: enabled ? 1 : 0
+            spacing: Math.round(deck.u * 0.25)
+            width: parent.width
+
+            PhoneLabel {
+                text: "HOT CUES"
+            }
+            Grid {
+                columns: 4
+                spacing: Math.round(deck.u * 0.25)
+
+                Repeater {
+                    model: 8
+
+                    CueCell {
+                        cellGroup: deck.group
+                        height: Math.round(deck.u * 2.5 * deck.pscale)
+                        width: phonePanel.bw
+                    }
+                }
+            }
+            PhoneLabel {
+                text: "MEMORY CUES"
+            }
+            PhoneRow {
+                DeckButton {
+                    height: deck.rowH
+                    lit: deck.memoryHere() !== null
+                    litColor: deck.memoryColor
+                    text: "MEMORY"
+                    width: phonePanel.bw
+                    onPressed: deck.setMemory()
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "‹ CALL"
+                    width: phonePanel.bw
+                    onPressed: deck.callMemory(false)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "CALL ›"
+                    width: phonePanel.bw
+                    onPressed: deck.callMemory(true)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    opacity: deck.loaded && deck.memoryHere() !== null ? 1 : 0.4
+                    text: "DELETE"
+                    width: phonePanel.bw
+                    onPressed: {
+                        const c = deck.memoryHere();
+                        if (c)
+                            memorySlots.itemAt(c.index - deck.firstMemory).remove();
+                    }
+                }
+            }
+            PhoneLabel {
+                text: "LOOP  ·  BEAT JUMP"
+            }
+            PhoneRow {
+                DeckButton {
+                    height: deck.rowH
+                    text: "½"
+                    width: phonePanel.bw
+                    onPressed: deck.stepLoop(false)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    lit: loopEnabled.value > 0
+                    litColor: "#3ddc84"
+                    text: "LOOP " + deck.sizeText(loopSize.value)
+                    width: phonePanel.bw
+                    onPressed: loopEnabled.value > 0 ? deck.tap(reloopToggle) : deck.tap(loopActivate)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "×2"
+                    width: phonePanel.bw
+                    onPressed: deck.stepLoop(true)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    lit: loopEnabled.value > 0
+                    litColor: "#3ddc84"
+                    text: loopEnabled.value > 0 ? "EXIT" : "RELOOP"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(reloopToggle)
+                }
+            }
+            PhoneRow {
+                DeckButton {
+                    height: deck.rowH
+                    text: "‹ " + jumpSize.value
+                    width: phonePanel.bw
+                    onPressed: deck.jumpBackward()
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: jumpSize.value + " ›"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(jumpForward)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    lit: quantizeControl.value > 0
+                    text: "QUANTIZE"
+                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
+                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+                }
+            }
+        }
+        Column {
+            id: gridPage
+
+            enabled: deck.phonePage === "grid"
+            opacity: enabled ? 1 : 0
+            spacing: Math.round(deck.u * 0.25)
+            width: parent.width
+
+            PhoneLabel {
+                text: "TEMPO"
+            }
+            PhoneRow {
+                Rectangle {
+                    border.color: "#3a3a44"
+                    color: "#0d0d10"
+                    height: deck.rowH
+                    radius: Math.round(deck.u * 0.3)
+                    width: phonePanel.bw
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: "#ffffff"
+                        font.pixelSize: Math.round(deck.f * 0.95)
+                        font.weight: Font.DemiBold
+                        text: deck.loaded && bpmControl.value > 0 ? bpmControl.value.toFixed(2) : "–"
+                    }
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "BPM ×2"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(bpmDouble)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "BPM ½"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(bpmHalve)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "TAP"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(bpmTap)
+                }
+            }
+            PhoneRow {
+                DeckButton {
+                    height: deck.rowH
+                    text: "− 0.01"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(bpmSlower)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "+ 0.01"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(bpmFaster)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "UNDO"
+                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
+                    onPressed: deck.tap(gridUndo)
+                }
+            }
+            PhoneLabel {
+                text: "POSITION"
+            }
+            PhoneRow {
+                DeckButton {
+                    height: Math.round(deck.rowH * 1.25)
+                    lit: true
+                    text: "1 HERE"
+                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
+                    onPressed: deck.tap(gridHere)
+                }
+                DeckButton {
+                    height: Math.round(deck.rowH * 1.25)
+                    text: "‹ GRID"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(gridEarlier)
+                }
+                DeckButton {
+                    height: Math.round(deck.rowH * 1.25)
+                    text: "GRID ›"
+                    width: phonePanel.bw
+                    onPressed: deck.tap(gridLater)
+                }
+            }
+            PhoneLabel {
+                text: "SNAP"
+            }
+            PhoneRow {
+                DeckButton {
+                    height: deck.rowH
+                    lit: quantizeControl.value > 0
+                    text: "QUANTIZE"
+                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
+                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+                }
+            }
+        }
+    }
+    // Shuffle, back, CUE, PLAY, next, repeat.
+    Item {
+        id: phoneBar
+
+        anchors.bottom: phoneTabBar.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: deck.phone ? Math.round(deck.u * 3.6) : 0
+        visible: deck.phone && !deck.collapsed
+
+        Row {
+            anchors.centerIn: parent
+            spacing: Math.round(deck.u * 0.8)
+
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "shuffle"
+                on: deck.player.shuffle
+                onClicked: deck.player.shuffle = !deck.player.shuffle
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "prev"
+                onClicked: deck.player.previous()
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                border.color: cueArea.pressed ? deck.player.accent : "#8a8a96"
+                border.width: 2
+                color: "transparent"
+                height: Math.round(deck.u * 3.0)
+                opacity: deck.loaded ? 1 : 0.4
+                radius: height / 2
+                width: height
+
+                Text {
+                    anchors.centerIn: parent
+                    color: deck.player.accent
+                    font.pixelSize: Math.round(deck.f * 0.7)
+                    font.weight: Font.DemiBold
+                    text: "CUE"
+                }
+                MouseArea {
+                    id: cueArea
+
+                    anchors.fill: parent
+                    enabled: deck.loaded
+                    onPressed: cueControl.value = 1
+                    onReleased: cueControl.value = 0
+                    onCanceled: cueControl.value = 0
+                }
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: playControl.value > 0 ? "pause" : "play"
+                main: true
+                onClicked: if (deck.loaded) playControl.value = playControl.value > 0 ? 0 : 1
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "next"
+                onClicked: deck.player.next(false)
+            }
+            HeadButton {
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "repeat"
+                on: deck.player.repeat
+                onClicked: deck.player.repeat = !deck.player.repeat
+            }
+        }
+    }
+    // The two pages.
+    Row {
+        id: phoneTabBar
+
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: deck.bottomInset
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: deck.phone ? Math.round(deck.u * 2.6) : 0
+        visible: deck.phone && !deck.collapsed
+
+        Repeater {
+            model: [{ id: "cues", t: "CUES  ·  LOOPS" }, { id: "grid", t: "BEAT GRID" }]
+
+            Item {
+                id: pageTab
+
+                required property var modelData
+                readonly property bool on: deck.phonePage === modelData.id
+
+                height: phoneTabBar.height
+                width: phoneTabBar.width / 2
+
+                Rectangle {
+                    color: pageTab.on ? deck.player.accent : "#2a2a30"
+                    height: pageTab.on ? 3 : 1
+                    width: parent.width
+                }
+                Text {
+                    anchors.centerIn: parent
+                    color: pageTab.on ? deck.player.accent : "#8a8a96"
+                    font.letterSpacing: 1
+                    font.pixelSize: Math.round(deck.f * 0.62)
+                    font.weight: Font.DemiBold
+                    text: pageTab.modelData.t
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: deck.phonePage = pageTab.modelData.id
                 }
             }
         }

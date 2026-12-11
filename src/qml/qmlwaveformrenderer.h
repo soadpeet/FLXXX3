@@ -704,6 +704,7 @@ class QmlWaveformRendererMark
     Q_OBJECT
     Q_PROPERTY(QQmlListProperty<mixxx::qml::QmlWaveformMark> marks READ marks)
     Q_PROPERTY(QColor playMarkerColor MEMBER m_playMarkerColor NOTIFY playMarkerColorChanged)
+    Q_PROPERTY(bool simplePlayMarker MEMBER m_simplePlayMarker)
     Q_PROPERTY(QColor playMarkerBackground MEMBER m_playMarkerBackground NOTIFY
                     playMarkerBackgroundChanged)
     Q_PROPERTY(double playMarkerPosition MEMBER m_playMarkerPosition NOTIFY
@@ -738,6 +739,7 @@ class QmlWaveformRendererMark
     void defaultMarkChanged();
 
   private:
+    bool m_simplePlayMarker{false};
     QColor m_playMarkerColor;
     QColor m_playMarkerBackground;
     double m_playMarkerPosition;

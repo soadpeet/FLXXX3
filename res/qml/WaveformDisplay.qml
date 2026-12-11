@@ -22,7 +22,9 @@ Item {
     // the legacy preferences dialog can recreate that stack explicitly.
     property int renderedWaveformType: -1
     // FLXXX3: fixed gain (the waveform data is already normalised).
-    readonly property real visualGain: Mixxx.Product.ui ? AdvSettings.values.waveGain : Mixxx.Config.waveformVisualGainAll
+    // PREPARATION (mouseScrub): the tall waveform shows the signal larger, so it fills the
+    // height of the grid lines.
+    readonly property real visualGain: (Mixxx.Product.ui ? AdvSettings.values.waveGain : Mixxx.Config.waveformVisualGainAll) * (mouseScrub ? 1.6 : 1)
     // FLXXX3: small waveform of the other deck (beat match aid) follows the zoom of this deck.
     property string zoomGroupOverride: ""
     // FLXXX3 PREPARATION: the left mouse button moves the track, the mouse wheel zooms.
@@ -178,6 +180,7 @@ Item {
         Mixxx.WaveformRendererMark {
             playMarkerBackground: '#D9D9D9'
             playMarkerColor: '#D9D9D9'
+            simplePlayMarker: root.mouseScrub
             playMarkerPosition: Mixxx.Config.waveformPlayMarkerPosition
             untilMark.align: Mixxx.Config.waveformUntilMarkAlign === 0 ? Qt.AlignTop : Mixxx.Config.waveformUntilMarkAlign === 2 ? Qt.AlignBottom : Qt.AlignVCenter
             untilMark.showBeats: Mixxx.Config.waveformUntilMarkShowBeats

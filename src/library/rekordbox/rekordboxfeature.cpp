@@ -2591,6 +2591,25 @@ QByteArray RekordboxFeature::waveformForSync(
     }
     *pStamp = QString::number(ext.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') +
             QString::number(twoEx.lastModified().toMSecsSinceEpoch());
+    // A beat grid moved in FLXXX3 (flxxx3.db) goes along and wins on the phone.
+    QString ownVersion;
+    QByteArray ownGrid;
+    {
+        mixxx::flxxx3db::Database db;
+        const qint64 id = ownTrackId(&db, contentId);
+        QString origin;
+        if (id > 0) {
+            ownGrid = db.beatgrid(id, &ownVersion, &origin);
+        }
+        if (origin != QLatin1String("flxxx3") || ownVersion.isEmpty()) {
+            ownGrid.clear();
+            ownVersion.clear();
+        }
+    }
+    if (!ownGrid.isEmpty()) {
+        *pStamp += QStringLiteral("|g") +
+                QString::number(qHash(ownGrid) ^ qHash(ownVersion), 16);
+    }
     if (*pStamp == known) {
         return QByteArray();
     }
@@ -2604,7 +2623,7 @@ QByteArray RekordboxFeature::waveformForSync(
     QDataStream stream(&result, QIODevice::WriteOnly);
     // The beat grid too (the phone would else analyse its own one).
     stream << extData << anlzSections(twoEx.filePath(), {"PWV7"})
-           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"});
+           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"}) << ownVersion << ownGrid;
     return result;
 }
 
@@ -2637,7 +2656,26 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     // The beat grid of rekordbox, unless the track has it already (also when it was moved on
     // the phone since: that stays).
     const auto pBeats = pTrack->getBeats();
-    if (QFileInfo::exists(base + QStringLiteral(".DAT")) &&
+    if (QFileInfo::exists(base + QStringLiteral(".OWN"))) {
+        // The grid moved in FLXXX3 on the computer: once after it came (moved on the phone
+        // since: that stays).
+        if (QFileInfo::exists(base + QStringLiteral(".ownnew"))) {
+            QFile file(base + QStringLiteral(".OWN"));
+            QString version;
+            QByteArray data;
+            if (file.open(QIODevice::ReadOnly)) {
+                QDataStream stream(&file);
+                stream >> version >> data;
+            }
+            const mixxx::BeatsPointer pOwn = data.isEmpty()
+                    ? mixxx::BeatsPointer()
+                    : mixxx::Beats::fromByteArray(
+                              pTrack->getSampleRate(), version, QString(), data);
+            if (pOwn && pTrack->trySetBeats(pOwn)) {
+                QFile::remove(base + QStringLiteral(".ownnew"));
+            }
+        }
+    } else if (QFileInfo::exists(base + QStringLiteral(".DAT")) &&
             (!pBeats || pBeats->getSubVersion() != mixxx::rekordboxconstants::beatsSubversion)) {
         readAnalyze(pTrack, pTrack->getSampleRate(), 0, true, base + QStringLiteral(".DAT"));
     }

@@ -562,7 +562,10 @@ void allshader::WaveformRenderMark::update() {
         m_lastPlayMarkerPos = -1.f;
     } else
 #endif
-    if (m_lastPlayMarkerPos != playMarkerPos) {
+    // (also when only the height changed: else the line keeps the old length)
+    if (m_lastPlayMarkerPos != playMarkerPos ||
+            m_lastPlayMarkerBreadth != m_waveformRenderer->getBreadth()) {
+        m_lastPlayMarkerBreadth = m_waveformRenderer->getBreadth();
         const float drawOffset = roundToPixel(playMarkerPos + kPlayPosOffset);
         TexturedVertexUpdater vertexUpdater{
                 m_pPlayPosNode->geometry()
@@ -718,6 +721,18 @@ void allshader::WaveformRenderMark::updatePlayPosMarkTexture(rendergraph::Contex
 
     painter.setWorldMatrixEnabled(false);
 
+#ifdef FLXXX3
+    if (m_simplePlayMarker) {
+        painter.setPen(QPen(QColor(255, 255, 255), 3.0));
+        painter.drawLine(QLineF(lineX, 0.f, lineX, imgHeight));
+        painter.end();
+        dynamic_cast<TextureMaterial&>(m_pPlayPosNode->material())
+                .setTexture(std::make_unique<Texture>(pContext, image));
+        m_pPlayPosNode->markDirtyMaterial();
+        m_playPosColorsDirty = false;
+        return;
+    }
+#endif
     // draw dim outlines to increase playpos/waveform contrast
     painter.setPen(m_playMarkerBackgroundColor);
     painter.setOpacity(0.5);

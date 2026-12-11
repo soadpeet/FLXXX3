@@ -38,6 +38,13 @@ class allshader::WaveformRenderMark : public ::WaveformRenderMarkBase,
     bool isSubtreeBlocked() const override;
 
   public slots:
+#ifdef FLXXX3
+    /// PREPARATION: a plain white, thicker line over the whole waveform, no triangle.
+    void setSimplePlayMarker(bool simple) {
+        m_simplePlayMarker = simple;
+        m_playPosColorsDirty = true;
+    }
+#endif
     void setPlayMarkerForegroundColor(const QColor& fgPlayColor) {
         m_playMarkerForegroundColor = fgPlayColor;
         m_playPosColorsDirty = true;
@@ -109,6 +116,10 @@ class allshader::WaveformRenderMark : public ::WaveformRenderMarkBase,
     QColor m_playMarkerForegroundColor;
     QColor m_playMarkerBackgroundColor;
     bool m_playPosColorsDirty{true};
+    float m_lastPlayMarkerBreadth{-1.f};
+#ifdef FLXXX3
+    bool m_simplePlayMarker{false};
+#endif
 
     bool m_untilMarkShowBeats;
     bool m_untilMarkShowTime;

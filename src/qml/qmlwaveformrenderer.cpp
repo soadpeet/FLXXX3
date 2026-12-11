@@ -365,6 +365,9 @@ QmlWaveformRendererFactory::Renderer QmlWaveformRendererMark::create(
 
     pRenderer->setPlayMarkerForegroundColor(m_playMarkerColor);
     pRenderer->setPlayMarkerBackgroundColor(m_playMarkerBackground);
+#ifdef FLXXX3
+    pRenderer->setSimplePlayMarker(m_simplePlayMarker);
+#endif
     waveformWidget->setPlayMarkerPosition(m_playMarkerPosition);
 
     pRenderer->setUntilMarkShowBeats(m_untilMark->showBeats());

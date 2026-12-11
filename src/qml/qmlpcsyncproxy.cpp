@@ -1690,6 +1690,8 @@ void QmlPcSyncProxy::fetchWaveforms() {
             }
             const QString base = dir + QLatin1Char('/') + id;
             if (waveform.isEmpty()) {
+                QFile::remove(base + QStringLiteral(".OWN"));
+                QFile::remove(base + QStringLiteral(".ownnew"));
                 QFile::remove(base + QStringLiteral(".EXT"));
                 QFile::remove(base + QStringLiteral(".2EX"));
                 QFile::remove(base + QStringLiteral(".DAT"));
@@ -1699,9 +1701,24 @@ void QmlPcSyncProxy::fetchWaveforms() {
             QByteArray ext;
             QByteArray twoEx;
             QByteArray grid;
+            QString ownVersion;
+            QByteArray ownGrid;
             QDataStream parts(waveform);
-            parts >> ext >> twoEx >> grid;
+            parts >> ext >> twoEx >> grid >> ownVersion >> ownGrid;
             bool ok = !ext.isEmpty();
+            // The beat grid moved in FLXXX3 on the computer: taken over at the next load.
+            if (ownGrid.isEmpty()) {
+                QFile::remove(base + QStringLiteral(".OWN"));
+                QFile::remove(base + QStringLiteral(".ownnew"));
+            } else {
+                QSaveFile own(base + QStringLiteral(".OWN"));
+                if (own.open(QIODevice::WriteOnly)) {
+                    QDataStream out(&own);
+                    out << ownVersion << ownGrid;
+                }
+                QFile marker(base + QStringLiteral(".ownnew"));
+                ok = ok && own.commit() && marker.open(QIODevice::WriteOnly);
+            }
             // No beat grid in rekordbox: noted (else it would be fetched at every sync).
             if (grid.isEmpty()) {
                 QFile marker(base + QStringLiteral(".nogrid"));
