@@ -374,6 +374,8 @@ class QmlWaveformRendererBeat
         : public QmlWaveformRendererFactory {
     Q_OBJECT
     Q_PROPERTY(QColor color MEMBER m_color NOTIFY colorChanged REQUIRED)
+    // FLXXX3 PREPARATION: thin lines over the whole height (set before the renderer is made).
+    Q_PROPERTY(bool fullLines MEMBER m_fullLines)
     QML_NAMED_ELEMENT(WaveformRendererBeat)
 
   public:
@@ -385,6 +387,7 @@ class QmlWaveformRendererBeat
 
   private:
     QColor m_color;
+    bool m_fullLines{false};
     ::WaveformRendererAbstract::PositionSource m_position{::WaveformRendererAbstract::Play};
 };
 

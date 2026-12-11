@@ -28,6 +28,9 @@ Item {
     // FLXXX3 PREPARATION: the left mouse button moves the track, the mouse wheel zooms.
     property bool mouseScrub: false
     signal scrubStarted()
+    // PREPARATION on the phone (portrait): the same time span across the waveform as in the
+    // DJ view across the landscape screen (the zoom control is shared with it).
+    property real zoomScale: 1
     property int frameRateOverride: 0
     readonly property string zoomGroup: zoomGroupOverride !== "" ? zoomGroupOverride : (Mixxx.Config.waveformZoomSynchronization ? "[Channel1]" : group)
 
@@ -62,7 +65,7 @@ Item {
         group: root.group
         options: Mixxx.Product.ui ? Mixxx.WaveformDisplay.Option.None : Mixxx.Config.waveformOptions
         visible: Mixxx.Config.waveformEnabled
-        zoom: zoomControl.value
+        zoom: zoomControl.value * root.zoomScale
 
         Behavior on zoom {
             SmoothedAnimation {
@@ -168,6 +171,8 @@ Item {
             splitStemTracks: root.splitStemTracks || Mixxx.Config.waveformStemSplitTracks
         }
         Mixxx.WaveformRendererBeat {
+            // PREPARATION: thin lines over the whole height.
+            fullLines: root.mouseScrub
             color: Qt.rgba(225 / 255, 225 / 255, 225 / 255, (Mixxx.Product.ui ? AdvSettings.values.beatGridAlpha : Mixxx.Config.waveformBeatGridAlpha) / 100)
         }
         Mixxx.WaveformRendererMark {
@@ -314,6 +319,18 @@ Item {
             if (active)
                 scratchPositionControl.value = -centroid.position.x * waveformDisplay.audioSamplePerPixel * 2;
         }
+    }
+    // FLXXX3 PREPARATION (touch): two fingers zoom (spread: closer).
+    PinchHandler {
+        property real startZoom: 3
+
+        enabled: root.mouseScrub
+        maximumPointCount: 2
+        minimumPointCount: 2
+        target: null
+
+        onActiveChanged: if (active) startZoom = zoomControl.value
+        onActiveScaleChanged: if (active) zoomControl.value = Math.max(1, Math.min(10, startZoom / activeScale))
     }
     // FLXXX3 PREPARATION: drag with the left mouse button (the track follows the mouse like
     // the jog wheel), zoom with the wheel (up: closer).

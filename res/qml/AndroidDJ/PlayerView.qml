@@ -962,6 +962,11 @@ Rectangle {
             removeDialog.close();
             trackMenu.close();
             infoDialog.close();
+        } else if (root.prep && prepDeck.popupOpened) {
+            prepDeck.closePopup();
+        } else if (root.prepPhoneDeck) {
+            // PREPARATION on the phone: from the deck back to the library.
+            root.prepDeckShown = false;
         } else if (root.checkTab && !root.nowPlayingOpen) {
             // The library check: back to the library.
             root.selectTab("tracks");
@@ -1261,7 +1266,7 @@ Rectangle {
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
-    readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen
+    readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
     Shortcut {
@@ -1311,8 +1316,11 @@ Rectangle {
         }
     }
     onNowPlayingOpenChanged: {
-        // PREPARATION: the deck above the library instead of the song screen.
+        // PREPARATION: the deck above the library instead of the song screen (phone: the
+        // deck over the whole screen).
         if (root.prep && root.nowPlayingOpen) {
+            if (!root.desktop)
+                root.prepDeckShown = true;
             root.nowPlayingOpen = false;
             return;
         }
@@ -1799,11 +1807,26 @@ Rectangle {
     // ================= PREPARATION: the deck above the library =================
     // PREPARATION with deck 1 and deck 2: everything above the list as low as it goes.
     readonly property bool prepCompact: root.prep
+    // Phone: the deck covers the whole screen (the library behind it is not shown); the
+    // LIBRARY button or BACK goes to the list, a track from it or the mini player back.
+    property bool prepDeckShown: true
+    readonly property bool prepPhoneDeck: root.prep && !root.desktop && root.prepDeckShown
     DJ.PrepDeck {
         id: prepDeck
 
+        clip: collapsed
+        // Phone with the list open: only a bar (PREPARATION, the track, back to the deck).
+        collapsed: root.prep && !root.desktop && !root.prepDeckShown
+        fill: root.prepPhoneDeck
         group: root.activeGroup
-        height: root.prep ? implicitHeight : 0
+        height: !root.prep ? 0 : root.desktop ? implicitHeight
+                : root.prepDeckShown ? root.height - root.topInset : Math.round(root.u * 3.2)
+        bottomInset: root.desktop ? 0 : root.navInset
+
+        onDeckRequested: root.prepDeckShown = true
+        z: root.prepPhoneDeck ? 30 : 0
+
+        onLibraryRequested: root.prepDeckShown = false
         keysEnabled: !root.popupOpen
         levels: nowPlaying.sketchLevels
         player: root
@@ -3943,7 +3966,8 @@ Rectangle {
         color: Qt.rgba(0.06, 0.06, 0.07, 0.88)
         height: Math.round(root.u * 4.6)
         radius: Math.round(root.u * 0.7)
-        visible: root.current !== null && !root.nowPlayingOpen && !root.desktop
+        // PREPARATION: not shown (the deck at the top has the buttons).
+        visible: root.current !== null && !root.nowPlayingOpen && !root.desktop && !root.prep
 
         anchors {
             bottom: parent.bottom

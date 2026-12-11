@@ -196,7 +196,17 @@ bool WaveformRenderBeat::preprocessInner() {
         const float x2 = x1 + 1.f;
 
 #ifdef FLXXX3
-        if (beatIndex++ % 4 == 0) {
+        if (m_fullLines) {
+            // Thin lines over the whole height (one rectangle where the ticks take two; the
+            // second one is drawn empty so the vertex counts stay as reserved).
+            if (beatIndex++ % 4 == 0) {
+                barVertexUpdater.addRectangle({x1 - 0.25f, 0.f}, {x1 + 1.25f, rendererBreadth});
+                barVertexUpdater.addRectangle({x1, 0.f}, {x1, 0.f});
+            } else {
+                vertexUpdater.addRectangle({x1, 0.f}, {x1 + 1.f, rendererBreadth});
+                vertexUpdater.addRectangle({x1, 0.f}, {x1, 0.f});
+            }
+        } else if (beatIndex++ % 4 == 0) {
             barVertexUpdater.addRectangle({x1 + 0.5f - barHalfWidth, 0.f}, {x1 + 0.5f + barHalfWidth, barTickHeight});
             barVertexUpdater.addRectangle({x1 + 0.5f - barHalfWidth, rendererBreadth - barTickHeight},
                     {x1 + 0.5f + barHalfWidth, rendererBreadth});

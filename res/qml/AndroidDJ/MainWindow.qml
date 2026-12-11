@@ -1146,11 +1146,18 @@ Item {
     property bool startModeDone: false
     // tentative: at the start without a controller (yet) the mode without one right away, not
     // only after the 6 s (else PREPARATION / PLAYER switched while the library was in use).
+    // The mode without a controller was set already at the start (tentative): when still no
+    // controller is there after 6 s, it is not set again (the user may have switched since).
+    property bool startModeTentativeDone: false
     function applyStartMode(withMixer, tentative) {
         if (root.startModeDone)
             return;
         if (!tentative)
             root.startModeDone = true;
+        if (!withMixer && !tentative && root.startModeTentativeDone)
+            return;
+        if (tentative)
+            root.startModeTentativeDone = true;
         const mode = Mixxx.Config.androidSetting(withMixer ? "start_mode_mixer" : "start_mode_nomixer", withMixer ? "dj" : "last");
         if (mode === "dj") {
             AdvSettings.playerMode = false;

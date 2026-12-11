@@ -1,5 +1,7 @@
 #include "library/rekordbox/rekordboxfeature.h"
 #include <QFile>
+#include <QtEndian>
+#include <QDataStream>
 
 #include "waveform/rekordbox3band.h"
 
@@ -2130,6 +2132,50 @@ TrackCollection* g_pRekordboxCollection = nullptr;
 namespace {
 QMutex s_localMutex;
 QHash<QString, RekordboxFeature::LocalTrack> s_localTracks;
+// Phone: where the waveforms of rekordbox from the computer lie (see setSyncedWaveformLookup).
+std::function<QString(const QString&)> s_syncedWaveformLookup;
+// Phone: tracks that got the waveform of rekordbox from the computer in this run.
+QSet<QString> s_syncedWaveformApplied;
+
+// The sections of an analysis file of rekordbox named in `keep` (with the file header), as an
+// analysis file again. Empty: none of them in it.
+QByteArray anlzSections(const QString& path, const QList<QByteArray>& keep) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QByteArray();
+    }
+    const QByteArray data = file.readAll();
+    auto be32 = [&data](qsizetype at) {
+        return qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(data.constData() + at));
+    };
+    if (data.size() < 12 || !data.startsWith("PMAI")) {
+        return QByteArray();
+    }
+    const qsizetype head = be32(4);
+    if (head < 12 || head > data.size()) {
+        return QByteArray();
+    }
+    for (const QByteArray& fourcc : keep) {
+        QByteArray out = data.left(head);
+        qsizetype at = head;
+        while (at + 12 <= data.size()) {
+            const qsizetype length = be32(at + 8);
+            if (length < 12 || at + length > data.size()) {
+                break;
+            }
+            if (data.mid(at, 4) == fourcc) {
+                out += data.mid(at, length);
+            }
+            at += length;
+        }
+        if (out.size() > head) {
+            qToBigEndian<quint32>(static_cast<quint32>(out.size()),
+                    reinterpret_cast<uchar*>(out.data() + 8));
+            return out;
+        }
+    }
+    return QByteArray();
+}
 QString s_localStampFile;
 // What was taken over last per track (localKey -> stamp); read once from s_localStampFile.
 QHash<QString, QString> s_localStamps;
@@ -2521,9 +2567,103 @@ void RekordboxFeature::setLocalTracks(QHash<QString, LocalTrack> tracks, const Q
 // FLXXX3: tracks are loaded by file location (FLX4 browse knob), from
 // whichever list is shown. Make sure that their Rekordbox data (waveform, beat
 // grid, cues) is read in any case.
+QByteArray RekordboxFeature::waveformForSync(
+        const QString& contentId, const QString& known, QString* pStamp) {
+    *pStamp = QStringLiteral("none");
+    QString anlzPath;
+    {
+        QMutexLocker locker(&s_localMutex);
+        for (auto it = s_localTracks.cbegin(); it != s_localTracks.cend(); ++it) {
+            if (it.value().contentId == contentId) {
+                anlzPath = it.value().anlzPath;
+                break;
+            }
+        }
+    }
+    if (anlzPath.isEmpty()) {
+        return QByteArray();
+    }
+    const QString base = anlzPath.left(anlzPath.length() - 3);
+    const QFileInfo ext(base + QStringLiteral("EXT"));
+    const QFileInfo twoEx(base + QStringLiteral("2EX"));
+    if (!ext.exists()) {
+        return QByteArray();
+    }
+    *pStamp = QString::number(ext.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') +
+            QString::number(twoEx.lastModified().toMSecsSinceEpoch());
+    if (*pStamp == known) {
+        return QByteArray();
+    }
+    // Colour waveform (else the plain one) and the 3-band waveform.
+    const QByteArray extData = anlzSections(ext.filePath(), {"PWV5", "PWV3"});
+    if (extData.isEmpty()) {
+        *pStamp = QStringLiteral("none");
+        return QByteArray();
+    }
+    QByteArray result;
+    QDataStream stream(&result, QIODevice::WriteOnly);
+    // The beat grid too (the phone would else analyse its own one).
+    stream << extData << anlzSections(twoEx.filePath(), {"PWV7"})
+           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"});
+    return result;
+}
+
+void RekordboxFeature::setSyncedWaveformLookup(std::function<QString(const QString&)> lookup) {
+    QMutexLocker locker(&s_localMutex);
+    s_syncedWaveformLookup = std::move(lookup);
+    s_syncedWaveformApplied.clear();
+}
+
+namespace {
+// Phone: the waveform and beat grid of rekordbox from the computer instead of an own analysis.
+void applySyncedWaveform(const TrackPointer& pTrack) {
+    const QString location = pTrack->getLocation();
+    std::function<QString(const QString&)> lookup;
+    bool waveformDone = false;
+    {
+        QMutexLocker locker(&s_localMutex);
+        if (!s_syncedWaveformLookup) {
+            return;
+        }
+        waveformDone = s_syncedWaveformApplied.contains(location) && pTrack->getWaveform() &&
+                pTrack->getWaveformSummary();
+        lookup = s_syncedWaveformLookup;
+    }
+    const QString base = lookup(location);
+    if (base.isEmpty() || !QFileInfo::exists(base + QStringLiteral(".EXT"))) {
+        return;
+    }
+    QMutexLocker applyLocker(&s_applyMutex);
+    // The beat grid of rekordbox, unless the track has it already (also when it was moved on
+    // the phone since: that stays).
+    const auto pBeats = pTrack->getBeats();
+    if (QFileInfo::exists(base + QStringLiteral(".DAT")) &&
+            (!pBeats || pBeats->getSubVersion() != mixxx::rekordboxconstants::beatsSubversion)) {
+        readAnalyze(pTrack, pTrack->getSampleRate(), 0, true, base + QStringLiteral(".DAT"));
+    }
+    if (waveformDone) {
+        return;
+    }
+    // An own analysis (shown before) gives way.
+    pTrack->setWaveform(ConstWaveformPointer());
+    pTrack->setWaveformSummary(ConstWaveformPointer());
+    t_waveformOnly = true;
+    // A name without .DAT file: only the waveform (the beat grid is done above).
+    readAnalyzeFiles(pTrack, pTrack->getSampleRate(), 0, base + QStringLiteral(".NDT"));
+    t_waveformOnly = false;
+    if (pTrack->getWaveform()) {
+        QMutexLocker locker(&s_localMutex);
+        s_syncedWaveformApplied.insert(location);
+    }
+}
+} // namespace
+
 void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
     if (pTrack && importLocalData(pTrack)) {
         return;
+    }
+    if (pTrack) {
+        applySyncedWaveform(pTrack);
     }
     if (!pTrack || !g_pRekordboxCollection) {
         return;

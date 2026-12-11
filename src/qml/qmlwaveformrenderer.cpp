@@ -276,6 +276,9 @@ QmlWaveformRendererFactory::Renderer QmlWaveformRendererBeat::create(
             waveformWidget, m_position);
     waveformWidget->setDisplayBeatGridAlpha(m_color.alphaF() * 100);
     pRenderer->setColor(m_color);
+#ifdef FLXXX3
+    pRenderer->setFullLines(m_fullLines);
+#endif
     connect(this,
             &QmlWaveformRendererBeat::colorChanged,
             pRenderer.get(),

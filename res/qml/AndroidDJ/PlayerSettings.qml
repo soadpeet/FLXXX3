@@ -368,9 +368,9 @@ Popup {
 
                     Repeater {
                         model: [
-                            { id: "dj", t: "DJ", icon: "◉◉" },
-                            { id: "player", t: "Player", icon: "♫" },
-                            { id: "prep", t: "Preparation", icon: "☰" }]
+                            { id: "dj", t: "DJ", icon: "disc" },
+                            { id: "player", t: "Player", icon: "note" },
+                            { id: "prep", t: "Preparation", icon: "sliders" }]
 
                         Rectangle {
                             id: modeTile
@@ -392,11 +392,14 @@ Popup {
                                 anchors.centerIn: parent
                                 spacing: Math.round(dialog.u * 0.2)
 
-                                Text {
+                                // Drawn icons (the characters used before were missing in the
+                                // font on the phone).
+                                DJ.PlayerIcon {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     color: modeTile.active ? dialog.player.accent : "#d4d4dc"
-                                    font.pixelSize: Math.round(dialog.f * 1.5)
-                                    text: modeTile.modelData.icon
+                                    height: Math.round(dialog.f * 1.5)
+                                    name: modeTile.modelData.icon
+                                    width: height
                                 }
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter

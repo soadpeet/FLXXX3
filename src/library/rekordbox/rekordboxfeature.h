@@ -117,6 +117,16 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     static void setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile);
     static QString localKey(const QString& location);
     static void importDataForTrack(const TrackPointer& pTrack);
+    /// FLXXX3 sync, computer: the waveforms of rekordbox of a track (its id in rekordbox) for
+    /// the phone, only the sections the waveform needs. Empty: rekordbox has none. `pStamp`:
+    /// changes when rekordbox analyses the track again.
+    /// `known`: the stamp the phone has; unchanged: empty, `*pStamp == known`. No analysis:
+    /// stamp "none".
+    static QByteArray waveformForSync(
+            const QString& contentId, const QString& known, QString* pStamp);
+    /// FLXXX3 sync, phone: file location -> where the waveforms of rekordbox taken over from
+    /// the computer lie (path without extension; empty: none).
+    static void setSyncedWaveformLookup(std::function<QString(const QString&)> lookup);
     /// flxxx3.db: beat grid and waveform previews of the tracks of rekordbox come from there
     /// (empty: from the analysis files of rekordbox).
     static void setOwnDatabase(const QString& path);

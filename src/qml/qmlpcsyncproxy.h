@@ -319,6 +319,7 @@ class QmlPcSyncProxy : public QObject {
             const QHash<QByteArray, QByteArray>& headers,
             const QByteArray& body);
     void reply(QTcpSocket* pSocket, int code, const QJsonObject& body);
+    void replyBinary(QTcpSocket* pSocket, const QByteArray& body);
     void onDiscoveryDatagram();
     QJsonObject readXml(QString* pError) const;
     void loadDevices();
@@ -331,6 +332,13 @@ class QmlPcSyncProxy : public QObject {
     void loadLibrary();
     bool saveLibrary();
     void match();
+    // Phone: the waveforms of rekordbox from the computer (after the collection).
+    void syncWaveforms();
+    void fetchWaveforms();
+    void installWaveformLookup();
+    QString waveformDir() const;
+    void loadWaveformStamps();
+    void saveWaveformStamps();
     void setStatus(const QString& status, bool busy);
     void onDiscoveryAnswer();
     void ping();
@@ -417,6 +425,13 @@ class QmlPcSyncProxy : public QObject {
     QString m_localXmlPath;
     QJsonObject m_library;                // what the computer sent
     QHash<QString, QVariantMap> m_matches; // track id -> { url, match }
+    // Phone: waveforms of rekordbox taken over (track id -> stamp of the computer), still to
+    // fetch, and how many in this sync.
+    QHash<QString, QString> m_waveformStamps;
+    bool m_waveformStampsLoaded = false;
+    QStringList m_waveformsPending;
+    int m_waveformsTotal = 0;
+    QString m_doneStatus;
     QJsonArray m_phoneOnly;               // phone: files the computer does not know
 
     // playlist changes

@@ -11,6 +11,7 @@
 // objbase.h makes "interface" a keyword; the code below uses it as a name.
 #undef interface
 #endif
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1159,6 +1160,31 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         reply(pSocket, 200, library);
         return;
     }
+    if (method == "POST" && path == "/flxxx3/waveforms") {
+        // The waveforms of rekordbox of the tracks the phone asks for (only those changed
+        // since the stamp it has).
+        loadLocalCollection();
+        const QJsonObject have =
+                QJsonDocument::fromJson(body).object().value(QStringLiteral("have")).toObject();
+        QByteArray data;
+        QDataStream stream(&data, QIODevice::WriteOnly);
+        QList<QPair<QString, QPair<QString, QByteArray>>> entries;
+        for (auto it = have.constBegin(); it != have.constEnd(); ++it) {
+            const QString known = it.value().toString();
+            QString stamp;
+            const QByteArray waveform = RekordboxFeature::waveformForSync(it.key(), known, &stamp);
+            if (stamp == known) {
+                continue;
+            }
+            entries.append({it.key(), {stamp, waveform}});
+        }
+        stream << static_cast<qint32>(entries.size());
+        for (const auto& entry : std::as_const(entries)) {
+            stream << entry.first << entry.second.first << entry.second.second;
+        }
+        replyBinary(pSocket, qCompress(data));
+        return;
+    }
     if (method == "POST" && path == "/flxxx3/changes") {
         // Playlist changes made on the phone.
         if (!usesMasterDb()) {
@@ -1229,6 +1255,15 @@ void QmlPcSyncProxy::reply(QTcpSocket* pSocket, int code, const QJsonObject& bod
             QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n";
     pSocket->write(head);
     pSocket->write(json);
+    pSocket->disconnectFromHost();
+}
+
+void QmlPcSyncProxy::replyBinary(QTcpSocket* pSocket, const QByteArray& body) {
+    const QByteArray head =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+            QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+    pSocket->write(head);
+    pSocket->write(body);
     pSocket->disconnectFromHost();
 }
 
@@ -1523,11 +1558,177 @@ void QmlPcSyncProxy::sync() {
         takePcValuesIntoNotes();
         saveLibrary();
         saveClient();
-        setStatus(QStringLiteral("Done: %1 tracks, %2 playlists")
-                          .arg(trackCount())
-                          .arg(playlistCount()),
-                false);
+        m_doneStatus = QStringLiteral("Done: %1 tracks, %2 playlists")
+                               .arg(trackCount())
+                               .arg(playlistCount());
         emit libraryChanged();
+        syncWaveforms();
+    });
+}
+
+QString QmlPcSyncProxy::waveformDir() const {
+    const QString file = settingsFile(QStringLiteral("rekordbox_waveforms"));
+    if (!file.isEmpty()) {
+        QDir().mkpath(file);
+    }
+    return file;
+}
+
+void QmlPcSyncProxy::loadWaveformStamps() {
+    if (m_waveformStampsLoaded) {
+        return;
+    }
+    m_waveformStampsLoaded = true;
+    const QJsonObject stamps = readJsonFile(waveformDir() + QStringLiteral("/stamps.json"));
+    for (auto it = stamps.constBegin(); it != stamps.constEnd(); ++it) {
+        m_waveformStamps.insert(it.key(), it.value().toString());
+    }
+}
+
+void QmlPcSyncProxy::saveWaveformStamps() {
+    QJsonObject stamps;
+    for (auto it = m_waveformStamps.constBegin(); it != m_waveformStamps.constEnd(); ++it) {
+        stamps.insert(it.key(), it.value());
+    }
+    writeJsonFile(waveformDir() + QStringLiteral("/stamps.json"), stamps);
+}
+
+// Phone: the tracks found on the phone get the waveform of rekordbox (not an own analysis).
+void QmlPcSyncProxy::installWaveformLookup() {
+    if (serverAvailable()) {
+        return;
+    }
+    loadWaveformStamps();
+    const QString dir = waveformDir();
+    QHash<QString, QString> byPath;
+    for (auto it = m_matches.constBegin(); it != m_matches.constEnd(); ++it) {
+        const QString url = it.value().value(QStringLiteral("url")).toString();
+        const QString stamp = m_waveformStamps.value(it.key());
+        if (url.isEmpty() || stamp.isEmpty() || stamp == QLatin1String("none")) {
+            continue;
+        }
+        byPath.insert(RekordboxFeature::localKey(QUrl(url).toLocalFile()),
+                dir + QLatin1Char('/') + it.key());
+    }
+    RekordboxFeature::setSyncedWaveformLookup([byPath](const QString& location) {
+        return byPath.value(RekordboxFeature::localKey(location));
+    });
+}
+
+void QmlPcSyncProxy::syncWaveforms() {
+    loadWaveformStamps();
+    m_waveformsPending.clear();
+    const QString dir = waveformDir();
+    for (auto it = m_matches.constBegin(); it != m_matches.constEnd(); ++it) {
+        if (it.value().value(QStringLiteral("url")).toString().isEmpty()) {
+            continue;
+        }
+        // Files gone (cleaned up), or taken over before the beat grid came along: fetch again.
+        const QString stamp = m_waveformStamps.value(it.key());
+        const QString base = dir + QLatin1Char('/') + it.key();
+        if (!stamp.isEmpty() && stamp != QLatin1String("none") &&
+                (!QFileInfo::exists(base + QStringLiteral(".EXT")) ||
+                        (!QFileInfo::exists(base + QStringLiteral(".DAT")) &&
+                                !QFileInfo::exists(base + QStringLiteral(".nogrid"))))) {
+            m_waveformStamps.remove(it.key());
+        }
+        m_waveformsPending.append(it.key());
+    }
+    m_waveformsTotal = m_waveformsPending.size();
+    fetchWaveforms();
+}
+
+void QmlPcSyncProxy::fetchWaveforms() {
+    constexpr int kBatch = 20;
+    if (m_waveformsPending.isEmpty()) {
+        saveWaveformStamps();
+        installWaveformLookup();
+        setStatus(m_doneStatus, false);
+        return;
+    }
+    QJsonObject have;
+    const QStringList batch = m_waveformsPending.mid(0, kBatch);
+    m_waveformsPending = m_waveformsPending.mid(batch.size());
+    for (const QString& id : batch) {
+        have.insert(id, m_waveformStamps.value(id));
+    }
+    QNetworkRequest request(
+            QUrl(QStringLiteral("http://%1:%2/flxxx3/waveforms").arg(m_host).arg(m_port)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setTransferTimeout(60000);
+    setStatus(QStringLiteral("Waveforms from rekordbox: %1 / %2 …")
+                      .arg(m_waveformsTotal - m_waveformsPending.size() - batch.size())
+                      .arg(m_waveformsTotal),
+            true);
+    QNetworkReply* pReply = m_pNetwork->post(request,
+            QJsonDocument(QJsonObject{{QStringLiteral("have"), have}})
+                    .toJson(QJsonDocument::Compact));
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
+        pReply->deleteLater();
+        const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray data = qUncompress(pReply->readAll());
+        if (code != 200 || data.isEmpty()) {
+            // An older FLXXX3 on the computer, or the connection broke: next sync again.
+            m_waveformsPending.clear();
+            saveWaveformStamps();
+            installWaveformLookup();
+            setStatus(m_doneStatus + QStringLiteral(" (waveforms: no answer from the PC)"), false);
+            return;
+        }
+        QDataStream stream(data);
+        qint32 count = 0;
+        stream >> count;
+        const QString dir = waveformDir();
+        for (qint32 i = 0; i < count && stream.status() == QDataStream::Ok; ++i) {
+            QString id;
+            QString stamp;
+            QByteArray waveform;
+            stream >> id >> stamp >> waveform;
+            if (id.isEmpty() || id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\'))) {
+                continue;
+            }
+            const QString base = dir + QLatin1Char('/') + id;
+            if (waveform.isEmpty()) {
+                QFile::remove(base + QStringLiteral(".EXT"));
+                QFile::remove(base + QStringLiteral(".2EX"));
+                QFile::remove(base + QStringLiteral(".DAT"));
+                m_waveformStamps.insert(id, stamp);
+                continue;
+            }
+            QByteArray ext;
+            QByteArray twoEx;
+            QByteArray grid;
+            QDataStream parts(waveform);
+            parts >> ext >> twoEx >> grid;
+            bool ok = !ext.isEmpty();
+            // No beat grid in rekordbox: noted (else it would be fetched at every sync).
+            if (grid.isEmpty()) {
+                QFile marker(base + QStringLiteral(".nogrid"));
+                ok = ok && marker.open(QIODevice::WriteOnly);
+            } else {
+                QFile::remove(base + QStringLiteral(".nogrid"));
+            }
+            for (const auto& [suffix, bytes] :
+                    {std::pair{QStringLiteral(".EXT"), ext},
+                            std::pair{QStringLiteral(".2EX"), twoEx},
+                            std::pair{QStringLiteral(".DAT"), grid}}) {
+                if (bytes.isEmpty()) {
+                    QFile::remove(base + suffix);
+                    continue;
+                }
+                QSaveFile file(base + suffix);
+                ok = ok && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() &&
+                        file.commit();
+            }
+            if (ok) {
+                m_waveformStamps.insert(id, stamp);
+            }
+        }
+        if (m_waveformsPending.size() % 200 < 20) {
+            saveWaveformStamps();
+        }
+        fetchWaveforms();
     });
 }
 
@@ -1861,6 +2062,7 @@ void QmlPcSyncProxy::match() {
     }
     kLogger.warning() << "Matched" << m_matched << "ambiguous" << m_ambiguous << "missing"
                       << m_missing << "only on this device" << m_phoneOnly.size();
+    installWaveformLookup();
 }
 
 QVariantList QmlPcSyncProxy::playlistTree() const {
