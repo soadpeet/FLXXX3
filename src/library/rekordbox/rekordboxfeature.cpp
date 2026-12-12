@@ -2211,6 +2211,58 @@ void saveLocalStamps() {
     }
 }
 
+// Tracks analysed again in FLXXX3 (id in rekordbox), under s_localMutex; kept next to the stamps.
+QHash<QString, RekordboxFeature::Reanalysed> s_reanalysed;
+
+QString reanalysedFile() {
+    return s_localStampFile.isEmpty()
+            ? QString()
+            : QFileInfo(s_localStampFile).dir().filePath(QStringLiteral("flxxx3_reanalysed.json"));
+}
+
+void loadReanalysed() {
+    s_reanalysed.clear();
+    QFile file(reanalysedFile());
+    if (s_localStampFile.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        s_reanalysed.insert(it.key(),
+                {entry.value(QStringLiteral("bpm")).toDouble(),
+                        entry.value(QStringLiteral("key")).toString()});
+    }
+}
+
+void saveReanalysed() {
+    if (s_localStampFile.isEmpty()) {
+        return;
+    }
+    QJsonObject object;
+    for (auto it = s_reanalysed.cbegin(); it != s_reanalysed.cend(); ++it) {
+        object.insert(it.key(),
+                QJsonObject{{QStringLiteral("bpm"), it->bpm},
+                        {QStringLiteral("key"), it->keyText}});
+    }
+    QSaveFile file(reanalysedFile());
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+// Under s_localMutex.
+void useStampFile(const QString& stampFile) {
+    if (stampFile == s_localStampFile) {
+        return;
+    }
+    s_localStampFile = stampFile;
+    s_localStampsLoaded = false;
+    s_localStamps.clear();
+    loadReanalysed();
+}
+
 // Hot cue index of a rekordbox cue kind (1-3 = A-C, 5-11 = D-J; 4 is not used).
 int hotCueIndexOfKind(int kind) {
     if (kind >= 1 && kind <= 3) {
@@ -2463,6 +2515,12 @@ bool importLocalData(const TrackPointer& pTrack) {
     // A beat grid changed in FLXXX3 stays, also when rekordbox changed the track since.
     if (applyOwnGrid(pTrack, entry.contentId)) {
         qInfo() << "beat grid of FLXXX3 (flxxx3.db):" << location;
+        // Analysed again in FLXXX3: its key goes with the grid.
+        QMutexLocker locker(&s_localMutex);
+        const auto again = s_reanalysed.constFind(entry.contentId);
+        if (again != s_reanalysed.constEnd() && !again->keyText.isEmpty()) {
+            entry.keyText = again->keyText;
+        }
     }
     if (!entry.keyText.isEmpty()) {
         pTrack->setKeys(KeyFactory::makeBasicKeysNormalized(
@@ -2576,11 +2634,116 @@ void RekordboxFeature::moveLocalStamps(const QList<QPair<QString, QString>>& mov
 void RekordboxFeature::setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile) {
     QMutexLocker locker(&s_localMutex);
     s_localTracks = std::move(tracks);
-    if (stampFile != s_localStampFile) {
-        s_localStampFile = stampFile;
-        s_localStampsLoaded = false;
-        s_localStamps.clear();
+    useStampFile(stampFile);
+}
+
+QHash<QString, RekordboxFeature::Reanalysed> RekordboxFeature::reanalysedTracks(
+        const QString& stampFile, const std::optional<QSet<QString>>& ownGrids) {
+    QMutexLocker locker(&s_localMutex);
+    useStampFile(stampFile);
+    if (ownGrids &&
+            s_reanalysed.removeIf([&ownGrids](const auto& it) {
+                return !ownGrids->contains(it.key());
+            }) > 0) {
+        saveReanalysed();
     }
+    return s_reanalysed;
+}
+
+std::optional<QSet<QString>> RekordboxFeature::tracksWithOwnGrid() {
+    const QString path = ownDbPath();
+    mixxx::flxxx3db::Database db;
+    if (path.isEmpty() || !QFileInfo::exists(path) || !db.open(path)) {
+        return std::nullopt;
+    }
+    QSqlQuery query(db.database());
+    if (!query.exec(QStringLiteral(
+                "SELECT track_sources.source_id FROM beatgrids JOIN track_sources "
+                "ON track_sources.track_id = beatgrids.track_id "
+                "WHERE track_sources.source = 'rekordbox' AND beatgrids.origin = 'flxxx3'"))) {
+        return std::nullopt;
+    }
+    QSet<QString> ids;
+    while (query.next()) {
+        ids.insert(query.value(0).toString());
+    }
+    return ids;
+}
+
+bool RekordboxFeature::hasLocalAnalysis(const QString& location) {
+    QMutexLocker locker(&s_localMutex);
+    const auto it = s_localTracks.constFind(localKey(location));
+    return it != s_localTracks.constEnd() && !it->anlzPath.isEmpty() &&
+            QFileInfo::exists(it->anlzPath);
+}
+
+void RekordboxFeature::keepReanalysed(const TrackPointer& pTrack) {
+    const mixxx::BeatsPointer pBeats = pTrack ? pTrack->getBeats() : mixxx::BeatsPointer();
+    // No beats found: the grid of rekordbox is still there.
+    if (!pBeats || pBeats->getSubVersion() == mixxx::rekordboxconstants::beatsSubversion) {
+        return;
+    }
+    QString contentId;
+    {
+        QMutexLocker locker(&s_localMutex);
+        const auto it = s_localTracks.constFind(localKey(pTrack->getLocation()));
+        if (it == s_localTracks.constEnd() || it->contentId.isEmpty()) {
+            return;
+        }
+        contentId = it->contentId;
+    }
+    mixxx::flxxx3db::Database db;
+    const qint64 id = ownTrackId(&db, contentId);
+    if (id <= 0 ||
+            !db.setBeatgrid(
+                    id, pBeats->toByteArray(), pBeats->getVersion(), QStringLiteral("flxxx3"))) {
+        return;
+    }
+    const auto key = pTrack->getKeys().getGlobalKey();
+    QMutexLocker locker(&s_localMutex);
+    // The key as rekordbox writes it ("8A").
+    s_reanalysed.insert(contentId,
+            {pTrack->getBpm(),
+                    key == mixxx::track::io::key::INVALID
+                            ? QString()
+                            : KeyUtils::keyToString(key, KeyUtils::KeyNotation::Lancelot)});
+    saveReanalysed();
+}
+
+bool RekordboxFeature::restoreLocalAnalysis(const TrackPointer& pTrack) {
+    if (!pTrack || !hasLocalAnalysis(pTrack->getLocation())) {
+        return false;
+    }
+    const QString key = localKey(pTrack->getLocation());
+    QString contentId;
+    {
+        QMutexLocker locker(&s_localMutex);
+        contentId = s_localTracks.value(key).contentId;
+    }
+    mixxx::flxxx3db::Database db;
+    const qint64 id = ownTrackId(&db, contentId);
+    if (id > 0) {
+        // Empty: applyOwnGrid() leaves it alone.
+        db.setBeatgrid(id, QByteArray(""), QString(), QStringLiteral("rekordbox"));
+    }
+    {
+        QMutexLocker locker(&s_localMutex);
+        if (s_reanalysed.remove(contentId) > 0) {
+            saveReanalysed();
+        }
+        loadLocalStamps();
+        s_localStamps.remove(key);
+    }
+    if (!importLocalData(pTrack)) {
+        return false;
+    }
+    const mixxx::BeatsPointer pBeats = pTrack->getBeats();
+    if (id > 0 && pBeats) {
+        // The same grid as on the track, so that the watched track does not count as changed.
+        db.setBeatgrid(
+                id, pBeats->toByteArray(), pBeats->getVersion(), QStringLiteral("rekordbox"));
+    }
+    return pBeats && pBeats->getSubVersion() == mixxx::rekordboxconstants::beatsSubversion;
 }
 
 // FLXXX3: tracks are loaded by file location (FLX4 browse knob), from

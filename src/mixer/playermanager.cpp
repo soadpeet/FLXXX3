@@ -890,12 +890,32 @@ void PlayerManager::slotLoadTrackIntoNextAvailableSampler(TrackPointer pTrack) {
 #endif
 }
 
+void PlayerManager::setFullAnalysis(bool full) {
+    if (full == m_fullAnalysis) {
+        return;
+    }
+    m_fullAnalysis = full;
+    if (!full) {
+        return;
+    }
+    for (const Deck* pDeck : std::as_const(m_decks)) {
+        const TrackPointer pTrack = pDeck->getLoadedTrack();
+        if (pTrack && (!pTrack->getBeats() || !pTrack->getWaveform())) {
+            slotAnalyzeTrack(pTrack);
+        }
+    }
+}
+
 void PlayerManager::slotAnalyzeTrack(TrackPointer track) {
     VERIFY_OR_DEBUG_ASSERT(track) {
         return;
     }
     if (m_pTrackAnalysisScheduler) {
-        if (m_pTrackAnalysisScheduler->scheduleTrack(track->getId())) {
+        AnalyzerTrack::Options options;
+        options.levelsOnly = !m_fullAnalysis;
+        options.storedOnly = !m_fullAnalysis && !m_measureLevels;
+        if (m_pTrackAnalysisScheduler->scheduleTrack(
+                    AnalyzerScheduledTrack(track->getId(), options))) {
             m_pTrackAnalysisScheduler->resume();
         }
         // The first progress signal will suspend a running batch analysis

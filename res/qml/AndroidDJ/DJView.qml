@@ -74,7 +74,40 @@ Item {
             model: root.deckCount
 
             Skin.WaveformDisplay {
+                id: mainWave
+
                 required property int index
+
+                // Computer: a track that was not analysed has no beat grid and no waveform here
+                // (only the PREPARATION mode analyses). Looked up a moment after loading: a
+                // stored waveform comes a little later than the track.
+                property bool notAnalysed: false
+
+                Mixxx.ControlProxy {
+                    id: waveLoaded
+
+                    group: mainWave.group
+                    key: "track_loaded"
+                    onValueChanged: mainWave.notAnalysed = false
+                }
+                Timer {
+                    interval: 1500
+                    repeat: true
+                    running: !Mixxx.Analysis.allowed && waveLoaded.value > 0 && mainWave.visible
+                    onTriggered: mainWave.notAnalysed = Mixxx.Analysis.deckMissing(mainWave.group)
+                }
+                Text {
+                    anchors.centerIn: parent
+                    color: "#ff9a3c"
+                    font.pixelSize: Math.max(11, Math.round(root.height * 0.018))
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    style: Text.Outline
+                    styleColor: "#000000"
+                    text: "NOT ANALYSED\nno beat grid or waveform – analyse it in PREPARATION"
+                    visible: mainWave.notAnalysed && !Mixxx.Analysis.allowed && waveLoaded.value > 0
+                    z: 5
+                }
 
                 // No touches for the waveforms below UTILITY / ADVANCED SETTINGS.
                 enabled: !root.advancedOpen && !root.utilityOpen

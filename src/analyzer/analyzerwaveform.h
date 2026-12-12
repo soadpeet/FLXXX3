@@ -164,6 +164,7 @@ class AnalyzerWaveform : public Analyzer {
     void storeIfGreater(float* pDest, float source);
 
     mutable AnalysisDao m_analysisDao;
+    bool m_replaceStored = false;
 
     WaveformPointer m_waveform;
     WaveformPointer m_waveformSummary;

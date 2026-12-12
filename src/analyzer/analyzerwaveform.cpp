@@ -56,7 +56,10 @@ bool AnalyzerWaveform::initialize(const AnalyzerTrack& track,
     }
 
     // If we don't need to calculate the waveform/wavesummary, skip.
-    if (!shouldAnalyze(track.getTrack())) {
+    // (This also loads a stored one.)
+    m_replaceStored = track.getOptions().waveformAgain;
+    if (!m_replaceStored &&
+            (!shouldAnalyze(track.getTrack()) || track.getOptions().levelsOnly)) {
         return false;
     }
 
@@ -290,11 +293,10 @@ bool AnalyzerWaveform::processSamples(const CSAMPLE* pIn, SINT count) {
             m_waveform->setCompletion(m_currentStride);
         }
 
-        if (strideBoundaryReached(m_stride.m_position, m_stride.m_averageLength)) {
-            VERIFY_OR_DEBUG_ASSERT(m_currentSummaryStride + ChannelCount <= m_waveformSummary->getDataSize()) {
-                qWarning() << "AnalyzerWaveform::process - current summary stride > waveform summary size";
-                return false;
-            }
+        // FLXXX3: with some track lengths rounding gives one point too many at the end. It is
+        // left out (the whole waveform was thrown away for it).
+        if (strideBoundaryReached(m_stride.m_position, m_stride.m_averageLength) &&
+                m_currentSummaryStride + ChannelCount <= m_waveformSummary->getDataSize()) {
             m_stride.averageStore(m_waveformSummaryData + m_currentSummaryStride);
             m_currentSummaryStride += ChannelCount;
             m_waveformSummary->setCompletion(m_currentSummaryStride);
@@ -352,6 +354,9 @@ void AnalyzerWaveform::storeResults(TrackPointer pTrack) {
     // waveforms (i.e. if the config setting was disabled in a previous scan)
     // and then it is not called. The other analyzers have signals which control
     // the update of their data.
+    if (m_replaceStored) {
+        m_analysisDao.deleteAnalysesForTrack(pTrack->getId());
+    }
     m_analysisDao.saveTrackAnalyses(
             pTrack->getId(),
             m_waveform,

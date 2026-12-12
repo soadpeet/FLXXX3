@@ -1,3 +1,4 @@
+#include "track/keyutils.h"
 #include "util/flxstartmark.h"
 #include "qml/qmlpcsyncproxy.h"
 
@@ -2199,6 +2200,16 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         }
         QVariantMap track = tracks.at(index).toObject().toVariantMap();
         track.remove(QStringLiteral("cues"));
+        if (serverAvailable()) {
+            const double ownBpm = track.value(QStringLiteral("ownBpm")).toDouble();
+            const QString ownKey = track.value(QStringLiteral("ownKey")).toString();
+            if (ownBpm > 0) {
+                track.insert(QStringLiteral("bpm"), ownBpm);
+            }
+            if (!ownKey.isEmpty()) {
+                track.insert(QStringLiteral("key"), ownKey);
+            }
+        }
         const QVariantMap match = m_matches.value(id);
         track.insert(QStringLiteral("url"), match.value(QStringLiteral("url")).toString());
         track.insert(QStringLiteral("match"),
@@ -2241,6 +2252,14 @@ qint64 QmlPcSyncProxy::musicFoldersStamp() const {
             query.value(2).toLongLong();
 }
 
+void QmlPcSyncProxy::refreshAnalysis() {
+    if (!serverAvailable() || m_library.isEmpty()) {
+        return;
+    }
+    m_foldersStamp = -1;
+    loadLocalCollection();
+}
+
 void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
     m_outside = 0;
     m_own = 0;
@@ -2278,6 +2297,33 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             readJsonFile(settingsFile(kHiddenFilesFile)).value(QStringLiteral("files")).toArray()) {
         hidden.insert(value.toString());
     }
+    // Tracks FLXXX3 analysed itself (its waveform is stored): BPM and key.
+    QHash<QString, QPair<double, QString>> analysed;
+    {
+        QSqlQuery query(database);
+        query.setForwardOnly(true);
+        if (query.exec(QStringLiteral(
+                    "SELECT track_locations.location, library.bpm, library.key FROM library "
+                    "JOIN track_locations ON library.location = track_locations.id "
+                    "WHERE library.id IN (SELECT track_id FROM track_analysis WHERE type = 1)"))) {
+            while (query.next()) {
+                analysed.insert(RekordboxFeature::localKey(query.value(0).toString()),
+                        {query.value(1).toDouble(), query.value(2).toString()});
+            }
+        }
+    }
+    // Analysed again or moved by hand in FLXXX3.
+    const auto knownOwnGrids = RekordboxFeature::tracksWithOwnGrid();
+    const QSet<QString> ownGrids = knownOwnGrids.value_or(QSet<QString>());
+    const QHash<QString, RekordboxFeature::Reanalysed> reanalysed =
+            RekordboxFeature::reanalysedTracks(settingsFile(kImportStampsFile), knownOwnGrids);
+    // A key FLXXX3 found itself ("G#m") as rekordbox writes it ("1A").
+    auto keyText = [](const QString& text) {
+        const auto key = KeyUtils::guessKeyFromText(text);
+        return key == mixxx::track::io::key::INVALID
+                ? text
+                : KeyUtils::keyToString(key, KeyUtils::KeyNotation::Lancelot);
+    };
     // rekordbox colours 1..8 (Pink, Red, Orange, Yellow, Green, Aqua, Blue, Purple).
     static const int kColors[] = {
             0xf870f8, 0xf02828, 0xff8c00, 0xf0dc00, 0x30d040, 0x20d0d0, 0x3070ff, 0x9640e0};
@@ -2325,6 +2371,32 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
                     cue.at(4).toInt()});
         }
         local.insert(key, entry);
+        // Shown in the lists of this computer (playlistTracks()), not sent to the phone.
+        if (ownGrids.contains(entry.contentId)) {
+            track.insert(QStringLiteral("ownGrid"), true);
+            tracks[i] = track;
+        }
+        const auto again = reanalysed.constFind(entry.contentId);
+        if (again != reanalysed.constEnd()) {
+            track.insert(QStringLiteral("ownBpm"), again->bpm);
+            track.insert(QStringLiteral("ownKey"), again->keyText);
+            tracks[i] = track;
+        }
+        // Neither rekordbox nor FLXXX3 analysed it.
+        if (entry.anlzPath.isEmpty() || !QFileInfo::exists(entry.anlzPath)) {
+            const auto own = analysed.constFind(key);
+            if (own == analysed.constEnd()) {
+                track.insert(QStringLiteral("unanalysed"), true);
+            } else {
+                if (track.value(QStringLiteral("bpm")).toDouble() <= 0) {
+                    track.insert(QStringLiteral("bpm"), own->first);
+                }
+                if (entry.keyText.isEmpty()) {
+                    track.insert(QStringLiteral("key"), keyText(own->second));
+                }
+            }
+            tracks[i] = track;
+        }
     }
     RekordboxFeature::setLocalTracks(std::move(local), settingsFile(kImportStampsFile));
 
@@ -2355,7 +2427,7 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             track.insert(QStringLiteral("duration"),
                     static_cast<qint64>(std::lround(query.value(5).toDouble())));
             track.insert(QStringLiteral("bpm"), query.value(6).toDouble());
-            track.insert(QStringLiteral("key"), query.value(7).toString());
+            track.insert(QStringLiteral("key"), keyText(query.value(7).toString()));
             track.insert(QStringLiteral("rating"), std::clamp(query.value(8).toInt(), 0, 5));
             track.insert(QStringLiteral("comment"), query.value(9).toString());
             track.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
@@ -2364,6 +2436,9 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             track.insert(QStringLiteral("year"), yearOf(query.value(12).toString()));
             track.insert(QStringLiteral("created"), createdText(path));
             track.insert(QStringLiteral("own"), true);
+            if (!analysed.contains(RekordboxFeature::localKey(path))) {
+                track.insert(QStringLiteral("unanalysed"), true);
+            }
             tracks.append(track);
             ++m_own;
         }
@@ -3008,6 +3083,19 @@ void QmlPcSyncProxy::saveFolderRules(const QVariantMap& setup) {
 namespace {
 
 // Does a track fit a condition? A condition without a value fits nothing.
+// BPM and key as the lists show them (analysed again in FLXXX3).
+QJsonObject withOwnValues(QJsonObject track) {
+    const double bpm = track.value(QStringLiteral("ownBpm")).toDouble();
+    const QString key = track.value(QStringLiteral("ownKey")).toString();
+    if (bpm > 0) {
+        track.insert(QStringLiteral("bpm"), bpm);
+    }
+    if (!key.isEmpty()) {
+        track.insert(QStringLiteral("key"), key);
+    }
+    return track;
+}
+
 bool conditionFits(const QVariantMap& condition, const QJsonObject& track) {
     const QString field = condition.value(QStringLiteral("field")).toString();
     const QString op = condition.value(QStringLiteral("op")).toString();
@@ -3147,7 +3235,7 @@ QVariantMap QmlPcSyncProxy::folderPlan(const QVariantMap& setup) const {
     QSet<QString> targets;
     int unmatched = 0;
     for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
-        const QJsonObject track = value.toObject();
+        const QJsonObject track = withOwnValues(value.toObject());
         const QString id = track.value(QStringLiteral("id")).toString();
         const QString path = QDir::cleanPath(QDir::fromNativeSeparators(
                 track.value(QStringLiteral("path")).toString()));

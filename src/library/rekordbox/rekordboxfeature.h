@@ -26,6 +26,7 @@
 
 #include <QFuture>
 #include <functional>
+#include <optional>
 #include <QHash>
 #include <QVariant>
 #include <QFutureWatcher>
@@ -119,6 +120,27 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// Files were moved (old -> new location): what the import took over counts for the new one.
     static void moveLocalStamps(const QList<QPair<QString, QString>>& moves);
     static void importDataForTrack(const TrackPointer& pTrack);
+    /// A track analysed again in FLXXX3 (PREPARATION): its BPM and key of FLXXX3 are shown in
+    /// place of those of rekordbox, its beat grid is in flxxx3.db.
+    struct Reanalysed {
+        double bpm = 0.0;
+        QString keyText;
+    };
+    /// By the id of the track in rekordbox. `stampFile`: as for setLocalTracks(). `ownGrids`:
+    /// from tracksWithOwnGrid(); the others were analysed again by rekordbox since, its values
+    /// count for them.
+    static QHash<QString, Reanalysed> reanalysedTracks(
+            const QString& stampFile, const std::optional<QSet<QString>>& ownGrids);
+    /// Tracks with a beat grid of FLXXX3 (analysed again or changed by hand); nothing when
+    /// flxxx3.db cannot be read.
+    static std::optional<QSet<QString>> tracksWithOwnGrid();
+    /// Rekordbox knows this file and has an analysis of it.
+    static bool hasLocalAnalysis(const QString& location);
+    /// `pTrack` was just analysed again: kept for the next time (nothing to do for a track
+    /// rekordbox does not know).
+    static void keepReanalysed(const TrackPointer& pTrack);
+    /// Beat grid, BPM and key of rekordbox again (the cues are the same in both).
+    static bool restoreLocalAnalysis(const TrackPointer& pTrack);
     /// FLXXX3 sync, computer: the waveforms of rekordbox of a track (its id in rekordbox) for
     /// the phone, only the sections the waveform needs. Empty: rekordbox has none. `pStamp`:
     /// changes when rekordbox analyses the track again.

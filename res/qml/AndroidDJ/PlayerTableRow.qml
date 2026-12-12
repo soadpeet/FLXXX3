@@ -69,6 +69,18 @@ Item {
         width: row.cols.num
         x: row.cols.numX
     }
+    // Not analysed yet (PREPARATION mode: "Analyse").
+    Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        color: "transparent"
+        border.color: "#ff9a3c"
+        border.width: Math.max(1, Math.round(height * 0.2))
+        height: Math.round(row.player.u * 0.45)
+        radius: height / 2
+        visible: !row.header && row.here && row.player.prep && !!row.info.unanalysed
+        width: height
+        x: row.cols.numX + Math.round(row.player.u * 0.15)
+    }
     Cell {
         column: "title"
         color: row.sortedBy("title") ? row.player.accent : row.mainColor

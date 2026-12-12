@@ -4165,6 +4165,8 @@ if(QML)
   # FLXXX3 PLAYER mode: stars and comments given in FLXXX3.
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlpcsyncproxy.cpp)
+  # FLXXX3 PREPARATION mode: the analysis of one or many tracks.
+  target_sources(mixxx-qml-lib PRIVATE src/qml/qmlanalysisproxy.cpp)
   # FLXXX3's own library database (flxxx3.db), next to master.db and the Mixxx library.
   target_sources(mixxx-lib PRIVATE src/library/flxxx3/flxxx3db.cpp)
   # UTILITY > STREAM OUTPUT: second output of the set for OBS (Windows: WASAPI, own thread).

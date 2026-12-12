@@ -49,7 +49,7 @@ bool AnalyzerKey::initialize(const AnalyzerTrack& track,
         mixxx::audio::SampleRate sampleRate,
         mixxx::audio::ChannelCount channelCount,
         SINT frameLength) {
-    if (frameLength <= 0) {
+    if (frameLength <= 0 || track.getOptions().levelsOnly) {
         return false;
     }
 
@@ -92,7 +92,7 @@ bool AnalyzerKey::initialize(const AnalyzerTrack& track,
     m_currentFrame = 0;
 
     // if we can't load a stored track reanalyze it
-    bool bShouldAnalyze = shouldAnalyze(track.getTrack());
+    bool bShouldAnalyze = track.getOptions().again || shouldAnalyze(track.getTrack());
 
     DEBUG_ASSERT(!m_pPlugin);
     if (bShouldAnalyze) {

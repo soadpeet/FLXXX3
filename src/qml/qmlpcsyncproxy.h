@@ -163,6 +163,8 @@ class QmlPcSyncProxy : public QObject {
     /// music player). The tracks play from their paths when the files are there. Reads the
     /// file again only when it changed since the last time.
     Q_INVOKABLE void loadLocalCollection();
+    /// Computer: tracks were analysed, the list is read again.
+    Q_INVOKABLE void refreshAnalysis();
 
     // ---- phone (client) ----
     bool paired() const {

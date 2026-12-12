@@ -46,7 +46,7 @@ bool AnalyzerSilence::initialize(const AnalyzerTrack& track,
     Q_UNUSED(sampleRate);
     Q_UNUSED(frameLength);
 
-    if (!shouldAnalyze(track.getTrack())) {
+    if (track.getOptions().storedOnly || !shouldAnalyze(track.getTrack())) {
         return false;
     }
 

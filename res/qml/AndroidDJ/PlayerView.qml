@@ -1359,7 +1359,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened || folderSort.opened
+        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
@@ -1660,6 +1660,75 @@ Rectangle {
 
     // ---- computer: drag a track from the library onto the player bar ----
     property string selectedUrl: ""
+    // Computer, PREPARATION: several tracks (Ctrl / Shift + click, Ctrl + A), file URLs.
+    readonly property bool multiSelect: root.desktop && root.prep
+    property var selection: ({})
+    readonly property int selectedCount: Object.keys(root.selection).length
+    function selectRow(index, extend, keep) {
+        const list = root.simpleList;
+        if (!list[index] || list[index].url === "")
+            return;
+        const url = list[index].url;
+        const from = extend ? list.findIndex(t => t.url === root.selectedUrl) : -1;
+        const chosen = keep ? Object.assign({}, root.selection) : {};
+        // The row clicked before (it was the only one) belongs to it.
+        if (keep && root.selectedCount === 0 && root.selectedUrl !== "" && list.some(t => t.url === root.selectedUrl))
+            chosen[root.selectedUrl] = true;
+        if (from >= 0) {
+            for (let i = Math.min(from, index); i <= Math.max(from, index); i++) {
+                if (list[i].url !== "")
+                    chosen[list[i].url] = true;
+            }
+            root.selection = chosen;
+            return;
+        }
+        if (keep && chosen[url])
+            delete chosen[url];
+        else
+            chosen[url] = true;
+        root.selection = chosen;
+        root.selectedUrl = url;
+    }
+    function selectAllRows() {
+        const chosen = {};
+        for (const t of root.simpleList) {
+            if (t.url !== "")
+                chosen[t.url] = true;
+        }
+        root.selection = chosen;
+    }
+    function clearSelection() {
+        if (root.selectedCount > 0)
+            root.selection = {};
+    }
+    onMultiSelectChanged: root.clearSelection()
+    // Another list: what cannot be seen is not selected.
+    readonly property string listKey: root.tab + "|" + root.pcPlaylist + "|" + root.pcValue + "|" + (root.searchOpen ? root.pcSearch : "")
+    onListKeyChanged: root.clearSelection()
+
+    // ---- computer, PREPARATION: the analysis ----
+    // The tracks of the library and of the open playlist neither rekordbox nor FLXXX3 analysed.
+    readonly property var unanalysedUrls: {
+        if (!root.multiSelect || !root.pcSource)
+            return [];
+        const urls = {};
+        for (const t of root.pcAll.concat(root.pcTracks)) {
+            if (t.unanalysed && t.url !== "")
+                urls[t.url] = true;
+        }
+        return Object.keys(urls);
+    }
+    readonly property var selectedUnanalysed: root.unanalysedUrls.filter(u => !!root.selection[u])
+    Shortcut {
+        enabled: root.multiSelect && root.pcSource && root.visible && !root.popupOpen && !searchField.activeFocus
+        sequence: "Ctrl+A"
+        onActivated: root.selectAllRows()
+    }
+    Shortcut {
+        enabled: root.multiSelect && root.selectedCount > 0 && root.visible && !root.popupOpen && !root.searchOpen
+        sequence: "Esc"
+        onActivated: root.clearSelection()
+    }
     property bool dragging: false
     property bool dragOverBar: false
     property string dragLabel: ""
@@ -2221,6 +2290,76 @@ Rectangle {
                 right: parent.right
                 rightMargin: Math.round(root.u * 0.8)
                 verticalCenter: parent.verticalCenter
+            }
+
+            // PREPARATION: how many tracks are not analysed, "Analyse" for all or the chosen
+            // ones; while it runs how far it is and "Stop".
+            Row {
+                id: analysisRow
+
+                readonly property bool busy: Mixxx.Analysis.running
+                readonly property int chosen: root.selectedUnanalysed.length
+                readonly property int open: root.unanalysedUrls.length
+                readonly property int failed: Mixxx.Analysis.failed.length
+
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Math.round(root.u * 0.6)
+                visible: root.multiSelect && root.pcSource && (busy || open > 0)
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.round(root.u * 0.2)
+
+                    Text {
+                        color: root.textDim
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        text: analysisRow.busy ? "Analysing " + Mixxx.Analysis.current + " of " + Mixxx.Analysis.total
+                            : analysisRow.open + " not analysed" + (analysisRow.failed > 0 ? " (" + analysisRow.failed + " unreadable)" : "")
+                    }
+                    Rectangle {
+                        color: "#3a3a44"
+                        height: Math.max(3, Math.round(root.u * 0.2))
+                        radius: height / 2
+                        visible: analysisRow.busy
+                        width: Math.round(root.u * 9)
+
+                        Rectangle {
+                            color: root.accent
+                            height: parent.height
+                            radius: height / 2
+                            width: parent.width * Mixxx.Analysis.progress
+                        }
+                    }
+                }
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: analysisTap.pressed ? Qt.darker(root.accent, 1.2) : analysisRow.busy ? root.card : root.accent
+                    height: Math.round(root.u * 1.7)
+                    radius: height / 2
+                    width: analysisText.implicitWidth + Math.round(root.u * 1.6)
+
+                    Text {
+                        id: analysisText
+
+                        anchors.centerIn: parent
+                        color: analysisRow.busy ? root.textMain : "#111111"
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        font.weight: Font.DemiBold
+                        text: analysisRow.busy ? "Stop" : analysisRow.chosen > 0 ? "Analyse " + analysisRow.chosen + " selected" : "Analyse all"
+                    }
+                    MouseArea {
+                        id: analysisTap
+
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (analysisRow.busy)
+                                Mixxx.Analysis.stop();
+                            else
+                                Mixxx.Analysis.analyze(analysisRow.chosen > 0 ? root.selectedUnanalysed : root.unanalysedUrls);
+                        }
+                    }
+                }
             }
 
             // WLAN SYNC: "Connect phone" on the computer, "Connect to PC" on the phone.
@@ -3362,7 +3501,7 @@ Rectangle {
             // While the order is changed (and in the history): the row.
             readonly property int number: root.reorderMode || !modelData.number ? index + 1 : modelData.number
             readonly property bool isCurrent: here && root.current && root.current.url === modelData.url
-            readonly property bool selected: root.desktop && here && root.selectedUrl !== "" && root.selectedUrl === modelData.url
+            readonly property bool selected: root.desktop && here && (root.selectedCount > 0 ? !!root.selection[modelData.url] : root.selectedUrl !== "" && root.selectedUrl === modelData.url)
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
                 [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
                  // Sorted by a date: the date is shown.
@@ -3489,8 +3628,11 @@ Rectangle {
             TapHandler {
                 id: pcTap
 
+                // PREPARATION: Ctrl / Shift choose several (below).
+                acceptedModifiers: root.multiSelect ? Qt.NoModifier : Qt.KeyboardModifierMask
                 enabled: pcRow.here && !root.reorderMode
                 onTapped: {
+                    root.clearSelection();
                     if (root.desktop)
                         root.selectedUrl = pcRow.modelData.url;
                     else if (pcRow.isCurrent)
@@ -3507,6 +3649,16 @@ Rectangle {
                         root.playPc(pcRow.index);
                 }
                 onLongPressed: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
+            }
+            TapHandler {
+                acceptedModifiers: Qt.ControlModifier
+                enabled: root.multiSelect && pcRow.here && !root.reorderMode
+                onTapped: root.selectRow(pcRow.index, false, true)
+            }
+            TapHandler {
+                acceptedModifiers: Qt.ShiftModifier
+                enabled: root.multiSelect && pcRow.here && !root.reorderMode
+                onTapped: root.selectRow(pcRow.index, true, false)
             }
             Component.onDestruction: {
                 if (pcDrag.active || pcHandleArea.pressed)
@@ -5676,6 +5828,17 @@ Rectangle {
 
         property var info: ({})
         property string url: ""
+        // PREPARATION: the tracks the menu is for (the chosen ones when opened on one of them).
+        readonly property var targets: {
+            if (!root.multiSelect || !trackMenu.opened)
+                return [];
+            if (!root.selection[trackMenu.url])
+                return [trackMenu.info];
+            return root.simpleList.filter(t => t.url !== "" && !!root.selection[t.url]);
+        }
+        readonly property var analysedUrls: targets.filter(t => !t.unanalysed && t.match !== undefined).map(t => trackMenu.targets.length === 1 ? trackMenu.url : t.url)
+        // With a beat grid of FLXXX3 in place of the one of rekordbox.
+        readonly property var ownGridUrls: targets.filter(t => !!t.ownGrid && !t.unanalysed).map(t => trackMenu.targets.length === 1 ? trackMenu.url : t.url)
         readonly property string rekordboxId: trackMenu.opened ? root.rekordboxIdOf(Object.assign({}, info, { url: url })) : ""
 
         // Computer: where it was clicked (-1: in the middle).
@@ -5745,6 +5908,41 @@ Rectangle {
                 onClicked: {
                     trackMenu.close();
                     root.queueTrack(trackMenu.info, trackMenu.url, false);
+                }
+            }
+            // PREPARATION: the chosen tracks when the menu was opened on one of them.
+            MenuRow {
+                readonly property var urls: {
+                    if (!root.multiSelect)
+                        return [];
+                    const wanted = root.selection[trackMenu.url] ? Object.keys(root.selection) : [trackMenu.url];
+                    return wanted.filter(u => root.unanalysedUrls.indexOf(u) >= 0);
+                }
+
+                text: urls.length > 1 ? "Analyse " + urls.length + " tracks" : "Analyse"
+                visible: urls.length > 0
+                onClicked: {
+                    const list = urls;
+                    trackMenu.close();
+                    Mixxx.Analysis.analyze(list);
+                }
+            }
+            MenuRow {
+                text: trackMenu.analysedUrls.length > 1 ? "Analyse " + trackMenu.analysedUrls.length + " tracks again …" : "Analyse again …"
+                visible: trackMenu.analysedUrls.length > 0 && !Mixxx.Analysis.running
+                onClicked: {
+                    const list = trackMenu.analysedUrls;
+                    trackMenu.close();
+                    againDialog.ask(list, false);
+                }
+            }
+            MenuRow {
+                text: trackMenu.ownGridUrls.length > 1 ? "Back to rekordbox (" + trackMenu.ownGridUrls.length + ") …" : "Back to rekordbox …"
+                visible: trackMenu.ownGridUrls.length > 0 && !Mixxx.Analysis.running
+                onClicked: {
+                    const list = trackMenu.ownGridUrls;
+                    trackMenu.close();
+                    againDialog.ask(list, true);
                 }
             }
             MenuRow {
@@ -6337,6 +6535,88 @@ Rectangle {
                         Mixxx.PcSync.deleteTracks(rbDeleteDialog.tracks.map(t => t.id));
                         rbDeleteDialog.close();
                         root.refreshCheck();
+                    }
+                }
+            }
+        }
+    }
+
+    // PREPARATION: analyse again, or the beat grid of rekordbox again: asked before, the grid
+    // that is there now is replaced.
+    Popup {
+        id: againDialog
+        // ESC closes it.
+        focus: true
+
+        property var urls: []
+        property bool back: false
+        readonly property string what: urls.length === 1 ? "this track" : "these " + urls.length + " tracks"
+
+        function ask(list, toRekordbox) {
+            urls = list || [];
+            back = toRekordbox;
+            if (urls.length > 0)
+                open();
+        }
+
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 28)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.1)
+                font.weight: Font.DemiBold
+                text: againDialog.back ? "Back to the beat grid of rekordbox?" : "Analyse " + againDialog.what + " again?"
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.8)
+                text: againDialog.back
+                    ? "Beat grid, BPM and key of " + againDialog.what + " come from rekordbox again. The ones of FLXXX3 are lost, also a grid you moved by hand.\nCues, stars and comments stay."
+                    : "FLXXX3 calculates beat grid, BPM and key new. They replace the present ones in FLXXX3, also a grid you moved by hand.\nCues, stars and comments stay, rekordbox is not changed."
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: againDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: againDialog.back ? "Back to rekordbox" : "Analyse again"
+                    onClicked: {
+                        const list = againDialog.urls;
+                        againDialog.close();
+                        if (againDialog.back)
+                            Mixxx.Analysis.backToRekordbox(list);
+                        else
+                            Mixxx.Analysis.analyze(list, true);
                     }
                 }
             }

@@ -177,6 +177,13 @@ void AnalyzerThread::doRun() {
                 for (auto&& analyzer : m_analyzers) {
                     analyzer.cancel();
                 }
+                // FLXXX3: the track keeps no half waveform, it would count as analysed.
+                const TrackPointer& pTrack = m_currentTrack->getTrack();
+                const ConstWaveformPointer pWaveform = pTrack->getWaveform();
+                if (pWaveform && pWaveform->getCompletion() < pWaveform->getDataSize()) {
+                    pTrack->setWaveform(ConstWaveformPointer());
+                    pTrack->setWaveformSummary(ConstWaveformPointer());
+                }
                 emitDoneProgress(kAnalyzerProgressUnknown);
             }
         } else {
