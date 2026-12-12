@@ -23,6 +23,10 @@ namespace qml {
 /// Changes (JSON objects, "op"):
 ///   { op: "add",    playlist, track }           track into a playlist (at the end)
 ///   { op: "remove", playlist, track }           track out of a playlist
+///   { op: "moveTrack", playlist, track, nth, before, beforeNth }
+///                                               another place in the playlist: before the
+///                                               track `before` ("": at the end); nth: which
+///                                               one if a track is in it more than once
 ///   { op: "create", id, parent, name, folder }  new playlist / folder; `id` is a temporary
 ///                                               id ("new-…") that later changes may use;
 ///                                               parent "" or "root": top level
@@ -36,7 +40,7 @@ class RekordboxMasterDb {
     static QString backupRoot();
     /// rekordbox.exe is running (then master.db must not be written).
     static bool rekordboxRunning();
-    /// The time of the newest change of the files (master.db and its -wal).
+    /// Another value whenever the files (master.db and its -wal) have changed.
     static qint64 changeStamp(const QString& dbPath);
 
     /// Tracks and playlists in the form rekordbox.xml gives them to the sync:

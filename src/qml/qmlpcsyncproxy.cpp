@@ -220,6 +220,35 @@ bool containsPlaylist(const QJsonObject& node, const QString& id) {
     return false;
 }
 
+/// When the file was created on this device ("" if it is not there), as the file manager shows it.
+QString createdText(const QString& path) {
+    const QFileInfo info(path);
+    QDateTime time = info.birthTime();
+    if (!time.isValid()) {
+        time = info.lastModified(); // file systems without a creation time (Android)
+    }
+    return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss")) : QString();
+}
+
+/// "2026-05-01" or "2026" as a number (0: unknown).
+int yearOf(const QString& text) {
+    return text.left(4).toInt();
+}
+
+/// The place of the `nth` entry with this id in the tracks of a playlist (-1: not there).
+int indexOfTrack(const QJsonArray& tracks, const QString& id, int nth) {
+    int last = -1;
+    for (int i = 0; i < tracks.size(); ++i) {
+        if (tracks.at(i).toString() == id) {
+            last = i;
+            if (nth-- <= 0) {
+                break;
+            }
+        }
+    }
+    return last;
+}
+
 QString localFile(const QString& url) {
     const QUrl parsed(url);
     QString path = parsed.isLocalFile() ? parsed.toLocalFile() : url;
@@ -1947,7 +1976,8 @@ void QmlPcSyncProxy::match() {
         if (query.exec(QStringLiteral(
                     "SELECT library.artist, library.title, library.duration, "
                     "track_locations.location, library.album, library.genre, library.bpm, "
-                    "library.key, library.rating, library.comment FROM library JOIN "
+                    "library.key, library.rating, library.comment, library.datetime_added, "
+                    "library.year FROM library JOIN "
                     "track_locations ON library.location = track_locations.id "
                     "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
                     "AND COALESCE(track_locations.fs_deleted, 0) = 0"))) {
@@ -1976,6 +2006,9 @@ void QmlPcSyncProxy::match() {
                 track.insert(QStringLiteral("comment"), query.value(9).toString());
                 track.insert(QStringLiteral("path"), path);
                 track.insert(QStringLiteral("file"), QFileInfo(path).fileName());
+                track.insert(QStringLiteral("added"), query.value(10).toString());
+                track.insert(QStringLiteral("year"), yearOf(query.value(11).toString()));
+                track.insert(QStringLiteral("created"), createdText(path));
                 track.insert(QStringLiteral("own"), true);
                 track.insert(QStringLiteral("phone"), true);
                 folderFiles.append(track);
@@ -2252,6 +2285,8 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
         }
         const QString key = RekordboxFeature::localKey(path);
         known.insert(key);
+        track.insert(QStringLiteral("created"), createdText(path));
+        tracks[i] = track;
         if (!inFolders(key)) {
             track.insert(QStringLiteral("outside"), true);
             tracks[i] = track;
@@ -2289,7 +2324,8 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
     if (query.exec(QStringLiteral(
                 "SELECT library.id, library.title, library.artist, library.album, "
                 "library.genre, library.duration, library.bpm, library.key, library.rating, "
-                "library.comment, track_locations.location FROM library JOIN track_locations "
+                "library.comment, track_locations.location, library.datetime_added, "
+                "library.year FROM library JOIN track_locations "
                 "ON library.location = track_locations.id "
                 "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
                 "AND COALESCE(track_locations.fs_deleted, 0) = 0"))) {
@@ -2314,6 +2350,9 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             track.insert(QStringLiteral("comment"), query.value(9).toString());
             track.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
             track.insert(QStringLiteral("file"), QFileInfo(path).fileName());
+            track.insert(QStringLiteral("added"), query.value(11).toString());
+            track.insert(QStringLiteral("year"), yearOf(query.value(12).toString()));
+            track.insert(QStringLiteral("created"), createdText(path));
             track.insert(QStringLiteral("own"), true);
             tracks.append(track);
             ++m_own;
@@ -2411,6 +2450,11 @@ QString QmlPcSyncProxy::describeChange(const QJsonObject& change) const {
                 trackOf(change.value(QStringLiteral("track")).toString()) +
                 QStringLiteral(" from ") + nameOf(playlist);
     }
+    if (op == QLatin1String("moveTrack")) {
+        return QStringLiteral("Move ") +
+                trackOf(change.value(QStringLiteral("track")).toString()) +
+                QStringLiteral(" in ") + nameOf(playlist);
+    }
     if (op == QLatin1String("create")) {
         const QString parent = change.value(QStringLiteral("parent")).toString();
         return (change.value(QStringLiteral("folder")).toBool() ? QStringLiteral("New folder \"")
@@ -2465,9 +2509,11 @@ int QmlPcSyncProxy::changesWeight() const {
     int weight = 0;
     for (const QJsonValue& value : m_changes) {
         const QJsonObject change = value.toObject();
-        // Stars / comments / texts: no confirmation (master.db is backed up before writing).
+        // Stars / comments / texts and the order of a playlist (nothing gets lost): no
+        // confirmation (master.db is backed up before writing).
         const QString op = change.value(QStringLiteral("op")).toString();
-        if (op == QLatin1String("field") || op == QLatin1String("cues")) {
+        if (op == QLatin1String("field") || op == QLatin1String("cues") ||
+                op == QLatin1String("moveTrack")) {
             continue;
         }
         weight += 1;
@@ -3043,6 +3089,54 @@ bool QmlPcSyncProxy::removeFromPlaylist(const QString& playlistId, const QString
     return true;
 }
 
+void QmlPcSyncProxy::moveTracksInPlaylist(const QString& playlistId, const QVariantList& moves) {
+    const auto before = m_changes.size();
+    m_collectChanges = true;
+    for (const QVariant& value : moves) {
+        const QVariantMap move = value.toMap();
+        moveInPlaylist(playlistId,
+                move.value(QStringLiteral("track")).toString(),
+                move.value(QStringLiteral("nth")).toInt(),
+                move.value(QStringLiteral("before")).toString(),
+                move.value(QStringLiteral("beforeNth")).toInt());
+    }
+    m_collectChanges = false;
+    if (m_changes.size() != before) {
+        changesAdded();
+    }
+}
+
+bool QmlPcSyncProxy::isPlaylist(const QString& playlistId) const {
+    QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+    bool normal = false;
+    editPlaylistNode(playlists, resolvePlaylistId(playlistId), [&](QJsonArray& nodes, int index) {
+        normal = !nodes.at(index).toObject().value(QStringLiteral("folder")).toBool();
+    });
+    return normal;
+}
+
+bool QmlPcSyncProxy::moveInPlaylist(const QString& playlistId,
+        const QString& trackId,
+        int nth,
+        const QString& beforeId,
+        int beforeNth) {
+    // Tracks rekordbox does not know yet have no place of their own in its playlists: they
+    // stay at the end until it knows them.
+    const auto unknown = [](const QString& id) {
+        return id.startsWith(QLatin1String("fx:")) || id.startsWith(QLatin1String("ph:"));
+    };
+    if (!playlistsEditable() || playlistId.isEmpty() || trackId.isEmpty() || unknown(trackId)) {
+        return false;
+    }
+    addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("moveTrack")},
+            {QStringLiteral("playlist"), resolvePlaylistId(playlistId)},
+            {QStringLiteral("track"), trackId},
+            {QStringLiteral("nth"), nth},
+            {QStringLiteral("before"), unknown(beforeId) ? QString() : beforeId},
+            {QStringLiteral("beforeNth"), beforeNth}});
+    return true;
+}
+
 QString QmlPcSyncProxy::createPlaylist(const QString& parentId, const QString& name, bool folder) {
     if (!playlistsEditable() || name.trimmed().isEmpty()) {
         return QString();
@@ -3107,7 +3201,14 @@ void QmlPcSyncProxy::addChange(QJsonObject change) {
     m_changes.append(change);
     if (serverAvailable()) {
         m_seenUids.append(change.value(QStringLiteral("uid")).toString());
-    } else {
+    }
+    if (!m_collectChanges) {
+        changesAdded();
+    }
+}
+
+void QmlPcSyncProxy::changesAdded() {
+    if (!serverAvailable()) {
         saveLibrary();
     }
     saveChanges();
@@ -3218,6 +3319,38 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
                     return;
                 }
             }
+            changed = true;
+            node.insert(QStringLiteral("tracks"), tracks);
+            nodes[index] = node;
+        };
+        if (!editPlaylistNode(playlists, playlist, edit) && resolved != playlist) {
+            editPlaylistNode(playlists, resolved, edit);
+        }
+    } else if (op == QLatin1String("moveTrack")) {
+        const QString track = change.value(QStringLiteral("track")).toString();
+        const QString before = change.value(QStringLiteral("before")).toString();
+        auto edit = [&](QJsonArray& nodes, int index) {
+            QJsonObject node = nodes.at(index).toObject();
+            QJsonArray tracks = node.value(QStringLiteral("tracks")).toArray();
+            const int from = indexOfTrack(tracks, track, change.value(QStringLiteral("nth")).toInt());
+            if (node.value(QStringLiteral("folder")).toBool() || from < 0) {
+                return;
+            }
+            int to = before.isEmpty()
+                    ? -1
+                    : indexOfTrack(tracks, before, change.value(QStringLiteral("beforeNth")).toInt());
+            if (to < 0) {
+                // The end: before the tracks rekordbox does not know yet (they are put there).
+                to = static_cast<int>(tracks.size());
+                while (to > 0 && tracks.at(to - 1).toString().startsWith(QLatin1String("fx:"))) {
+                    --to;
+                }
+            }
+            if (to == from || to == from + 1) {
+                return; // there already
+            }
+            tracks.removeAt(from);
+            tracks.insert(to > from ? to - 1 : to, track);
             changed = true;
             node.insert(QStringLiteral("tracks"), tracks);
             nodes[index] = node;

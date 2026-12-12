@@ -267,6 +267,17 @@ class QmlPcSyncProxy : public QObject {
     /// is closed, from the phone when it is connected to the computer.
     Q_INVOKABLE bool addToPlaylist(const QString& playlistId, const QString& trackId);
     Q_INVOKABLE bool removeFromPlaylist(const QString& playlistId, const QString& trackId);
+    /// Order of a playlist: the track to the place before `beforeId` ("": to the end). `nth` /
+    /// `beforeNth`: which one, when a track is in the playlist more than once (0: the first).
+    Q_INVOKABLE bool moveInPlaylist(const QString& playlistId,
+            const QString& trackId,
+            int nth,
+            const QString& beforeId,
+            int beforeNth);
+    /// Several of them, one after the other: { track, nth, before, beforeNth }.
+    Q_INVOKABLE void moveTracksInPlaylist(const QString& playlistId, const QVariantList& moves);
+    /// A normal playlist (not a folder)?
+    Q_INVOKABLE bool isPlaylist(const QString& playlistId) const;
     /// A new playlist or folder in `parentId` ("" top level); returns its (temporary) id.
     Q_INVOKABLE QString createPlaylist(
             const QString& parentId, const QString& name, bool folder);
@@ -297,7 +308,8 @@ class QmlPcSyncProxy : public QObject {
     /// The playlists of the computer as a tree: [{ id, name, path, folder, count, children }].
     Q_INVOKABLE QVariantList playlistTree() const;
     /// The tracks of a playlist (`path` from the tree) or of the whole collection ("").
-    /// Each: { id, title, artist, album, genre, duration, rating, comment, key, bpm, url
+    /// Each: { id, title, artist, album, genre, duration, rating, comment, key, bpm, year,
+    /// added (to the library), created (the file; both "yyyy-MM-dd…"), url
     /// (local file, empty if not found), match ("name", "tags", "ambiguous", "missing") }.
     Q_INVOKABLE QVariantList playlistTracks(const QString& path) const;
 
@@ -349,6 +361,8 @@ class QmlPcSyncProxy : public QObject {
 
     // playlist changes
     void addChange(QJsonObject change);
+    void changesAdded(); // after one or several new changes: saved, shown and sent
+    bool m_collectChanges = false; // several at once: changesAdded() only after the last one
     bool applyToLibrary(const QJsonObject& change);
     // Computer: the marked tracks into the playlists in memory; those rekordbox knows by now
     // come back as playlist changes.

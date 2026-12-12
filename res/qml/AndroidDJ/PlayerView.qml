@@ -52,7 +52,8 @@ Rectangle {
     readonly property var tableColumnChoices: [
         { id: "artist", t: "Artist" }, { id: "album", t: "Album" }, { id: "genre", t: "Genre" },
         { id: "year", t: "Year" }, { id: "bpm", t: "BPM" }, { id: "key", t: "Key" },
-        { id: "time", t: "Time" }, { id: "rating", t: "Rating" }, { id: "comment", t: "Comment" }]
+        { id: "time", t: "Time" }, { id: "rating", t: "Rating" }, { id: "added", t: "Date added" },
+        { id: "created", t: "Date created" }, { id: "comment", t: "Comment" }]
     property var tableCols: listSetting("player_table_cols", "artist,album,genre,bpm,key,time,rating")
     function toggleTableColumn(id) {
         const cols = root.tableCols.slice();
@@ -61,8 +62,95 @@ Rectangle {
             cols.splice(i, 1);
         else
             cols.push(id);
+        // A hidden column does not sort either (nothing would show why).
+        if (i >= 0 && root.sortColumn === id)
+            root.setSort("");
         root.tableCols = cols;
         Mixxx.Config.setAndroidSetting("player_table_cols", cols.join(","));
+    }
+    // Sorting. Phone: the button above the list (sortMenu). Computer: a click on a column name ("added:desc"; "" = the order of the list:
+    // artist and title, in a playlist its own order). The library keeps its sorting; a playlist
+    // starts in its own order each time it is opened.
+    readonly property bool inPlaylist: root.tab === "playlists" && !root.searchOpen
+    property string librarySort: Mixxx.Config.androidSetting("player_sort", "")
+    property string playlistSort: ""
+    onPcPlaylistChanged: {
+        root.playlistSort = "";
+        root.endReorder();
+    }
+    onTabChanged: root.endReorder()
+    onSearchOpenChanged: root.endReorder()
+    readonly property string sortState: root.inPlaylist ? root.playlistSort : root.librarySort
+    readonly property string sortColumn: root.sortState.split(":")[0]
+    readonly property bool sortDescending: root.sortState.endsWith(":desc")
+    function setSort(state) {
+        if (root.inPlaylist) {
+            root.playlistSort = state;
+        } else {
+            root.librarySort = state;
+            Mixxx.Config.setAndroidSetting("player_sort", state);
+        }
+        pcTrackView.positionViewAtBeginning();
+    }
+    // A click: up, down, back to the order of the list (dates, stars and years: newest / most
+    // first). "#" goes back at once.
+    function clickColumn(id) {
+        if (id === "num") {
+            root.setSort("");
+            return;
+        }
+        const first = ["added", "created", "rating", "year"].indexOf(id) >= 0 ? "desc" : "asc";
+        const second = first === "asc" ? "desc" : "asc";
+        if (root.sortColumn !== id)
+            root.setSort(id + ":" + first);
+        else if (root.sortState === id + ":" + first)
+            root.setSort(id + ":" + second);
+        else
+            root.setSort("");
+    }
+    function sortedTracks(list, state) {
+        const column = state.split(":")[0];
+        const down = state.endsWith(":desc");
+        const numbers = { year: "year", bpm: "bpm", time: "duration", rating: "rating" };
+        const dates = column === "added" || column === "created";
+        const rows = list.map((t, i) => {
+            // What was changed in FLXXX3. Not through fieldOf(): it would sort (and scroll to
+            // the top) again with every change of any track.
+            const n = t.url ? Mixxx.TrackNotes.note(t.url) : null;
+            let v;
+            if (numbers[column]) {
+                v = Number((column === "rating" && n && n.rating !== undefined ? n.rating : t[numbers[column]]) || 0);
+            } else if (column === "key") {
+                // "8A" before "10A".
+                v = root.keyTextOf(t);
+                const m = /^(\d+)(.*)$/.exec(v);
+                v = m ? m[1].padStart(2, "0") + m[2].toUpperCase() : v;
+            } else if (column === "comment") {
+                v = String((n && n.comment !== undefined ? n.comment : t.comment) || "");
+            } else {
+                v = String((n && n.fields && n.fields[column] !== undefined ? n.fields[column] : t[column]) || "").trim();
+            }
+            return { t: t, v: v, i: i };
+        });
+        rows.sort((a, b) => {
+            // Nothing in this column: always at the end.
+            if (!a.v !== !b.v)
+                return a.v ? -1 : 1;
+            let d = 0;
+            if (numbers[column])
+                d = a.v - b.v;
+            else if (dates || column === "key")
+                d = a.v < b.v ? -1 : (a.v > b.v ? 1 : 0);
+            else
+                d = a.v.localeCompare(b.v);
+            return d !== 0 ? (down ? -d : d) : a.i - b.i;
+        });
+        return rows.map(r => r.t);
+    }
+    // "2026-05-21…" as 21.05.2026.
+    function dateText(value) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ""));
+        return m ? m[3] + "." + m[2] + "." + m[1] : "";
     }
     // Size of the rows in the library (the three "A" next to the search): their height and text.
     property string rowSize: Mixxx.Config.androidSetting("player_row_size", "m")
@@ -78,8 +166,8 @@ Rectangle {
     // ---- computer: the columns of the track table ----
     // Every column has its own width (in row units, the user drags it in the header); the last
     // column shown takes the rest of the row. Too narrow a window: all get narrower alike.
-    readonly property var columnOrder: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "comment"]
-    readonly property var columnDefaults: ({ title: 16, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, comment: 12 })
+    readonly property var columnOrder: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "added", "created", "comment"]
+    readonly property var columnDefaults: ({ title: 16, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
     property var colWidths: {
         const o = {};
         String(Mixxx.Config.androidSetting("player_col_widths", "")).split(";").forEach(p => {
@@ -373,7 +461,7 @@ Rectangle {
                 return words.every(w => text.indexOf(w) >= 0);
             });
         }
-        return list;
+        return root.sortState !== "" ? root.sortedTracks(list, root.sortState) : list;
     }
     readonly property var pcEntries: {
         root.listRevision;
@@ -956,6 +1044,8 @@ Rectangle {
             folderDialog.close();
             quitDialog.close();
             sourceMenu.close();
+        } else if (sortMenu.opened) {
+            sortMenu.close();
         } else if (checkMenu.opened || checkDetails.opened || removeDialog.opened || trackMenu.opened || infoDialog.opened) {
             checkMenu.close();
             checkDetails.close();
@@ -974,6 +1064,8 @@ Rectangle {
             nowPlaying.infoOpen = false;
         } else if (root.nowPlayingOpen) {
             root.nowPlayingOpen = false;
+        } else if (root.reorderMode) {
+            root.endReorder();
         } else if (root.canGoBack) {
             root.goBack();
         } else if (Qt.platform.os === "android") {
@@ -1262,7 +1354,7 @@ Rectangle {
     readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
     // Something covers the library (a dialog, a menu, the song screen): nothing below may react
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
-    readonly property bool popupOpen: sourceMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
+    readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
@@ -1570,6 +1662,174 @@ Rectangle {
     property bool dragOverBar: false
     property string dragLabel: ""
     property point dragPoint: Qt.point(0, 0)
+    // Computer, in a playlist: a track dragged within the list gets another place (a line shows
+    // where). Only in the playlist's own order, not sorted by a column.
+    property string reorderId: ""
+    property int reorderFrom: -1
+    property int dropIndex: -1
+    property int rowScroll: 0 // -1 up, 1 down, while dragging at the edge
+    property point dragScene: Qt.point(0, 0)
+    property string dragHint: ""
+    function reorderBegin(index, info) {
+        root.reorderId = "";
+        root.dragHint = "";
+        root.reorderFrom = index;
+        if (!root.desktop || !root.pcSource || !root.inPlaylist || root.pcPlaylist.indexOf("id:") !== 0
+                || !Mixxx.PcSync.playlistsEditable || !Mixxx.PcSync.isPlaylist(root.pcPlaylist.slice(3)))
+            return;
+        if (root.sortState !== "")
+            root.dragHint = "Sorted by a column: click # to change the order";
+        else if (/^(fx|ph):/.test(String(info.id)))
+            root.dragHint = "Not in rekordbox yet: stays at the end";
+        else
+            root.reorderId = root.pcPlaylist.slice(3);
+    }
+    function reorderMove() {
+        root.dropIndex = -1;
+        root.rowScroll = 0;
+        if (root.reorderId === "" || root.dragOverBar)
+            return;
+        const p = pcTrackView.mapFromItem(null, root.dragScene.x, root.dragScene.y);
+        if (p.x < 0 || p.x > pcTrackView.width || p.y < 0 || p.y > pcTrackView.height)
+            return;
+        // Phone: the mini player lies over the end of the list.
+        const bottom = pcTrackView.height - (root.desktop ? 0 : pcTrackView.bottomMargin);
+        const edge = root.u * 2;
+        root.rowScroll = p.y > bottom - edge ? 1 : (p.y < edge ? -1 : 0);
+        const i = Math.round((p.y + pcTrackView.contentY - pcTrackView.originY) / root.tableRowHeight);
+        const to = Math.max(0, Math.min(root.reorderEnd(), i));
+        if (to !== root.reorderFrom && to !== root.reorderFrom + 1)
+            root.dropIndex = to;
+    }
+    readonly property real tableRowHeight: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+    // The last place a track can go to: before the tracks rekordbox does not know yet (they
+    // stay at the end).
+    function reorderEnd() {
+        const list = root.reorderMode ? root.reorderList : root.pcTracks;
+        let n = list.length;
+        while (n > 0 && /^(fx|ph):/.test(String(list[n - 1].id)))
+            n--;
+        return n;
+    }
+    // What to move before what. Which one, if a track is in the playlist more than once.
+    function moveOf(list, from, to) {
+        const nth = i => list.slice(0, i).filter(t => t.id === list[i].id).length;
+        return {
+            track: String(list[from].id), nth: nth(from),
+            before: to < list.length ? String(list[to].id) : "", beforeNth: to < list.length ? nth(to) : 0
+        };
+    }
+
+    // ---- phone: the order of a playlist ("Reorder" above its tracks) ----
+    // A mode of its own (holding a row is the menu of the track): every row has a handle, a tap
+    // plays nothing. "Done" takes the new order over, "Cancel" and BACK forget it.
+    property bool reorderMode: false
+    property var reorderList: []
+    property var reorderMoves: []
+    readonly property bool canReorder: {
+        root.listRevision;
+        return !root.desktop && root.pcSource && root.inPlaylist && root.pcPlaylist.indexOf("id:") === 0
+            && Mixxx.PcSync.playlistsEditable && Mixxx.PcSync.isPlaylist(root.pcPlaylist.slice(3));
+    }
+    function startReorder() {
+        if (!root.canReorder)
+            return;
+        if (root.sortState !== "")
+            root.setSort("");
+        const y = pcTrackView.contentY;
+        root.reorderList = root.pcTracks.slice();
+        root.reorderMoves = [];
+        root.reorderMode = true;
+        pcTrackView.forceLayout();
+        pcTrackView.contentY = y;
+    }
+    function endReorder() {
+        if (!root.reorderMode)
+            return;
+        root.dragCancel();
+        root.reorderMode = false;
+        root.reorderList = [];
+        root.reorderMoves = [];
+    }
+    function finishReorder() {
+        const id = root.pcPlaylist.slice(3);
+        const moves = root.reorderMoves;
+        const y = pcTrackView.contentY;
+        root.endReorder();
+        if (moves.length > 0)
+            Mixxx.PcSync.moveTracksInPlaylist(id, moves);
+        Qt.callLater(() => {
+            pcTrackView.forceLayout();
+            pcTrackView.contentY = y;
+        });
+    }
+    function handleBegin(index, label) {
+        root.reorderFrom = index;
+        root.reorderId = root.pcPlaylist.slice(3);
+        root.dragBegin(label);
+    }
+    function handleMove(scenePoint) {
+        root.dragPoint = root.mapFromItem(null, scenePoint.x, scenePoint.y);
+        root.dragScene = scenePoint;
+        root.reorderMove();
+    }
+    function handleEnd() {
+        const from = root.reorderFrom;
+        const to = root.dropIndex;
+        root.dragging = false;
+        root.reorderClear();
+        if (to < 0 || from < 0 || from >= root.reorderList.length)
+            return;
+        // After the touch has ended: the rows are built anew.
+        Qt.callLater(() => {
+            if (!root.reorderMode)
+                return;
+            const list = root.reorderList.slice();
+            root.reorderMoves = root.reorderMoves.concat([root.moveOf(list, from, to)]);
+            const track = list.splice(from, 1)[0];
+            list.splice(to > from ? to - 1 : to, 0, track);
+            const y = pcTrackView.contentY;
+            root.reorderList = list;
+            pcTrackView.forceLayout();
+            pcTrackView.contentY = y;
+        });
+    }
+    Timer {
+        interval: 30
+        repeat: true
+        running: root.dragging && root.rowScroll !== 0
+        onTriggered: {
+            const min = pcTrackView.originY;
+            const max = Math.max(min, pcTrackView.originY + pcTrackView.contentHeight - pcTrackView.height + pcTrackView.bottomMargin);
+            pcTrackView.contentY = Math.max(min, Math.min(max, pcTrackView.contentY + root.rowScroll * root.u * 0.5));
+            root.reorderMove();
+        }
+    }
+    function reorderDrop() {
+        const list = root.pcTracks;
+        const from = root.reorderFrom;
+        const to = root.dropIndex;
+        const id = root.reorderId;
+        if (id === "" || to < 0 || from < 0 || from >= list.length)
+            return;
+        const m = root.moveOf(list, from, to);
+        // After the drag has ended: the list is built anew.
+        Qt.callLater(() => Mixxx.PcSync.moveInPlaylist(id, m.track, m.nth, m.before, m.beforeNth));
+    }
+    function reorderClear() {
+        root.reorderId = "";
+        root.reorderFrom = -1;
+        root.dropIndex = -1;
+        root.rowScroll = 0;
+        root.dragHint = "";
+    }
+    // The dragged row is gone (the list was built anew meanwhile).
+    function dragCancel() {
+        root.reorderClear();
+        root.dragging = false;
+        root.dragOverBar = false;
+        prepDeck.dropGroup = "";
+    }
     function dragBegin(label) {
         root.dragLabel = String(label || "");
         root.dragging = true;
@@ -1583,6 +1843,8 @@ Rectangle {
             const d = prepDeck.mapFromItem(null, scenePoint.x, scenePoint.y);
             prepDeck.dropGroup = prepDeck.groupAt(d.x, d.y);
         }
+        root.dragScene = scenePoint;
+        root.reorderMove();
     }
     function dragEnd(info, url) {
         const over = root.dragOverBar;
@@ -1596,7 +1858,10 @@ Rectangle {
             Qt.callLater(() => root.dropTrack(info, url, true));
         } else if (over) {
             root.dropTrack(info, url);
+        } else {
+            root.reorderDrop();
         }
+        root.reorderClear();
     }
     // Dropped on the bar: with a track loaded it goes to the queue, otherwise it is loaded
     // (not started).
@@ -2255,6 +2520,24 @@ Rectangle {
                 columnMenu.open();
             }
         }
+        // A click on a column name sorts (the library of the computer; not the history).
+        Repeater {
+            model: root.pcSource && !root.historyTab ? ["num"].concat(root.columnOrder) : []
+
+            MouseArea {
+                required property string modelData
+
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.PointingHandCursor
+                height: parent.height
+                visible: width > 0
+                width: tableHeader.cols[modelData] || 0
+                x: tableHeader.cols[modelData + "X"] || 0
+                z: 1
+
+                onClicked: root.clickColumn(modelData)
+            }
+        }
         // Drag the edge between two column names to change the width (the line follows the
         // mouse; the columns to the right move along, the last one takes the rest).
         Repeater {
@@ -2306,6 +2589,12 @@ Rectangle {
             // ESC closes it (keyboard focus while open).
             focus: true
             id: columnMenu
+
+            // A click beside it only closes it (it does not sort or select below it).
+            modal: true
+            Overlay.modal: Rectangle {
+                color: "transparent"
+            }
 
             padding: Math.round(root.u * 0.4)
             width: Math.round(root.u * 11)
@@ -2892,6 +3181,109 @@ Rectangle {
         }
     }
 
+    // ---- phone: above the tracks: how they are sorted, and the order of a playlist ----
+    Item {
+        id: phoneListBar
+
+        enabled: !root.libraryBlocked
+        height: visible ? Math.round(root.u * 2.8) : 0
+        visible: !root.desktop && root.pcSource && root.showTracks && !root.specialTab && !root.historyTab
+
+        anchors {
+            left: parent.left
+            leftMargin: Math.round(root.u * 1.0)
+            right: parent.right
+            rightMargin: Math.round(root.u * 1.0)
+            top: crumbBar.bottom
+            topMargin: visible ? Math.round(root.u * 0.5) : 0
+        }
+
+        component ListBarButton: Rectangle {
+            id: barButton
+
+            property string label: ""
+            property bool strong: false
+            property int arrow: 0 // -1 down, 1 up
+            signal tapped
+
+            anchors.verticalCenter: parent.verticalCenter
+            color: strong ? (barTap.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (barTap.pressed ? "#33333d" : "#26262d")
+            height: Math.round(root.u * 2.3)
+            radius: height / 2
+            width: barText.implicitWidth + Math.round(root.u * 1.9) + (arrow !== 0 ? barArrow.width + Math.round(root.u * 0.4) : 0)
+
+            DJ.PlayerIcon {
+                id: barArrow
+
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(root.u * 0.9)
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.accent
+                height: Math.round(root.u * 0.9)
+                name: "down"
+                rotation: parent.arrow > 0 ? 180 : 0
+                visible: parent.arrow !== 0
+                width: height
+            }
+            Text {
+                id: barText
+
+                anchors.left: parent.left
+                anchors.leftMargin: Math.round(root.u * 0.95)
+                anchors.verticalCenter: parent.verticalCenter
+                color: barButton.strong ? "#111111" : root.textMain
+                font.pixelSize: Math.round(root.f * 0.85)
+                font.weight: barButton.strong ? Font.DemiBold : Font.Medium
+                text: barButton.label
+            }
+            MouseArea {
+                id: barTap
+
+                anchors.fill: parent
+                onClicked: barButton.tapped()
+            }
+        }
+
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            height: parent.height
+            spacing: Math.round(root.u * 0.6)
+            visible: !root.reorderMode
+
+            ListBarButton {
+                arrow: root.sortColumn === "" ? 0 : (root.sortDescending ? -1 : 1)
+                label: root.sortLabel()
+                onTapped: sortMenu.open()
+            }
+            ListBarButton {
+                label: "Reorder"
+                visible: root.canReorder && root.pcTracks.length > 1
+                onTapped: root.startReorder()
+            }
+        }
+        ListBarButton {
+            anchors.left: parent.left
+            label: "Cancel"
+            visible: root.reorderMode
+            onTapped: root.endReorder()
+        }
+        Text {
+            anchors.centerIn: parent
+            color: root.textMain
+            font.pixelSize: Math.round(root.f * 0.95)
+            font.weight: Font.DemiBold
+            text: "Reorder"
+            visible: root.reorderMode
+        }
+        ListBarButton {
+            anchors.right: parent.right
+            label: "Done"
+            strong: true
+            visible: root.reorderMode
+            onTapped: root.finishReorder()
+        }
+    }
+
     // ---- source PC: tracks of the computer's collection ----
     ListView {
         id: pcTrackView
@@ -2901,10 +3293,11 @@ Rectangle {
         enabled: !root.libraryBlocked
 
         bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
-        cacheBuffer: Math.round(root.u * 20)
+        // While a track is moved: all rows stay (the dragged one must not go while it scrolls).
+        cacheBuffer: root.reorderMode || root.reorderId !== "" ? 1000000 : Math.round(root.u * 20)
         clip: true
         interactive: !root.desktop
-        model: root.specialTab ? [] : root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? root.pcTracks : [])
+        model: root.specialTab ? [] : root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? (root.reorderMode ? root.reorderList : root.pcTracks) : [])
         visible: !root.specialTab && (root.historyTab || (root.showTracks && root.pcSource))
 
         WheelHandler {
@@ -2919,7 +3312,7 @@ Rectangle {
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
             rightMargin: root.desktop ? Math.round(root.u * 0.8) : 0
-            top: root.desktop ? tableHeader.bottom : crumbBar.bottom
+            top: root.desktop ? tableHeader.bottom : phoneListBar.bottom
             topMargin: Math.round(root.u * (root.desktop ? 0.2 : 0.5))
         }
 
@@ -2984,10 +3377,12 @@ Rectangle {
             readonly property bool selected: root.desktop && here && root.selectedUrl !== "" && root.selectedUrl === modelData.url
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
                 [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
+                 // Sorted by a date: the date is shown.
+                 !root.historyTab && (root.sortColumn === "added" || root.sortColumn === "created") ? root.dateText(modelData[root.sortColumn]) : "",
                  here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
 
             color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index, selected)
-                                : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+                                : pcHandleArea.pressed ? "#34343e" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
 
@@ -2996,7 +3391,7 @@ Rectangle {
 
                 cursorShape: pcRow.here ? Qt.PointingHandCursor : Qt.ArrowCursor
             }
-            opacity: here ? 1 : 0.38
+            opacity: here || root.reorderMode ? 1 : 0.38
             width: ListView.view.width
 
             Rectangle {
@@ -3031,7 +3426,7 @@ Rectangle {
                 anchors {
                     left: pcCover.right
                     leftMargin: Math.round(root.lu * 0.8)
-                    right: pcStars.left
+                    right: root.reorderMode ? pcHandle.left : pcStars.left
                     rightMargin: Math.round(root.lu * 0.6)
                     verticalCenter: parent.verticalCenter
                 }
@@ -3064,7 +3459,7 @@ Rectangle {
                 color: match ? Qt.rgba(0.37, 0.83, 0.55, 0.18) : "transparent"
                 height: pcKeyBadgeText.implicitHeight + Math.round(root.lu * 0.3)
                 radius: Math.round(root.lu * 0.3)
-                visible: root.showLib.indexOf("key") >= 0 && key !== "" && !root.desktop
+                visible: root.showLib.indexOf("key") >= 0 && key !== "" && !root.desktop && !root.reorderMode
                 width: visible ? Math.max(Math.round(root.lu * 2.6), pcKeyBadgeText.implicitWidth + Math.round(root.lu * 0.7)) : 0
 
                 anchors {
@@ -3085,7 +3480,7 @@ Rectangle {
             Text {
                 id: pcStars
 
-                visible: !root.desktop
+                visible: !root.desktop && !root.reorderMode
                 readonly property int n: root.showLib.indexOf("rating") < 0 ? 0 : Mixxx.TrackNotes.revision >= 0 && pcRow.here ? root.ratingOf(pcRow.modelData) : (pcRow.modelData.rating || 0)
 
                 color: root.accent
@@ -3112,7 +3507,7 @@ Rectangle {
             TapHandler {
                 id: pcTap
 
-                enabled: pcRow.here
+                enabled: pcRow.here && !root.reorderMode
                 onTapped: {
                     if (root.desktop)
                         root.selectedUrl = pcRow.modelData.url;
@@ -3131,11 +3526,63 @@ Rectangle {
                 }
                 onLongPressed: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
             }
+            Component.onDestruction: {
+                if (pcDrag.active || pcHandleArea.pressed)
+                    root.dragCancel();
+            }
+            // Phone, "Reorder": the handle to drag the track (none for tracks rekordbox does not
+            // know yet, they stay at the end).
+            Item {
+                id: pcHandle
+
+                anchors.right: parent.right
+                height: parent.height
+                visible: root.reorderMode && !/^(fx|ph):/.test(String(pcRow.modelData.id))
+                width: Math.round(root.lu * 3.6)
+
+                Column {
+                    anchors.centerIn: parent
+                    spacing: Math.round(root.lu * 0.28)
+
+                    Repeater {
+                        model: 3
+
+                        Rectangle {
+                            color: pcHandleArea.pressed ? root.accent : "#9a9aa4"
+                            height: Math.max(2, Math.round(root.lu * 0.14))
+                            radius: height / 2
+                            width: Math.round(root.lu * 1.4)
+                        }
+                    }
+                }
+                MouseArea {
+                    id: pcHandleArea
+
+                    anchors.fill: parent
+                    preventStealing: true
+                    onCanceled: root.dragCancel()
+                    onPositionChanged: mouse => root.handleMove(mapToItem(null, mouse.x, mouse.y))
+                    onPressed: mouse => {
+                        root.handleBegin(pcRow.index, pcRow.texts[0]);
+                        root.handleMove(mapToItem(null, mouse.x, mouse.y));
+                    }
+                    onReleased: root.handleEnd()
+                }
+            }
             DragHandler {
+                id: pcDrag
+
                 acceptedButtons: Qt.LeftButton
                 enabled: root.desktop && pcRow.here
                 target: null
-                onActiveChanged: active ? root.dragBegin(pcRow.texts[0]) : root.dragEnd(pcRow.modelData, pcRow.modelData.url)
+                onActiveChanged: {
+                    if (active) {
+                        root.reorderBegin(pcRow.index, pcRow.modelData);
+                        root.dragBegin(pcRow.texts[0]);
+                    } else {
+                        root.dragEnd(pcRow.modelData, pcRow.modelData.url);
+                    }
+                }
                 onCentroidChanged: {
                     if (active)
                         root.dragMove(centroid.scenePosition);
@@ -3748,15 +4195,30 @@ Rectangle {
         view: queueView
     }
 
+    // Where the dragged track goes in the playlist.
+    Rectangle {
+        color: root.accent
+        height: Math.max(2, Math.round(root.u * 0.14))
+        radius: height / 2
+        visible: root.dragging && root.dropIndex >= 0
+        width: pcTrackView.width
+        x: pcTrackView.x
+        y: Math.max(pcTrackView.y, Math.min(pcTrackView.y + pcTrackView.height - height,
+            pcTrackView.y + pcTrackView.originY + root.dropIndex * root.tableRowHeight - pcTrackView.contentY - height / 2))
+        z: 490
+    }
+
     // The track that is being dragged.
     Rectangle {
         color: "#cc26262e"
         height: Math.round(root.u * 2.2)
         radius: Math.round(root.u * 0.4)
         visible: root.dragging
-        width: ghostText.implicitWidth + Math.round(root.u * 1.4)
-        x: root.dragPoint.x + Math.round(root.u * 0.8)
-        y: root.dragPoint.y + Math.round(root.u * 0.4)
+        width: root.desktop ? ghostText.implicitWidth + Math.round(root.u * 1.4)
+                            : Math.min(ghostText.implicitWidth + Math.round(root.u * 1.4), root.width - Math.round(root.u * 5))
+        // Phone: left above the finger.
+        x: root.desktop ? root.dragPoint.x + Math.round(root.u * 0.8) : Math.round(root.u * 1.0)
+        y: root.desktop ? root.dragPoint.y + Math.round(root.u * 0.4) : root.dragPoint.y - Math.round(root.u * 3.2)
         z: 500
 
         border.color: root.accent
@@ -3765,10 +4227,11 @@ Rectangle {
             id: ghostText
 
             anchors.centerIn: parent
+            width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.0))
             color: "#ffffff"
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
-            text: root.dragLabel
+            text: root.dragLabel + (root.dragHint !== "" && !root.dragOverBar ? "   (" + root.dragHint + ")" : "")
         }
     }
 
@@ -5091,6 +5554,7 @@ Rectangle {
 
         property string text: ""
         property bool danger: false
+        property color textColor: danger ? "#ff6b6b" : root.textMain
         signal clicked
 
         color: menuTap.pressed || menuTap.containsMouse ? "#33333d" : "transparent"
@@ -5102,7 +5566,7 @@ Rectangle {
             anchors.left: parent.left
             anchors.leftMargin: root.u
             anchors.verticalCenter: parent.verticalCenter
-            color: menuRow.danger ? "#ff6b6b" : root.textMain
+            color: menuRow.textColor
             font.pixelSize: Math.round(root.f * (root.desktop ? 0.8 : 0.95))
             text: menuRow.text
         }
@@ -5112,6 +5576,87 @@ Rectangle {
             anchors.fill: parent
             hoverEnabled: true
             onClicked: menuRow.clicked()
+        }
+    }
+
+    // Phone: how the tracks are sorted. The chosen one again: the other direction.
+    readonly property var sortChoices: [{ id: "added", t: "Date added" }, { id: "created", t: "Date created" },
+        { id: "title", t: "Title" }, { id: "artist", t: "Artist" }, { id: "bpm", t: "BPM" },
+        { id: "key", t: "Key" }, { id: "rating", t: "Rating" }]
+    function sortLabel() {
+        const c = root.sortChoices.find(x => x.id === root.sortColumn);
+        return c ? c.t : (root.inPlaylist ? "Playlist order" : "Sort");
+    }
+    Popup {
+        id: sortMenu
+
+        focus: true
+        modal: true
+        padding: Math.round(root.u * 0.4)
+        parent: Overlay.overlay
+        width: parent ? parent.width : 0
+        y: parent ? parent.height - height : 0
+
+        background: Rectangle {
+            color: "#26262e"
+            topLeftRadius: Math.round(root.u * 1.0)
+            topRightRadius: Math.round(root.u * 1.0)
+
+            // Taps on free space of the popup stay in it (never reach the list below).
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#80000000"
+        }
+
+        contentItem: Column {
+            bottomPadding: root.navInset
+
+            Text {
+                bottomPadding: Math.round(root.u * 0.4)
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.8)
+                leftPadding: root.u
+                text: "Sort by"
+                topPadding: Math.round(root.u * 0.6)
+            }
+            Repeater {
+                model: [{ id: "", t: root.inPlaylist ? "Playlist order" : "Default order" }].concat(root.sortChoices)
+
+                MenuRow {
+                    id: sortRow
+
+                    required property var modelData
+                    readonly property bool chosen: root.sortColumn === modelData.id
+
+                    text: modelData.t
+                    textColor: chosen ? root.accent : root.textMain
+                    onClicked: {
+                        const id = modelData.id;
+                        sortMenu.close();
+                        if (id !== "" && root.sortColumn === id)
+                            root.setSort(id + (root.sortDescending ? ":asc" : ":desc"));
+                        else if (root.sortColumn !== id)
+                            root.clickColumn(id === "" ? "num" : id);
+                    }
+
+                    // Down: newest / highest / Z first.
+                    DJ.PlayerIcon {
+                        anchors.right: parent.right
+                        anchors.rightMargin: root.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.accent
+                        height: Math.round(root.u * 1.1)
+                        name: sortRow.modelData.id === "" ? "check" : "down"
+                        rotation: sortRow.modelData.id === "" || root.sortDescending ? 0 : 180
+                        visible: sortRow.chosen
+                        width: height
+                    }
+                }
+            }
         }
     }
 

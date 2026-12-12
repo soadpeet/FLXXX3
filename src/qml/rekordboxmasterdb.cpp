@@ -379,14 +379,18 @@ bool RekordboxMasterDb::rekordboxRunning() {
 }
 
 qint64 RekordboxMasterDb::changeStamp(const QString& dbPath) {
-    qint64 stamp = 0;
+    // Time and size of both files count. (Not the larger of the two values: the one of an
+    // older master.db could be larger, and what rekordbox had written to the -wal since then
+    // was never read.)
+    quint64 stamp = 0;
     for (const QString& suffix : {QString(), QStringLiteral("-wal")}) {
         const QFileInfo info(dbPath + suffix);
+        stamp *= 1000003;
         if (info.exists()) {
-            stamp = std::max(stamp, info.lastModified().toMSecsSinceEpoch() ^ info.size());
+            stamp += static_cast<quint64>(info.lastModified().toMSecsSinceEpoch() ^ info.size());
         }
     }
-    return stamp;
+    return static_cast<qint64>(stamp);
 }
 
 QJsonObject RekordboxMasterDb::readLibrary(const QString& dbPath, QString* pError) {
@@ -813,6 +817,63 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                         return fail(remove.error());
                     }
                     move.text(1, now).integer(2, moveUsn).text(3, playlist).integer(4, row.second);
+                    if (!move.run()) {
+                        return fail(move.error());
+                    }
+                }
+                touchedXml.insert(playlist);
+                ++applied;
+            } else if (op == QLatin1String("moveTrack")) {
+                struct Entry {
+                    QString id;
+                    QString track;
+                    qint64 trackNo = 0;
+                };
+                QList<Entry> entries;
+                {
+                    Statement query(db,
+                            "SELECT ID, ContentID, TrackNo FROM djmdSongPlaylist WHERE "
+                            "PlaylistID = ? AND rb_local_deleted = 0 ORDER BY TrackNo");
+                    query.text(1, playlist);
+                    while (query.next()) {
+                        entries.append({query.textAt(0), query.textAt(1), query.integerAt(2)});
+                    }
+                }
+                // The nth entry of a track, as QmlPcSyncProxy counts them.
+                const auto indexOf = [&entries](const QString& track, int nth) {
+                    int last = -1;
+                    for (int i = 0; i < entries.size(); ++i) {
+                        if (entries.at(i).track == track) {
+                            last = i;
+                            if (nth-- <= 0) {
+                                break;
+                            }
+                        }
+                    }
+                    return last;
+                };
+                const int from = indexOf(change.value(QStringLiteral("track")).toString(),
+                        change.value(QStringLiteral("nth")).toInt());
+                const QString before = change.value(QStringLiteral("before")).toString();
+                int to = before.isEmpty()
+                        ? -1
+                        : indexOf(before, change.value(QStringLiteral("beforeNth")).toInt());
+                if (to < 0) {
+                    to = static_cast<int>(entries.size());
+                }
+                if (attributeOf(playlist) != 0 || from < 0 || to == from || to == from + 1) {
+                    continue;
+                }
+                entries.move(from, to > from ? to - 1 : to);
+                const qint64 moveUsn = ++usn;
+                Statement move(db,
+                        "UPDATE djmdSongPlaylist SET TrackNo = ?, updated_at = ?, "
+                        "rb_local_usn = ? WHERE ID = ?");
+                for (int i = 0; i < entries.size(); ++i) {
+                    if (entries.at(i).trackNo == i + 1) {
+                        continue;
+                    }
+                    move.integer(1, i + 1).text(2, now).integer(3, moveUsn).text(4, entries.at(i).id);
                     if (!move.run()) {
                         return fail(move.error());
                     }

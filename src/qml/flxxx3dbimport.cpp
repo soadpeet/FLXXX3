@@ -723,7 +723,7 @@ QJsonObject rekordboxLibrary(const Database& db) {
     query.exec(QStringLiteral(
             "SELECT s.source_id, t.id, t.title, t.artist, t.album, t.genre, t.duration_ms, "
             "t.bpm, t.key_text, t.rating, t.comment, t.color, f.path, s.stamp, s.analysis_path, "
-            "s.file_name "
+            "s.file_name, t.date_added, t.year "
             "FROM track_sources s JOIN tracks t ON t.id = s.track_id "
             "LEFT JOIN track_files f ON f.track_id = t.id AND f.device = 'pc' "
             "WHERE s.source = 'rekordbox' ORDER BY s.source_id"));
@@ -749,6 +749,8 @@ QJsonObject rekordboxLibrary(const Database& db) {
             file = QFileInfo(path).fileName();
         }
         track.insert(QStringLiteral("file"), file);
+        track.insert(QStringLiteral("added"), query.value(16).toString());
+        track.insert(QStringLiteral("year"), query.value(17).toInt());
         tracks.append(track);
         contentOf.insert(trackId, id);
         // For the import of beat grid, waveform and cues when a track is loaded: the stamp

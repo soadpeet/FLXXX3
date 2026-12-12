@@ -4,7 +4,7 @@ import QtQuick
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
 // PLAYER mode on the computer: one track as a row of the table (#, title, artist, album,
-// year, BPM, key, time, rating, comment; chosen by a right click on the column names). The
+// year, BPM, key, time, rating, dates, comment; chosen by a right click on the column names). The
 // columns come from PlayerView.columns(width), the same
 // for the header and every row. `header`: the row of column names.
 Item {
@@ -35,11 +35,19 @@ Item {
     readonly property real padL: Math.round(player.u * 0.6)
     readonly property real padR: Math.round(player.u * 0.5)
 
+    // Header: the name with an arrow when the list is sorted by this column.
+    function sortedBy(column) {
+        return row.header && row.extra === "" && row.player.pcSource && row.player.sortColumn === column;
+    }
+    function head(column, name) {
+        return row.sortedBy(column) ? name + (row.player.sortDescending ? " ▼" : " ▲") : name;
+    }
+
     component Cell: Text {
         property string column: ""
 
         anchors.verticalCenter: parent.verticalCenter
-        color: row.dimColor
+        color: row.sortedBy(column) ? row.player.accent : row.dimColor
         elide: Text.ElideRight
         font.letterSpacing: row.header ? 0.6 : 0
         font.pixelSize: row.textSize
@@ -63,29 +71,29 @@ Item {
     }
     Cell {
         column: "title"
-        color: row.mainColor
+        color: row.sortedBy("title") ? row.player.accent : row.mainColor
         font.weight: row.header ? Font.Normal : (row.isCurrent ? Font.DemiBold : Font.Normal)
-        text: row.header ? "TITLE" : row.player.fieldOf(row.info, "title")
+        text: row.header ? row.head("title", "TITLE") : row.player.fieldOf(row.info, "title")
     }
     Cell {
         column: "artist"
-        text: row.header ? "ARTIST" : row.player.fieldOf(row.info, "artist")
+        text: row.header ? row.head("artist", "ARTIST") : row.player.fieldOf(row.info, "artist")
     }
     Cell {
         column: "album"
-        text: row.header ? (row.extra !== "" ? "PLAYED" : "ALBUM") : (row.extra !== "" ? row.extra : row.player.fieldOf(row.info, "album"))
+        text: row.header ? (row.extra !== "" ? "PLAYED" : row.head("album", "ALBUM")) : (row.extra !== "" ? row.extra : row.player.fieldOf(row.info, "album"))
     }
     Cell {
         column: "genre"
-        text: row.header ? "GENRE" : row.player.fieldOf(row.info, "genre")
+        text: row.header ? row.head("genre", "GENRE") : row.player.fieldOf(row.info, "genre")
     }
     Cell {
         column: "year"
-        text: row.header ? "YEAR" : String(row.info.year || "")
+        text: row.header ? row.head("year", "YEAR") : String(row.info.year || "")
     }
     Cell {
         column: "bpm"
-        text: row.header ? "BPM" : (row.bpm > 0 ? String(Math.round(row.bpm)) : "")
+        text: row.header ? row.head("bpm", "BPM") : (row.bpm > 0 ? String(Math.round(row.bpm)) : "")
     }
     // The key: matching the current track (settings: matching keys) highlighted.
     Item {
@@ -107,19 +115,19 @@ Item {
             id: keyLabel
 
             anchors.verticalCenter: parent.verticalCenter
-            color: row.keyMatch ? "#6ee59c" : row.dimColor
+            color: row.sortedBy("key") ? row.player.accent : (row.keyMatch ? "#6ee59c" : row.dimColor)
             elide: Text.ElideRight
             font.letterSpacing: row.header ? 0.6 : 0
             font.pixelSize: row.textSize
             font.weight: row.keyMatch ? Font.Bold : Font.Normal
-            text: row.header ? "KEY" : row.keyText
+            text: row.header ? row.head("key", "KEY") : row.keyText
             width: Math.max(0, parent.width - row.padL - row.padR)
             x: row.padL
         }
     }
     Cell {
         column: "time"
-        text: row.header ? "TIME" : (row.info.duration > 0 ? row.player.timeText(row.info.duration) : "")
+        text: row.header ? row.head("time", "TIME") : (row.info.duration > 0 ? row.player.timeText(row.info.duration) : "")
     }
     // Rating: five stars, each in its own place (a click sets the number, the same again removes).
     Item {
@@ -135,11 +143,11 @@ Item {
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            color: row.dimColor
+            color: row.sortedBy("rating") ? row.player.accent : row.dimColor
             elide: Text.ElideRight
             font.letterSpacing: 0.6
             font.pixelSize: row.textSize
-            text: "RATING"
+            text: row.head("rating", "RATING")
             visible: row.header
             width: Math.max(0, parent.width - row.padL - row.padR)
             x: row.padL
@@ -183,8 +191,17 @@ Item {
             onPositionChanged: mouse => ratingCell.hot = Math.max(0, Math.min(4, Math.floor((mouse.x - row.padL) / ratingCell.starW)))
         }
     }
+    // Into the library (rekordbox, or the first scan of FLXXX3), and the date of the file.
+    Cell {
+        column: "added"
+        text: row.header ? row.head("added", "ADDED") : row.player.dateText(row.info.added)
+    }
+    Cell {
+        column: "created"
+        text: row.header ? row.head("created", "CREATED") : row.player.dateText(row.info.created)
+    }
     Cell {
         column: "comment"
-        text: row.header ? "COMMENT" : row.player.fieldOf(row.info, "comment")
+        text: row.header ? row.head("comment", "COMMENT") : row.player.fieldOf(row.info, "comment")
     }
 }
