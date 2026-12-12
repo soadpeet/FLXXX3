@@ -30,6 +30,16 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // The app runs already in this task (it was in the background, e.g. after BACK in the
+        // music player): this activity lies on top of it, so ending it shows the app as it was.
+        // Starting MainActivity here made a second one, and Qt then restarted the whole app
+        // (the music stopped).
+        final MainActivity running = MainActivity.sInstance;
+        if (running != null && !running.isFinishing() && !running.isDestroyed()
+                && running.getTaskId() == getTaskId()) {
+            finish();
+            return;
+        }
         // Upright when the app was left in PLAYER mode (MainActivityPortrait); a running app is
         // brought to the front as it is (never a second copy of the app in the process).
         Class<?> target = getSharedPreferences(MainActivity.PREFS_PLAYER, MODE_PRIVATE)

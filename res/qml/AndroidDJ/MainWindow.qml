@@ -1262,6 +1262,10 @@ Item {
     focus: true
     Keys.onBackPressed: event => {
         event.accepted = true;
+        root.backPressed();
+    }
+    // Also from main.qml, when no item had the focus.
+    function backPressed() {
         // PLAYER mode: one step back in the player (its own question before closing).
         if (root.playerMode && playerLoader.item)
             playerLoader.item.backPressed();

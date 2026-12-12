@@ -137,6 +137,15 @@ ApplicationWindow {
         }
     }
 
+    // Android: Qt closes the window when nothing took the BACK key (e.g. no item has the focus
+    // after a text field was closed). Handled like the key itself; QUIT does not come here.
+    onClosing: close => {
+        if (Qt.platform.os === "android" && content.item && content.item.backPressed) {
+            close.accepted = false;
+            content.item.backPressed();
+        }
+    }
+
     Component.onCompleted: {
         // Desktop: the start size of the window (on phones and tablets the system sets it).
         if (!isMobile) {
@@ -150,6 +159,9 @@ ApplicationWindow {
         id: content
 
         anchors.fill: parent
+        // A Loader is a focus scope: without the focus the BACK key of Android never reached
+        // the main window, and Qt closed the app.
+        focus: root.isMobile
 
         active: Mixxx.Core.ready
         // Built in one go: asynchronously Qt builds it in small slices per frame, which made the

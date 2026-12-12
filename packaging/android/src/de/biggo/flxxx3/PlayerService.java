@@ -30,6 +30,7 @@ public class PlayerService extends Service {
     private static final String ACTION_PREV = "de.biggo.flxxx3.PREV";
     private static final String ACTION_TOGGLE = "de.biggo.flxxx3.TOGGLE";
     private static final String ACTION_NEXT = "de.biggo.flxxx3.NEXT";
+    private static final String ACTION_DISMISS = "de.biggo.flxxx3.DISMISS";
 
     // The buttons of the system player: "play", "pause", "toggle", "next", "previous", "seek"
     // (value = position in ms), "stop".
@@ -42,6 +43,10 @@ public class PlayerService extends Service {
     private static long sDurationMs = 0;
     private static long sPositionMs = 0;
     private static boolean sPlaying = false;
+    // The small player was swiped away: it stays away until music is started again.
+    private static boolean sDismissed = false;
+    private static boolean sDismissPaused = false; // the pause that goes with it has arrived
+    private static long sDismissTime = 0;
 
     public static void update(final String title, final String artist, final long durationMs,
             final long positionMs, final boolean playing) {
@@ -52,6 +57,17 @@ public class PlayerService extends Service {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (sDismissed) {
+                    if (!playing) {
+                        sDismissPaused = true;
+                        return;
+                    }
+                    // Still the state from before the swipe, the pause is on its way.
+                    if (!sDismissPaused && SystemClock.elapsedRealtime() - sDismissTime < 1500) {
+                        return;
+                    }
+                    sDismissed = false;
+                }
                 sTitle = title != null ? title : "";
                 sArtist = artist != null ? artist : "";
                 sDurationMs = durationMs;
@@ -86,17 +102,22 @@ public class PlayerService extends Service {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (sInstance != null) {
-                    sInstance.stopForeground(true);
-                    sInstance.stopSelf();
-                }
-                if (sSession != null) {
-                    sSession.setActive(false);
-                    sSession.release();
-                    sSession = null;
-                }
+                sDismissed = false;
+                close();
             }
         });
+    }
+
+    private static void close() {
+        if (sInstance != null) {
+            sInstance.stopForeground(true);
+            sInstance.stopSelf();
+        }
+        if (sSession != null) {
+            sSession.setActive(false);
+            sSession.release();
+            sSession = null;
+        }
     }
 
     private static void ensureSession(Context context) {
@@ -200,6 +221,7 @@ public class PlayerService extends Service {
                 .setContentTitle(sTitle)
                 .setContentText(sArtist)
                 .setContentIntent(openAppIntent(this))
+                .setDeleteIntent(actionIntent(ACTION_DISMISS, 4))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
@@ -241,9 +263,19 @@ public class PlayerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        // Swiped away: the music pauses and the small player stays away (before, the next
+        // update showed it again at once).
+        if (ACTION_DISMISS.equals(action)) {
+            sDismissed = true;
+            sDismissPaused = !sPlaying;
+            sDismissTime = SystemClock.elapsedRealtime();
+            send("pause", 0);
+            close();
+            return START_NOT_STICKY;
+        }
         // At once: a foreground service must show its note within a few seconds.
         showNotification();
-        String action = intent != null ? intent.getAction() : null;
         if (ACTION_PREV.equals(action)) {
             send("previous", 0);
         } else if (ACTION_TOGGLE.equals(action)) {
