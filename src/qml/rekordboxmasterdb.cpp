@@ -880,6 +880,39 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 }
                 touchedXml.insert(playlist);
                 ++applied;
+            } else if (op == QLatin1String("moveFile")) {
+                // The analysis files only hold the file name: FolderPath (the full path of the
+                // file) is all that changes, as when a track is located again in rekordbox.
+                const QString track = change.value(QStringLiteral("track")).toString();
+                const auto keyOf = [](const QString& path) {
+                    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+                };
+                {
+                    Statement query(db,
+                            "SELECT FolderPath FROM djmdContent WHERE ID = ? AND "
+                            "rb_local_deleted = 0");
+                    query.text(1, track);
+                    if (!query.next()) {
+                        continue;
+                    }
+                    const QString path = query.textAt(0);
+                    if (keyOf(path) != keyOf(change.value(QStringLiteral("from")).toString())) {
+                        return fail(QStringLiteral("rekordbox has another place for ") + path);
+                    }
+                }
+                Statement update(db,
+                        "UPDATE djmdContent SET FolderPath = ?, updated_at = ?, "
+                        "rb_local_usn = ? WHERE ID = ?");
+                update.text(1,
+                              QDir::fromNativeSeparators(
+                                      change.value(QStringLiteral("to")).toString()))
+                        .text(2, now)
+                        .integer(3, ++usn)
+                        .text(4, track);
+                if (!update.run()) {
+                    return fail(update.error());
+                }
+                ++applied;
             } else if (op == QLatin1String("create")) {
                 const QString tempId = change.value(QStringLiteral("id")).toString();
                 QString parent = realId(change.value(QStringLiteral("parent")).toString());

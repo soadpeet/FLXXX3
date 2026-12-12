@@ -1,5 +1,11 @@
 #include "library/trackcollection.h"
 
+#include <QDir>
+#include <QHash>
+#include <QSqlError>
+#include <QSqlQuery>
+
+
 #include "library/basetrackcache.h"
 #include "library/trackset/crate/crate.h"
 #include "moc_trackcollection.cpp"
@@ -191,6 +197,82 @@ DirectoryDAO::RemoveResult TrackCollection::removeDirectory(const mixxx::FileInf
         return DirectoryDAO::RemoveResult::SqlError;
     }
     return result;
+}
+
+int TrackCollection::relocateFiles(const QList<QPair<QString, QString>>& moves) {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+    const auto keyOf = [](const QString& location) {
+#ifdef Q_OS_WIN
+        return QDir::cleanPath(QDir::fromNativeSeparators(location)).toLower();
+#else
+        return QDir::cleanPath(location);
+#endif
+    };
+    struct Row {
+        TrackId trackId;
+        QVariant locationId;
+        QString location;
+    };
+    QHash<QString, Row> rows;
+    {
+        QSqlQuery query(m_database);
+        query.setForwardOnly(true);
+        if (!query.exec(QStringLiteral(
+                    "SELECT library.id, track_locations.id, track_locations.location "
+                    "FROM library JOIN track_locations ON track_locations.id=library.location"))) {
+            kLogger.warning() << "relocateFiles:" << query.lastError().text();
+            return 0;
+        }
+        while (query.next()) {
+            const QString location = query.value(2).toString();
+            rows.insert(keyOf(location),
+                    Row{TrackId(query.value(0)), query.value(1), location});
+        }
+    }
+    // An old entry of a file that is not there any more would be in the way (the new location
+    // was free on the disk).
+    QList<TrackId> inTheWay;
+    for (const auto& move : moves) {
+        const auto there = rows.constFind(keyOf(move.second));
+        if (rows.contains(keyOf(move.first)) && there != rows.constEnd()) {
+            inTheWay.append(there->trackId);
+        }
+    }
+    if (!inTheWay.isEmpty()) {
+        purgeTracks(inTheWay);
+    }
+    QList<RelocatedTrack> relocated;
+    {
+        SqlTransaction transaction(m_database);
+        QSqlQuery update(m_database);
+        update.prepare(QStringLiteral(
+                "UPDATE track_locations SET location=:location, directory=:directory, "
+                "filename=:filename, fs_deleted=0 WHERE id=:id"));
+        for (const auto& move : moves) {
+            const auto row = rows.constFind(keyOf(move.first));
+            if (row == rows.constEnd()) {
+                continue; // not in this library
+            }
+            const mixxx::FileInfo file(move.second);
+            const QString location = file.location();
+            update.bindValue(QStringLiteral(":location"), location);
+            update.bindValue(QStringLiteral(":directory"), file.locationPath());
+            update.bindValue(QStringLiteral(":filename"), file.fileName());
+            update.bindValue(QStringLiteral(":id"), row->locationId);
+            if (!update.exec()) {
+                kLogger.warning() << "relocateFiles:" << location << update.lastError().text();
+                continue;
+            }
+            relocated.append(RelocatedTrack(TrackRef::fromFilePath(row->location, row->trackId),
+                    TrackRef::fromFilePath(location)));
+        }
+        transaction.commit();
+    }
+    if (!relocated.isEmpty()) {
+        m_trackDao.slotDatabaseTracksRelocated(relocated);
+        GlobalTrackCacheLocker().relocateCachedTracks(&m_trackDao);
+    }
+    return static_cast<int>(relocated.size());
 }
 
 DirectoryDAO::RelocateResult TrackCollection::relocateDirectory(

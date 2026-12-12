@@ -1359,7 +1359,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened
+        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || rbDeleteDialog.opened || folderSort.opened
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.
@@ -5360,6 +5360,9 @@ Rectangle {
             // scan ends (Connections below).
             if (!Mixxx.Library.libraryScanActive)
                 Mixxx.Library.rescanLibrary();
+        } else if (a === "foldersort") {
+            settingsDialog.close();
+            folderSort.open();
         } else if (a === "quit") {
             quitDialog.open();
         } else if (a === "source") {
@@ -5369,6 +5372,29 @@ Rectangle {
             else
                 sourceMenu.open();
         }
+    }
+    // Computer: files into folders by the rules of the user.
+    DJ.PlayerFolderSort {
+        id: folderSort
+
+        player: root
+    }
+    // Files were moved: the queue finds them at their new place.
+    Connections {
+        function onFilesMoved(urls) {
+            // (A url can be written with or without %20.)
+            const plain = url => { try { return decodeURIComponent(url); } catch (e) { return String(url); } };
+            const now = {};
+            Object.keys(urls).forEach(url => now[plain(url)] = urls[url]);
+            if (root.queue.some(e => now[plain(e.url)] !== undefined))
+                root.queue = root.queue.map(e => {
+                    const url = now[plain(e.url)];
+                    return url === undefined ? e : Object.assign({}, e, { url: url, info: Object.assign({}, e.info, { url: url }) });
+                });
+            root.listRevision++;
+        }
+
+        target: Mixxx.PcSync
     }
     Popup {
         // ESC closes it (keyboard focus while open).

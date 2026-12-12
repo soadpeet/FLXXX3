@@ -469,6 +469,12 @@ Popup {
                     hint: "New, changed and moved files"
                     text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan"
                 }
+                ActionRow {
+                    action: "foldersort"
+                    hint: "By stars, genre, comment … with your own rules"
+                    text: "Sort into folders"
+                    visible: dialog.player.desktop
+                }
 
                 // ---- infos shown ----
                 SectionTitle {

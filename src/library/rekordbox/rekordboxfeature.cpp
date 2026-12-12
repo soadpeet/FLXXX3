@@ -2554,6 +2554,25 @@ QString RekordboxFeature::localKey(const QString& location) {
     return key;
 }
 
+void RekordboxFeature::moveLocalStamps(const QList<QPair<QString, QString>>& moves) {
+    QMutexLocker locker(&s_localMutex);
+    loadLocalStamps();
+    for (const auto& move : moves) {
+        const QString from = localKey(move.first);
+        const QString to = localKey(move.second);
+        if (s_localStamps.contains(from)) {
+            s_localStamps.insert(to, s_localStamps.take(from));
+        }
+        const auto track = s_localTracks.find(from);
+        if (track != s_localTracks.end()) {
+            const LocalTrack entry = track.value();
+            s_localTracks.erase(track);
+            s_localTracks.insert(to, entry);
+        }
+    }
+    saveLocalStamps();
+}
+
 void RekordboxFeature::setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile) {
     QMutexLocker locker(&s_localMutex);
     s_localTracks = std::move(tracks);

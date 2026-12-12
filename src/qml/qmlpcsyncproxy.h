@@ -259,6 +259,27 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE int deleteTracks(const QStringList& trackIds);
     /// Computer (Windows): the folder picker of Windows, several folders at once.
     Q_INVOKABLE QStringList pickFolders() const;
+    /// Computer, "Sort into folders": the rules of the user, kept in
+    /// <settings>/flxxx3_folder_rules.json: { from, rules: [{ conditions: [{ field, op, value,
+    /// value2 }], folder }] }. All conditions of a rule must fit, the first rule that fits counts.
+    /// field "rating" (op is / min / max), "bpm" (between), "genre", "comment", "artist",
+    /// "title", "album", "key" (contains / not / is / empty). `from`: the folders whose tracks
+    /// are looked at, with the folders in them (none: all music folders).
+    Q_INVOKABLE QVariantMap folderRules() const;
+    Q_INVOKABLE void saveFolderRules(const QVariantMap& setup);
+    /// What the rules would do, nothing is changed: { rules: [{ toMove, there, problem,
+    /// outside (the folder is in none of the music folders) }],
+    /// moves: [{ ids, title, artist, rating, from, to, folder, rule, problem }], unmatched }.
+    /// `there`: tracks of the library that fit and are in the folder (or a folder in it) already.
+    Q_INVOKABLE QVariantMap folderPlan(const QVariantMap& setup) const;
+    /// Moves the files (entries of folderPlan) on the disk and in rekordbox, FLXXX3 and Mixxx:
+    /// { moved, errors: [text] }. Only while rekordbox is closed, after a backup of master.db.
+    Q_INVOKABLE QVariantMap moveFiles(const QVariantList& moves);
+    /// The last run of moveFiles that can be taken back: { count, time } (count 0: none).
+    Q_INVOKABLE QVariantMap lastMove() const;
+    Q_INVOKABLE QVariantMap undoLastMove();
+    /// The folder picker of Windows, one folder, opened in `start`.
+    Q_INVOKABLE QString pickFolder(const QString& title, const QString& start) const;
     /// The id in the collection of the file at `url` ("" if it is not in it).
     Q_INVOKABLE QString trackIdForUrl(const QString& url) const;
     /// The id a playlist has now (a new playlist gets its rekordbox id once it is written).
@@ -318,8 +339,22 @@ class QmlPcSyncProxy : public QObject {
     void clientChanged();
     void libraryChanged();
     void changesChanged();
+    /// Files were moved by moveFiles: old url -> new url.
+    void filesMoved(const QVariantMap& urls);
 
   private:
+    struct FileMove {
+        QStringList ids; // the tracks with this file
+        QString title;
+        QString from;
+        QString to;
+    };
+    QVariantMap runFileMoves(const QList<FileMove>& moves, bool undo);
+    void fileMovesDone(const QList<FileMove>& moves); // everything but rekordbox
+    void saveFileMoves(const QList<FileMove>& moves, const QString& state);
+    QList<FileMove> loadFileMoves(QString* pState, QString* pTime) const;
+    void recoverFileMoves(); // FLXXX3 was ended in the middle of it
+    bool m_fileMovesChecked = false;
     // server
     void startServer();
     void stopServer();

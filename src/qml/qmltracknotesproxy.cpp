@@ -605,6 +605,46 @@ QVariantList QmlTrackNotesProxy::history() {
     return result;
 }
 
+void QmlTrackNotesProxy::moveFiles(const QList<QPair<QString, QString>>& moves) {
+    if (!m_loaded) {
+        load();
+    }
+    loadHistory();
+    QHash<QString, QString> newPaths;
+    bool notesChanged = false;
+    for (const auto& move : moves) {
+        const QString from = keyOf(move.first);
+        newPaths.insert(from, move.second);
+        if (m_notes.contains(from)) {
+            QVariantMap note = m_notes.take(from);
+            const QString to = keyOf(move.second);
+            note.insert(QStringLiteral("key"), to);
+            note.insert(QStringLiteral("file"), QFileInfo(to).fileName());
+            m_notes.insert(to, note);
+            notesChanged = true;
+        }
+    }
+    if (notesChanged) {
+        save();
+        ++m_revision;
+        emit changed();
+    }
+    bool historyMoved = false;
+    for (QVariant& item : m_history) {
+        QVariantMap entry = item.toMap();
+        const auto it = newPaths.constFind(keyOf(entry.value(QStringLiteral("url")).toString()));
+        if (it != newPaths.constEnd()) {
+            entry.insert(QStringLiteral("url"), QUrl::fromLocalFile(it.value()).toString());
+            item = entry;
+            historyMoved = true;
+        }
+    }
+    if (historyMoved) {
+        saveHistory();
+        emit historyChanged();
+    }
+}
+
 void QmlTrackNotesProxy::clearHistory() {
     loadHistory();
     m_history.clear();

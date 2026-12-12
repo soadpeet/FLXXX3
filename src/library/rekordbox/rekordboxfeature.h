@@ -116,6 +116,8 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// what it took over last (a track is read again only when rekordbox changed it).
     static void setLocalTracks(QHash<QString, LocalTrack> tracks, const QString& stampFile);
     static QString localKey(const QString& location);
+    /// Files were moved (old -> new location): what the import took over counts for the new one.
+    static void moveLocalStamps(const QList<QPair<QString, QString>>& moves);
     static void importDataForTrack(const TrackPointer& pTrack);
     /// FLXXX3 sync, computer: the waveforms of rekordbox of a track (its id in rekordbox) for
     /// the phone, only the sections the waveform needs. Empty: rekordbox has none. `pStamp`:

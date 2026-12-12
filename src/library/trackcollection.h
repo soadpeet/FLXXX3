@@ -38,6 +38,10 @@ class TrackCollection : public QObject,
             const QSqlDatabase& database) override;
     void disconnectDatabase() override;
 
+    /// FLXXX3: files that were moved on the disk (old -> new location): the tracks keep their id
+    /// and with it everything the library knows. Returns how many tracks were changed.
+    int relocateFiles(const QList<QPair<QString, QString>>& moves);
+
     QSqlDatabase database() const {
         DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
         return m_database;

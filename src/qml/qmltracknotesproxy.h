@@ -120,6 +120,10 @@ class QmlTrackNotesProxy : public QObject {
     void historyChanged();
     void sketchReady(const QString& url, const QVariantList& levels);
 
+  public:
+    /// Files were moved (old -> new path): notes and history follow them.
+    void moveFiles(const QList<QPair<QString, QString>>& moves);
+
   private:
     QVariantMap startNote(const QVariantMap& track) const;
     void storeNote(const QVariantMap& track, QVariantMap note);

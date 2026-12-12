@@ -27,6 +27,9 @@ namespace qml {
 ///                                               another place in the playlist: before the
 ///                                               track `before` ("": at the end); nth: which
 ///                                               one if a track is in it more than once
+///   { op: "moveFile", track, from, to }         the file lies in another folder now (full
+///                                               paths). If rekordbox has another path than
+///                                               `from`, nothing at all is written.
 ///   { op: "create", id, parent, name, folder }  new playlist / folder; `id` is a temporary
 ///                                               id ("new-…") that later changes may use;
 ///                                               parent "" or "root": top level

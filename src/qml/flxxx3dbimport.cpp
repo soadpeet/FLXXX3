@@ -345,6 +345,15 @@ QString applyRekordbox(Database* pDb, const QJsonObject& rb, QString* pSummary) 
         }
         const QString path = text(row, "FolderPath");
         if (!path.isEmpty()) {
+            // Moved: the old place goes (the track would show twice).
+            QSqlQuery oldFiles(db.database());
+            oldFiles.prepare(QStringLiteral(
+                    "DELETE FROM track_files WHERE track_id = :id AND device = :device AND "
+                    "path <> :path"));
+            oldFiles.bindValue(QStringLiteral(":id"), t.id);
+            oldFiles.bindValue(QStringLiteral(":device"), kDevicePc);
+            oldFiles.bindValue(QStringLiteral(":path"), QDir::fromNativeSeparators(path));
+            oldFiles.exec();
             db.setTrackFile(t.id,
                     kDevicePc,
                     QDir::fromNativeSeparators(path),

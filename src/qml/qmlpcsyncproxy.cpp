@@ -28,6 +28,7 @@
 #include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStorageInfo>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTcpServer>
@@ -45,6 +46,8 @@
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
+#include "mixer/playerinfo.h"
+#include "track/track.h"
 #include "moc_qmlpcsyncproxy.cpp"
 #include "qml/qmllibraryproxy.h"
 #include "qml/qmltracknotesproxy.h"
@@ -77,6 +80,9 @@ const QString kChangesFile = QStringLiteral("flxxx3_playlist_changes.json");
 const QString kImportStampsFile = QStringLiteral("flxxx3_rekordbox_import.json");
 // Computer: files taken out of FLXXX3 (duplicates): they do not show in the library.
 const QString kHiddenFilesFile = QStringLiteral("flxxx3_hidden_files.json");
+// Computer: the rules of "Sort into folders" and the last files it moved (for Undo).
+const QString kFolderRulesFile = QStringLiteral("flxxx3_folder_rules.json");
+const QString kFileMovesFile = QStringLiteral("flxxx3_folder_moves.json");
 // Computer: from this many changes on (a deleted playlist counts its tracks) they are written
 // to master.db only after a confirmation.
 constexpr int kConfirmWeight = 20;
@@ -518,6 +524,10 @@ void QmlPcSyncProxy::loadLocalCollection() {
                           << "only in the music folders";
         emit libraryChanged();
         takePlayerNotes();
+        if (!m_fileMovesChecked) {
+            m_fileMovesChecked = true;
+            recoverFileMoves();
+        }
         return;
     }
 #endif
@@ -2917,7 +2927,7 @@ int QmlPcSyncProxy::deleteTracks(const QStringList& trackIds) {
     return static_cast<int>(m_changes.size() - before) + static_cast<int>(ownPaths.size());
 }
 
-QStringList QmlPcSyncProxy::pickFolders() const {
+static QStringList askForFolders(const QString& title, const QString& start, bool several) {
     QStringList result;
 #ifdef Q_OS_WIN
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2929,8 +2939,20 @@ QStringList QmlPcSyncProxy::pickFolders() const {
         DWORD options = 0;
         pDialog->GetOptions(&options);
         pDialog->SetOptions(
-                options | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM);
-        pDialog->SetTitle(L"Choose music folders (several with Ctrl)");
+                options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                (several ? FOS_ALLOWMULTISELECT : 0));
+        pDialog->SetTitle(reinterpret_cast<const wchar_t*>(title.utf16()));
+        if (!start.isEmpty()) {
+            IShellItem* pStart = nullptr;
+            const QString native = QDir::toNativeSeparators(start);
+            if (SUCCEEDED(SHCreateItemFromParsingName(
+                        reinterpret_cast<const wchar_t*>(native.utf16()),
+                        nullptr,
+                        IID_PPV_ARGS(&pStart)))) {
+                pDialog->SetFolder(pStart);
+                pStart->Release();
+            }
+        }
         if (SUCCEEDED(pDialog->Show(GetActiveWindow()))) {
             IShellItemArray* pItems = nullptr;
             if (SUCCEEDED(pDialog->GetResults(&pItems))) {
@@ -2956,8 +2978,576 @@ QStringList QmlPcSyncProxy::pickFolders() const {
     if (SUCCEEDED(init)) {
         CoUninitialize();
     }
+#else
+    Q_UNUSED(title);
+    Q_UNUSED(start);
+    Q_UNUSED(several);
 #endif
     return result;
+}
+
+QStringList QmlPcSyncProxy::pickFolders() const {
+    return askForFolders(
+            QStringLiteral("Choose music folders (several with Ctrl)"), QString(), true);
+}
+
+QString QmlPcSyncProxy::pickFolder(const QString& title, const QString& start) const {
+    return askForFolders(title, start, false).value(0);
+}
+
+// ---- Sort into folders ----
+
+QVariantMap QmlPcSyncProxy::folderRules() const {
+    return readJsonFile(settingsFile(kFolderRulesFile)).toVariantMap();
+}
+
+void QmlPcSyncProxy::saveFolderRules(const QVariantMap& setup) {
+    writeJsonFile(settingsFile(kFolderRulesFile), QJsonObject::fromVariantMap(setup));
+}
+
+namespace {
+
+// Does a track fit a condition? A condition without a value fits nothing.
+bool conditionFits(const QVariantMap& condition, const QJsonObject& track) {
+    const QString field = condition.value(QStringLiteral("field")).toString();
+    const QString op = condition.value(QStringLiteral("op")).toString();
+    const QString value = condition.value(QStringLiteral("value")).toString().trimmed();
+    if (field == QLatin1String("rating")) {
+        bool ok = false;
+        const int wanted = value.toInt(&ok);
+        const int rating = track.value(field).toInt();
+        if (!ok) {
+            return false;
+        }
+        return op == QLatin1String("min") ? rating >= wanted
+                : op == QLatin1String("max") ? rating <= wanted
+                                             : rating == wanted;
+    }
+    if (field == QLatin1String("bpm")) {
+        bool okFrom = false;
+        bool okTo = false;
+        const double from = QString(value).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&okFrom);
+        const double to = condition.value(QStringLiteral("value2"))
+                                  .toString()
+                                  .trimmed()
+                                  .replace(QLatin1Char(','), QLatin1Char('.'))
+                                  .toDouble(&okTo);
+        const double bpm = track.value(field).toDouble();
+        return okFrom && okTo && bpm > 0 && bpm >= from - 0.005 && bpm <= to + 0.005;
+    }
+    static const QStringList kTexts = {QStringLiteral("genre"),
+            QStringLiteral("comment"),
+            QStringLiteral("artist"),
+            QStringLiteral("title"),
+            QStringLiteral("album"),
+            QStringLiteral("key")};
+    if (!kTexts.contains(field)) {
+        return false;
+    }
+    const QString text = track.value(field).toString().trimmed();
+    if (op == QLatin1String("empty")) {
+        return text.isEmpty();
+    }
+    if (value.isEmpty()) {
+        return false;
+    }
+    if (op == QLatin1String("is")) {
+        return text.compare(value, Qt::CaseInsensitive) == 0;
+    }
+    const bool contains = text.contains(value, Qt::CaseInsensitive);
+    return op == QLatin1String("not") ? !contains : contains;
+}
+
+// Can the condition fit anything at all (everything filled in)?
+bool conditionComplete(const QVariantMap& condition) {
+    const QString field = condition.value(QStringLiteral("field")).toString();
+    const QString value = condition.value(QStringLiteral("value")).toString().trimmed();
+    if (field == QLatin1String("bpm")) {
+        return !value.isEmpty() &&
+                !condition.value(QStringLiteral("value2")).toString().trimmed().isEmpty();
+    }
+    return !field.isEmpty() &&
+            (condition.value(QStringLiteral("op")).toString() == QLatin1String("empty") ||
+                    !value.isEmpty());
+}
+
+QString folderKey(const QString& folder) {
+    QString key = RekordboxFeature::localKey(folder);
+    if (!key.endsWith(QLatin1Char('/'))) {
+        key += QLatin1Char('/');
+    }
+    return key;
+}
+
+} // namespace
+
+QVariantMap QmlPcSyncProxy::folderPlan(const QVariantMap& setup) const {
+    struct Rule {
+        QVariantList conditions;
+        QString folder;
+        QString key;
+        QString problem;
+        int toMove = 0;
+        int there = 0;
+    };
+    QList<Rule> rules;
+    for (const QVariant& value : setup.value(QStringLiteral("rules")).toList()) {
+        const QVariantMap map = value.toMap();
+        Rule rule;
+        rule.conditions = map.value(QStringLiteral("conditions")).toList();
+        rule.folder = QDir::cleanPath(QDir::fromNativeSeparators(
+                map.value(QStringLiteral("folder")).toString()));
+        if (map.value(QStringLiteral("folder")).toString().isEmpty()) {
+            rule.problem = QStringLiteral("Choose a folder");
+        } else if (!QFileInfo(rule.folder).isDir()) {
+            rule.problem = QStringLiteral("The folder is not there");
+        }
+        rule.key = folderKey(rule.folder);
+        if (rule.conditions.isEmpty() ||
+                !std::all_of(rule.conditions.cbegin(),
+                        rule.conditions.cend(),
+                        [](const QVariant& c) { return conditionComplete(c.toMap()); })) {
+            rule.problem = QStringLiteral("Fill in the value");
+        }
+        rules.append(rule);
+    }
+    QStringList fromKeys;
+    for (const QString& folder : setup.value(QStringLiteral("from")).toStringList()) {
+        if (!folder.isEmpty()) {
+            fromKeys.append(folderKey(folder));
+        }
+    }
+    QStringList musicKeys;
+    Library* pMixxxLibrary = QmlLibraryProxy::get();
+    if (pMixxxLibrary && pMixxxLibrary->trackCollectionManager() &&
+            pMixxxLibrary->trackCollectionManager()->internalCollection()) {
+        const auto directories = pMixxxLibrary->trackCollectionManager()
+                                         ->internalCollection()
+                                         ->getRootDirectories();
+        for (const auto& directory : directories) {
+            musicKeys.append(folderKey(directory.path));
+        }
+    }
+    const auto insideOf = [](const QStringList& keys, const QString& key) {
+        return std::any_of(keys.cbegin(), keys.cend(), [&key](const QString& folder) {
+            return key.startsWith(folder);
+        });
+    };
+    QSet<QString> loaded;
+    const auto loadedTracks = PlayerInfo::instance().getLoadedTracks();
+    for (const TrackPointer& pTrack : loadedTracks) {
+        if (pTrack) {
+            loaded.insert(RekordboxFeature::localKey(pTrack->getLocation()));
+        }
+    }
+
+    QVariantList moves;
+    QHash<QString, int> moveOfFile; // a file that is in the collection twice moves once
+    QSet<QString> seenThere;
+    QSet<QString> targets;
+    int unmatched = 0;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        const QString path = QDir::cleanPath(QDir::fromNativeSeparators(
+                track.value(QStringLiteral("path")).toString()));
+        if (track.value(QStringLiteral("path")).toString().isEmpty() ||
+                m_matches.value(id).value(QStringLiteral("url")).toString().isEmpty()) {
+            continue; // the file is not there
+        }
+        const QString key = RekordboxFeature::localKey(path);
+        const auto known = moveOfFile.constFind(key);
+        if (known != moveOfFile.constEnd()) {
+            if (known.value() >= 0) {
+                QVariantMap move = moves.at(known.value()).toMap();
+                move.insert(QStringLiteral("ids"),
+                        move.value(QStringLiteral("ids")).toStringList() << id);
+                moves[known.value()] = move;
+            }
+            continue;
+        }
+        moveOfFile.insert(key, -1);
+        const bool inFrom = fromKeys.isEmpty() ? !track.value(QStringLiteral("outside")).toBool()
+                                               : insideOf(fromKeys, key);
+        int fits = -1;
+        for (int i = 0; i < rules.size() && fits < 0; ++i) {
+            const QVariantList& conditions = rules.at(i).conditions;
+            if (rules.at(i).problem.isEmpty() &&
+                    std::all_of(conditions.cbegin(), conditions.cend(), [&track](const QVariant& c) {
+                        return conditionFits(c.toMap(), track);
+                    })) {
+                fits = i;
+            }
+        }
+        if (fits < 0) {
+            unmatched += inFrom ? 1 : 0;
+            continue;
+        }
+        Rule& rule = rules[fits];
+        if (key.startsWith(rule.key)) {
+            ++rule.there; // skipped
+            continue;
+        }
+        if (!inFrom) {
+            continue;
+        }
+        const QString to = rule.folder + (rule.folder.endsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) +
+                QFileInfo(path).fileName();
+        QString problem;
+        if (loaded.contains(key)) {
+            problem = QStringLiteral("loaded in a deck");
+        } else if (QFileInfo::exists(to) || targets.contains(RekordboxFeature::localKey(to))) {
+            problem = QStringLiteral("a file of this name is there already");
+        } else if (QStorageInfo(path).rootPath() != QStorageInfo(rule.folder).rootPath()) {
+            problem = QStringLiteral("the folder is on another drive");
+        }
+        if (problem.isEmpty()) {
+            targets.insert(RekordboxFeature::localKey(to));
+            ++rule.toMove;
+        }
+        moveOfFile.insert(key, static_cast<int>(moves.size()));
+        moves.append(QVariantMap{{QStringLiteral("ids"), QStringList{id}},
+                {QStringLiteral("title"), track.value(QStringLiteral("title")).toString()},
+                {QStringLiteral("artist"), track.value(QStringLiteral("artist")).toString()},
+                {QStringLiteral("rating"), track.value(QStringLiteral("rating")).toInt()},
+                {QStringLiteral("from"), path},
+                {QStringLiteral("to"), to},
+                {QStringLiteral("rule"), fits},
+                {QStringLiteral("problem"), problem}});
+    }
+    QVariantList ruleInfos;
+    for (const Rule& rule : std::as_const(rules)) {
+        ruleInfos.append(QVariantMap{{QStringLiteral("toMove"), rule.toMove},
+                {QStringLiteral("there"), rule.there},
+                {QStringLiteral("outside"),
+                        rule.problem.isEmpty() && !insideOf(musicKeys, rule.key)},
+                {QStringLiteral("problem"), rule.problem}});
+    }
+    return {{QStringLiteral("rules"), ruleInfos},
+            {QStringLiteral("moves"), moves},
+            {QStringLiteral("unmatched"), unmatched}};
+}
+
+QVariantMap QmlPcSyncProxy::moveFiles(const QVariantList& moves) {
+    QList<FileMove> list;
+    for (const QVariant& value : moves) {
+        const QVariantMap map = value.toMap();
+        const FileMove move{map.value(QStringLiteral("ids")).toStringList(),
+                map.value(QStringLiteral("title")).toString(),
+                map.value(QStringLiteral("from")).toString(),
+                map.value(QStringLiteral("to")).toString()};
+        if (!move.ids.isEmpty() && !move.from.isEmpty() && !move.to.isEmpty() &&
+                map.value(QStringLiteral("problem")).toString().isEmpty()) {
+            list.append(move);
+        }
+    }
+    return runFileMoves(list, false);
+}
+
+QVariantMap QmlPcSyncProxy::lastMove() const {
+    QString state;
+    QString time;
+    const QList<FileMove> moves = loadFileMoves(&state, &time);
+    return {{QStringLiteral("count"),
+                    state == QLatin1String("done") ? static_cast<int>(moves.size()) : 0},
+            {QStringLiteral("time"), time}};
+}
+
+QVariantMap QmlPcSyncProxy::undoLastMove() {
+    QString state;
+    QString time;
+    QList<FileMove> moves = loadFileMoves(&state, &time);
+    if (state != QLatin1String("done")) {
+        moves.clear();
+    }
+    for (FileMove& move : moves) {
+        std::swap(move.from, move.to);
+    }
+    return runFileMoves(moves, true);
+}
+
+void QmlPcSyncProxy::saveFileMoves(const QList<FileMove>& moves, const QString& state) {
+    QJsonArray list;
+    for (const FileMove& move : moves) {
+        list.append(QJsonObject{{QStringLiteral("ids"), QJsonArray::fromStringList(move.ids)},
+                {QStringLiteral("title"), move.title},
+                {QStringLiteral("from"), move.from},
+                {QStringLiteral("to"), move.to}});
+    }
+    writeJsonFile(settingsFile(kFileMovesFile),
+            QJsonObject{{QStringLiteral("state"), state},
+                    {QStringLiteral("time"),
+                            QDateTime::currentDateTime().toString(
+                                    QStringLiteral("yyyy-MM-dd HH:mm"))},
+                    {QStringLiteral("moves"), list}});
+}
+
+QList<QmlPcSyncProxy::FileMove> QmlPcSyncProxy::loadFileMoves(
+        QString* pState, QString* pTime) const {
+    const QJsonObject root = readJsonFile(settingsFile(kFileMovesFile));
+    *pState = root.value(QStringLiteral("state")).toString();
+    *pTime = root.value(QStringLiteral("time")).toString();
+    QList<FileMove> moves;
+    for (const QJsonValue& value : root.value(QStringLiteral("moves")).toArray()) {
+        const QJsonObject move = value.toObject();
+        moves.append({move.value(QStringLiteral("ids")).toVariant().toStringList(),
+                move.value(QStringLiteral("title")).toString(),
+                move.value(QStringLiteral("from")).toString(),
+                move.value(QStringLiteral("to")).toString()});
+    }
+    return moves;
+}
+
+QVariantMap QmlPcSyncProxy::runFileMoves(const QList<FileMove>& moves, bool undo) {
+    QStringList errors;
+    const auto result = [&errors](int moved) {
+        return QVariantMap{{QStringLiteral("moved"), moved}, {QStringLiteral("errors"), errors}};
+    };
+#ifdef FLXXX3_REKORDBOX_DB
+    if (moves.isEmpty()) {
+        return result(0);
+    }
+    const bool withRekordbox = usesMasterDb();
+    if (withRekordbox) {
+        // rekordbox only has its own master.db open (a copy for a test can be written).
+        const bool ownDb = QFileInfo(dbPath()).absoluteFilePath().compare(
+                                   QFileInfo(RekordboxMasterDb::defaultPath()).absoluteFilePath(),
+                                   Qt::CaseInsensitive) == 0;
+        if (ownDb && RekordboxMasterDb::rekordboxRunning()) {
+            errors.append(QStringLiteral("rekordbox is open. Close it first."));
+            return result(0);
+        }
+    }
+    Library* pMixxxLibrary = QmlLibraryProxy::get();
+    if ((m_prefetch.isValid() && !m_prefetch.isFinished()) ||
+            (pMixxxLibrary && pMixxxLibrary->trackCollectionManager() &&
+                    pMixxxLibrary->trackCollectionManager()->isLibraryScanActive())) {
+        errors.append(QStringLiteral("The library is being read. Try again in a moment."));
+        return result(0);
+    }
+    if (withRekordbox && RekordboxMasterDb::changeStamp(dbPath()) != m_dbStamp) {
+        loadLocalCollection();
+        errors.append(QStringLiteral("rekordbox changed something meanwhile. Look at the list again."));
+        return result(0);
+    }
+
+    // First the note what is going to happen (recoverFileMoves), then the files.
+    // If nothing is moved in the end, the run before can still be undone.
+    const QJsonObject before = readJsonFile(settingsFile(kFileMovesFile));
+    saveFileMoves(moves, QStringLiteral("moving"));
+    QList<FileMove> done;
+    for (const FileMove& move : moves) {
+        const QString name = QFileInfo(move.from).fileName();
+        if (!QFileInfo::exists(move.from)) {
+            errors.append(name + QStringLiteral(": the file is not there"));
+            continue;
+        }
+        if (QFileInfo::exists(move.to)) {
+            errors.append(name + QStringLiteral(": a file of this name is there already"));
+            continue;
+        }
+        if (undo) {
+            QDir().mkpath(QFileInfo(move.to).absolutePath());
+        }
+        QFile file(move.from);
+        if (!file.rename(move.to)) {
+            errors.append(name + QStringLiteral(": ") + file.errorString());
+            continue;
+        }
+        done.append(move);
+    }
+    const auto putBack = [&done, &errors]() {
+        for (const FileMove& move : std::as_const(done)) {
+            if (!QFile::rename(move.to, move.from)) {
+                errors.append(QStringLiteral("Not put back: ") +
+                        QDir::toNativeSeparators(move.to));
+            }
+        }
+    };
+    if (withRekordbox && !done.isEmpty()) {
+        QJsonArray changes;
+        for (const FileMove& move : std::as_const(done)) {
+            for (const QString& id : move.ids) {
+                if (!id.startsWith(QLatin1String("fx:"))) {
+                    changes.append(QJsonObject{{QStringLiteral("op"), QStringLiteral("moveFile")},
+                            {QStringLiteral("track"), id},
+                            {QStringLiteral("from"), move.from},
+                            {QStringLiteral("to"), move.to}});
+                }
+            }
+        }
+        QString error;
+        if (!changes.isEmpty() &&
+                !RekordboxMasterDb::applyChanges(dbPath(), changes, true, &m_newIds, &error)) {
+            // All or nothing: the files go back to where rekordbox looks for them.
+            putBack();
+            errors.prepend(QStringLiteral("Nothing was moved, rekordbox cannot be written: ") + error);
+            writeJsonFile(settingsFile(kFileMovesFile), before);
+            return result(0);
+        }
+        m_lastBackup = QDateTime::currentDateTimeUtc();
+        m_writtenStamp = RekordboxMasterDb::changeStamp(dbPath());
+    }
+    if (done.isEmpty()) {
+        writeJsonFile(settingsFile(kFileMovesFile), before);
+        return result(0);
+    }
+    fileMovesDone(done);
+    // Undo: what could not be put back can be tried again.
+    if (undo) {
+        QList<FileMove> left;
+        for (const FileMove& move : moves) {
+            if (QFileInfo::exists(move.from)) {
+                left.append({move.ids, move.title, move.to, move.from});
+            }
+        }
+        saveFileMoves(left, QStringLiteral("done"));
+    } else {
+        saveFileMoves(done, QStringLiteral("done"));
+    }
+    kLogger.warning() << done.size() << "of" << moves.size()
+                      << (undo ? "files put back" : "files moved into folders") << errors;
+    m_dbStamp = 0;
+    m_foldersStamp = 0;
+    loadLocalCollection();
+    return result(static_cast<int>(done.size()));
+#else
+    Q_UNUSED(moves);
+    Q_UNUSED(undo);
+    return result(0);
+#endif
+}
+
+void QmlPcSyncProxy::fileMovesDone(const QList<FileMove>& moves) {
+#ifdef FLXXX3_REKORDBOX_DB
+    if (moves.isEmpty()) {
+        return;
+    }
+    QList<QPair<QString, QString>> paths;
+    QHash<QString, QString> newPaths;
+    QVariantMap urls;
+    for (const FileMove& move : moves) {
+        paths.append({move.from, move.to});
+        newPaths.insert(RekordboxFeature::localKey(move.from), move.to);
+        urls.insert(QUrl::fromLocalFile(move.from).toString(),
+                QUrl::fromLocalFile(move.to).toString());
+    }
+    Library* pMixxxLibrary = QmlLibraryProxy::get();
+    if (pMixxxLibrary && pMixxxLibrary->trackCollectionManager() &&
+            pMixxxLibrary->trackCollectionManager()->internalCollection()) {
+        pMixxxLibrary->trackCollectionManager()->internalCollection()->relocateFiles(paths);
+    }
+    mixxx::flxxx3db::Database db;
+    if (s_pConfig && db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig)) && db.begin()) {
+        QHash<QString, QString> stored; // key -> the path as it is stored
+        QSqlQuery query(db.database());
+        query.exec(QStringLiteral("SELECT path FROM track_files WHERE device = 'pc'"));
+        while (query.next()) {
+            const QString path = query.value(0).toString();
+            stored.insert(RekordboxFeature::localKey(path), path);
+        }
+        query.prepare(QStringLiteral(
+                "UPDATE OR REPLACE track_files SET path = :to WHERE device = 'pc' AND path = :from"));
+        for (auto it = newPaths.cbegin(); it != newPaths.cend(); ++it) {
+            if (stored.contains(it.key())) {
+                query.bindValue(QStringLiteral(":to"), it.value());
+                query.bindValue(QStringLiteral(":from"), stored.value(it.key()));
+                query.exec();
+            }
+        }
+        db.commit();
+    }
+    RekordboxFeature::moveLocalStamps(paths);
+    // A file that was taken out of FLXXX3 once lay at the new place: the one moved there now
+    // must not be hidden with it.
+    {
+        QSet<QString> places;
+        for (const FileMove& move : moves) {
+            places.insert(RekordboxFeature::localKey(move.to));
+        }
+        QJsonObject root = readJsonFile(settingsFile(kHiddenFilesFile));
+        const QJsonArray files = root.value(QStringLiteral("files")).toArray();
+        QJsonArray left;
+        for (const QJsonValue& value : files) {
+            if (!places.contains(value.toString())) {
+                left.append(value);
+            }
+        }
+        if (left.size() != files.size()) {
+            root.insert(QStringLiteral("files"), left);
+            writeJsonFile(settingsFile(kHiddenFilesFile), root);
+        }
+    }
+    if (QmlTrackNotesProxy::instance()) {
+        QmlTrackNotesProxy::instance()->moveFiles(paths);
+    }
+    for (int i = 0; i < m_pendingTracks.size(); ++i) {
+        QJsonObject pending = m_pendingTracks.at(i).toObject();
+        const auto it = newPaths.constFind(RekordboxFeature::localKey(
+                pending.value(QStringLiteral("path")).toString()));
+        if (it != newPaths.constEnd()) {
+            pending.insert(QStringLiteral("path"), QDir::toNativeSeparators(it.value()));
+            m_pendingTracks[i] = pending;
+        }
+    }
+    saveChanges();
+    // Shown at once (the library is read again in the background).
+    QJsonArray tracks = m_library.value(QStringLiteral("tracks")).toArray();
+    for (int i = 0; i < tracks.size(); ++i) {
+        QJsonObject track = tracks.at(i).toObject();
+        const auto it = newPaths.constFind(
+                RekordboxFeature::localKey(track.value(QStringLiteral("path")).toString()));
+        if (it == newPaths.constEnd()) {
+            continue;
+        }
+        track.insert(QStringLiteral("path"), it.value());
+        tracks[i] = track;
+        QVariantMap match;
+        match.insert(QStringLiteral("url"), QUrl::fromLocalFile(it.value()).toString());
+        match.insert(QStringLiteral("match"), QStringLiteral("path"));
+        m_matches.insert(track.value(QStringLiteral("id")).toString(), match);
+    }
+    m_library.insert(QStringLiteral("tracks"), tracks);
+    emit filesMoved(urls);
+    emit libraryChanged();
+#else
+    Q_UNUSED(moves);
+#endif
+}
+
+void QmlPcSyncProxy::recoverFileMoves() {
+    QString state;
+    QString time;
+    const QList<FileMove> moves = loadFileMoves(&state, &time);
+    if (state != QLatin1String("moving")) {
+        return;
+    }
+    // rekordbox is written in one go: where it has the new place the move is finished, where
+    // it has the old one (or does not know the file) the file goes back.
+    QHash<QString, QString> pathOf;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        pathOf.insert(track.value(QStringLiteral("id")).toString(),
+                RekordboxFeature::localKey(track.value(QStringLiteral("path")).toString()));
+    }
+    QList<FileMove> done;
+    for (const FileMove& move : moves) {
+        if (QFileInfo::exists(move.from) || !QFileInfo::exists(move.to)) {
+            continue; // was not moved
+        }
+        if (pathOf.value(move.ids.value(0)) == RekordboxFeature::localKey(move.to)) {
+            done.append(move);
+        } else if (!QFile::rename(move.to, move.from)) {
+            kLogger.warning() << "Cannot put back" << move.to;
+        }
+    }
+    kLogger.warning() << "FLXXX3 was ended while files were moved:" << done.size() << "of"
+                      << moves.size() << "are moved, the others are back";
+    fileMovesDone(done);
+    saveFileMoves(done, QStringLiteral("done"));
+    m_dbStamp = 0;
+    m_foldersStamp = 0;
+    loadLocalCollection();
 }
 
 QString QmlPcSyncProxy::removeFile(const QString& pathOrUrl, bool fromDisk) {
