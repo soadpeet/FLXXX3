@@ -61,11 +61,11 @@ Item {
     // Number, or a speaker for the current track.
     Text {
         anchors.verticalCenter: parent.verticalCenter
-        color: row.isCurrent ? row.player.accent : (row.header ? row.dimColor : "#6e6e78")
+        color: row.isCurrent || row.sortedBy("") ? row.player.accent : (row.header ? row.dimColor : "#6e6e78")
         font.pixelSize: row.textSize
         horizontalAlignment: Text.AlignRight
         rightPadding: Math.round(row.player.u * 0.2)
-        text: row.header ? "#" : (row.isCurrent ? (row.player.playing ? "▶" : "❚❚") : String(row.number))
+        text: row.header ? (row.sortedBy("") ? "# ▲" : "#") : (row.isCurrent ? (row.player.playing ? "▶" : "❚❚") : String(row.number))
         width: row.cols.num
         x: row.cols.numX
     }

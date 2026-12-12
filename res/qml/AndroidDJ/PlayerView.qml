@@ -68,11 +68,11 @@ Rectangle {
         root.tableCols = cols;
         Mixxx.Config.setAndroidSetting("player_table_cols", cols.join(","));
     }
-    // Sorting. Phone: the button above the list (sortMenu). Computer: a click on a column name ("added:desc"; "" = the order of the list:
-    // artist and title, in a playlist its own order). The library keeps its sorting; a playlist
-    // starts in its own order each time it is opened.
+    // Sorting. Phone: the button above the list (sortMenu). Computer: a click on a column name ("added:desc"; "" = by number: artist
+    // and title, in a playlist its own order). By number is the standard: at every start, and
+    // each time a playlist is opened.
     readonly property bool inPlaylist: root.tab === "playlists" && !root.searchOpen
-    property string librarySort: Mixxx.Config.androidSetting("player_sort", "")
+    property string librarySort: ""
     property string playlistSort: ""
     onPcPlaylistChanged: {
         root.playlistSort = "";
@@ -88,7 +88,6 @@ Rectangle {
             root.playlistSort = state;
         } else {
             root.librarySort = state;
-            Mixxx.Config.setAndroidSetting("player_sort", state);
         }
         pcTrackView.positionViewAtBeginning();
     }
@@ -454,6 +453,9 @@ Rectangle {
             if (root.tab === "tracks" || root.searchOpen)
                 list = list.slice().sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title));
         }
+        // The number belongs to the track: its place in the playlist (or in the library), also
+        // when the list is sorted by something else or searched.
+        list = list.map((t, i) => Object.assign({}, t, { number: i + 1 }));
         if (root.searchOpen && root.pcSearch.trim() !== "") {
             const words = root.pcSearch.toLowerCase().split(/\s+/).filter(w => w !== "");
             list = list.filter(t => {
@@ -1732,10 +1734,8 @@ Rectangle {
             && Mixxx.PcSync.playlistsEditable && Mixxx.PcSync.isPlaylist(root.pcPlaylist.slice(3));
     }
     function startReorder() {
-        if (!root.canReorder)
+        if (!root.canReorder || root.sortState !== "")
             return;
-        if (root.sortState !== "")
-            root.setSort("");
         const y = pcTrackView.contentY;
         root.reorderList = root.pcTracks.slice();
         root.reorderMoves = [];
@@ -2967,7 +2967,6 @@ Rectangle {
             id: trackRow
 
             required property int index
-            required property var cover_art
             readonly property var info: root.listRevision >= 0 && root.tracklist ? root.tracklist.rowInfo(index) : ({})
             readonly property bool isCurrent: root.current && root.tracklist && String(root.tracklist.getUrl(index)) === root.current.url
             readonly property bool selected: root.desktop && root.selectedUrl !== "" && !!root.tracklist && String(root.tracklist.getUrl(index)) === root.selectedUrl
@@ -2985,37 +2984,23 @@ Rectangle {
             }
             width: ListView.view.width
 
-            Rectangle {
+            // Phone: the number of the track.
+            Text {
                 id: cover
 
-                readonly property color tint: root.colorFor(trackRow.info)
-
+                color: trackRow.isCurrent ? root.accent : "#9a9aa4"
+                font.pixelSize: Math.round(root.lf * 0.95)
+                font.weight: Font.Medium
+                fontSizeMode: Text.HorizontalFit
+                horizontalAlignment: Text.AlignRight
+                text: String(trackRow.index + 1)
                 visible: !root.desktop
-                clip: true
-                color: root.tileColor(tint)
-                height: Math.round(root.lu * 2.5)
-                radius: Math.round(root.lu * 0.35)
-                width: height
+                width: Math.round(root.lu * 2.5)
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.lu * 1.0)
+                    leftMargin: Math.round(root.lu * 0.5)
                     verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    color: cover.tint
-                    font.pixelSize: Math.round(root.lf * 1.0)
-                    font.weight: Font.DemiBold
-                    text: String(trackRow.info ? trackRow.info.title || "" : "").trim().charAt(0).toUpperCase()
-                }
-                Image {
-                    anchors.fill: parent
-                    asynchronous: true
-                    fillMode: Image.PreserveAspectCrop
-                    source: trackRow.cover_art || ""
-                    sourceSize: Qt.size(128, 128)
                 }
             }
             Column {
@@ -3257,7 +3242,8 @@ Rectangle {
             }
             ListBarButton {
                 label: "Reorder"
-                visible: root.canReorder && root.pcTracks.length > 1
+                // Only in the order of the numbers (the standard).
+                visible: root.canReorder && root.sortState === "" && root.pcTracks.length > 1
                 onTapped: root.startReorder()
             }
         }
@@ -3373,6 +3359,8 @@ Rectangle {
             required property int index
             required property var modelData
             readonly property bool here: modelData.url !== ""
+            // While the order is changed (and in the history): the row.
+            readonly property int number: root.reorderMode || !modelData.number ? index + 1 : modelData.number
             readonly property bool isCurrent: here && root.current && root.current.url === modelData.url
             readonly property bool selected: root.desktop && here && root.selectedUrl !== "" && root.selectedUrl === modelData.url
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
@@ -3394,29 +3382,23 @@ Rectangle {
             opacity: here || root.reorderMode ? 1 : 0.38
             width: ListView.view.width
 
-            Rectangle {
+            // Phone: the number of the track.
+            Text {
                 id: pcCover
 
-                readonly property color tint: root.colorFor(pcRow.modelData)
-
+                color: pcRow.isCurrent ? root.accent : "#9a9aa4"
+                font.pixelSize: Math.round(root.lf * 0.95)
+                font.weight: Font.Medium
+                fontSizeMode: Text.HorizontalFit
+                horizontalAlignment: Text.AlignRight
+                text: String(pcRow.number)
                 visible: !root.desktop
-                color: root.tileColor(tint)
-                height: Math.round(root.lu * 2.5)
-                radius: Math.round(root.lu * 0.35)
-                width: height
+                width: Math.round(root.lu * 2.5)
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.lu * 1.0)
+                    leftMargin: Math.round(root.lu * 0.5)
                     verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    color: pcCover.tint
-                    font.pixelSize: Math.round(root.lf * 1.0)
-                    font.weight: Font.DemiBold
-                    text: pcRow.here ? (pcRow.modelData.title || "?").charAt(0).toUpperCase() : "–"
                 }
             }
             Column {
@@ -3500,7 +3482,7 @@ Rectangle {
                 here: pcRow.here
                 info: pcRow.modelData
                 isCurrent: pcRow.isCurrent
-                number: pcRow.index + 1
+                number: pcRow.number
                 player: root
                 visible: root.desktop
             }
@@ -5585,7 +5567,7 @@ Rectangle {
         { id: "key", t: "Key" }, { id: "rating", t: "Rating" }]
     function sortLabel() {
         const c = root.sortChoices.find(x => x.id === root.sortColumn);
-        return c ? c.t : (root.inPlaylist ? "Playlist order" : "Sort");
+        return c ? c.t : "#  Number";
     }
     Popup {
         id: sortMenu
@@ -5624,7 +5606,7 @@ Rectangle {
                 topPadding: Math.round(root.u * 0.6)
             }
             Repeater {
-                model: [{ id: "", t: root.inPlaylist ? "Playlist order" : "Default order" }].concat(root.sortChoices)
+                model: [{ id: "", t: root.inPlaylist ? "#  Number (playlist order)" : "#  Number" }].concat(root.sortChoices)
 
                 MenuRow {
                     id: sortRow
