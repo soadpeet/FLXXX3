@@ -23,6 +23,12 @@ Popup {
     readonly property real u: player.u * (player.desktop ? 0.72 : 1)
     readonly property real f: player.f * (player.desktop ? 0.78 : 1)
 
+    // "Shown info": the row being dragged (-1 = none), where it goes, how far it is moved.
+    property int infoFrom: -1
+    property int infoTo: -1
+    property real infoShift: 0
+    onClosed: infoFrom = -1
+
     function toggle(list, id) {
         const i = list.indexOf(id);
         return i >= 0 ? list.filter(x => x !== id) : list.concat([id]);
@@ -518,15 +524,90 @@ Popup {
                     }
                 }
                 Repeater {
-                    model: dialog.player.desktop ? [] : dialog.player.infoFields
+                    // In the order of the lists; key and rating (always at the right) last.
+                    model: dialog.player.desktop ? [] : dialog.player.infoOrder.concat(["key", "rating"]).map(
+                        id => dialog.player.infoFields.find(x => x.id === id))
 
                     Item {
                         id: infoRow
 
+                        required property int index
                         required property var modelData
+                        readonly property bool movable: index < dialog.player.infoOrder.length
+                        readonly property bool moving: dialog.infoFrom === index
 
                         height: Math.round(dialog.u * 2.8)
                         width: parent.width
+                        z: moving ? 2 : 0
+
+                        // While a row is dragged the others make room.
+                        transform: Translate {
+                            y: infoRow.moving ? dialog.infoShift
+                                : !infoRow.movable || dialog.infoFrom < 0 ? 0
+                                : infoRow.index > dialog.infoFrom && infoRow.index <= dialog.infoTo ? -infoRow.height
+                                : infoRow.index < dialog.infoFrom && infoRow.index >= dialog.infoTo ? infoRow.height : 0
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "#2a2a32"
+                            radius: Math.round(dialog.u * 0.3)
+                            visible: infoRow.moving
+                        }
+                        // The handle: drag it to change the order.
+                        Item {
+                            id: infoHandle
+
+                            height: parent.height
+                            visible: infoRow.movable
+                            width: Math.round(dialog.u * 2.8)
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: Math.round(dialog.u * 0.28)
+
+                                Repeater {
+                                    model: 3
+
+                                    Rectangle {
+                                        color: infoRow.moving ? dialog.player.accent : "#9a9aa4"
+                                        height: Math.max(2, Math.round(dialog.u * 0.14))
+                                        radius: height / 2
+                                        width: Math.round(dialog.u * 1.4)
+                                    }
+                                }
+                            }
+                            MouseArea {
+                                property real startY: 0
+
+                                anchors.fill: parent
+                                preventStealing: true
+                                onCanceled: dialog.infoFrom = -1
+                                onPositionChanged: mouse => {
+                                    if (!infoRow.moving)
+                                        return;
+                                    const last = dialog.player.infoOrder.length - 1;
+                                    // The content does not move with the row: a fixed place to measure.
+                                    const dy = mapToItem(content, mouse.x, mouse.y).y - startY;
+                                    dialog.infoShift = Math.max(-infoRow.index * infoRow.height, Math.min((last - infoRow.index) * infoRow.height, dy));
+                                    dialog.infoTo = infoRow.index + Math.round(dialog.infoShift / infoRow.height);
+                                }
+                                onPressed: mouse => {
+                                    startY = mapToItem(content, mouse.x, mouse.y).y;
+                                    dialog.infoShift = 0;
+                                    dialog.infoTo = infoRow.index;
+                                    dialog.infoFrom = infoRow.index;
+                                }
+                                onReleased: {
+                                    const from = dialog.infoFrom;
+                                    const to = dialog.infoTo;
+                                    dialog.infoFrom = -1;
+                                    // Later: the new order builds the rows again.
+                                    if (from >= 0 && to !== from)
+                                        Qt.callLater(dialog.player.moveInfo, from, to);
+                                }
+                            }
+                        }
 
                         Rectangle {
                             anchors.bottom: parent.bottom
@@ -536,6 +617,7 @@ Popup {
                         }
                         Text {
                             anchors.left: parent.left
+                            anchors.leftMargin: infoHandle.width + Math.round(dialog.u * 0.3)
                             anchors.verticalCenter: parent.verticalCenter
                             color: "#ececf1"
                             font.pixelSize: Math.round(dialog.f * 0.92)
@@ -577,6 +659,16 @@ Popup {
                             }
                         }
                     }
+                }
+
+                Text {
+                    visible: !dialog.player.desktop
+                    color: "#8a8a96"
+                    font.pixelSize: Math.round(dialog.f * 0.7)
+                    text: "Drag the lines at the left to change the order in the library. The top line is the title or the artist, whichever comes first. Key and rating stay at the right."
+                    topPadding: Math.round(dialog.u * 0.4)
+                    width: parent.width
+                    wrapMode: Text.WordWrap
                 }
 
                 // ---- quick fields ----

@@ -165,7 +165,27 @@ Rectangle {
     // ---- computer: the columns of the track table ----
     // Every column has its own width (in row units, the user drags it in the header); the last
     // column shown takes the rest of the row. Too narrow a window: all get narrower alike.
-    readonly property var columnOrder: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "added", "created", "comment"]
+    // The order is the user's (drag a column name); columns hidden now keep their place.
+    readonly property var columnStandard: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "added", "created", "comment"]
+    property var columnOrder: fullOrder(listSetting("player_col_order", ""), columnStandard)
+    // A stored order: without unknown and double names, what is missing goes to the end.
+    function fullOrder(stored, all) {
+        const known = stored.filter((k, i) => all.indexOf(k) >= 0 && stored.indexOf(k) === i);
+        return known.concat(all.filter(k => known.indexOf(k) < 0));
+    }
+    function setColumnOrder(order) {
+        root.columnOrder = root.fullOrder(order, root.columnStandard);
+        Mixxx.Config.setAndroidSetting("player_col_order", root.columnOrder.join(","));
+    }
+    // Moves a column in front of the column `before` ("" = to the end).
+    function moveColumn(id, before) {
+        if (id === before)
+            return;
+        const order = root.columnOrder.filter(k => k !== id);
+        const i = before === "" ? -1 : order.indexOf(before);
+        order.splice(i < 0 ? order.length : i, 0, id);
+        root.setColumnOrder(order);
+    }
     readonly property var columnDefaults: ({ title: 16, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
     property var colWidths: {
         const o = {};
@@ -2261,6 +2281,16 @@ Rectangle {
         const v = Mixxx.Config.androidSetting(name, fallback);
         return v === "" ? [] : v.split(",");
     }
+    // Phone: the order of the infos in the lists (settings: drag the handle). Key and rating
+    // have their own place at the right.
+    readonly property var infoStandard: ["title", "artist", "album", "genre", "bpm", "duration", "comment"]
+    property var infoOrder: fullOrder(listSetting("player_info_order", ""), infoStandard)
+    function moveInfo(from, to) {
+        const order = root.infoOrder.slice();
+        order.splice(to, 0, order.splice(from, 1)[0]);
+        root.infoOrder = order;
+        Mixxx.Config.setAndroidSetting("player_info_order", order.join(","));
+    }
     property var showLib: listSetting("player_show_lib", "title,artist,duration,rating")
     property var showSongOwn: listSetting("player_show_song", "title,artist,bpm,key,rating")
     property bool showSame: Mixxx.Config.androidSetting("player_show_same", "0") === "1"
@@ -2323,7 +2353,7 @@ Rectangle {
         const show = root.showLib;
         const parts = [];
         let main = "";
-        for (const id of ["title", "artist", "album", "genre", "bpm", "duration", "comment"]) {
+        for (const id of root.infoOrder) {
             if (show.indexOf(id) < 0)
                 continue;
             let v = "";
@@ -2905,12 +2935,26 @@ Rectangle {
                 columnMenu.open();
             }
         }
-        // A click on a column name sorts (the library of the computer; not the history).
+        // A click on a column name sorts (the library of the computer; not the history),
+        // dragging it moves the column.
+        property string movedColumn: ""
+        property real movedX: 0
+        // In front of which column it goes ("" = to the end).
+        property string movedBefore: ""
+        function moveTo(x) {
+            tableHeader.movedX = x;
+            const next = root.shownColumns().find(k => x < tableHeader.cols[k + "X"] + tableHeader.cols[k] / 2);
+            tableHeader.movedBefore = next || "";
+        }
         Repeater {
-            model: root.pcSource && !root.historyTab ? ["num"].concat(root.columnOrder) : []
+            model: ["num"].concat(root.columnOrder)
 
             MouseArea {
+                id: columnArea
+
                 required property string modelData
+                property real pressX: 0
+                property bool moved: false
 
                 acceptedButtons: Qt.LeftButton
                 cursorShape: Qt.PointingHandCursor
@@ -2920,7 +2964,63 @@ Rectangle {
                 x: tableHeader.cols[modelData + "X"] || 0
                 z: 1
 
-                onClicked: root.clickColumn(modelData)
+                preventStealing: true
+
+                onCanceled: tableHeader.movedColumn = ""
+                onClicked: {
+                    if (!moved && root.pcSource && !root.historyTab)
+                        root.clickColumn(modelData);
+                }
+                onPositionChanged: mouse => {
+                    if (modelData === "num" || (!moved && Math.abs(mouse.x - pressX) < root.u * 0.6))
+                        return;
+                    moved = true;
+                    tableHeader.movedColumn = modelData;
+                    tableHeader.moveTo(mapToItem(tableHeader, mouse.x, 0).x);
+                }
+                onPressed: mouse => {
+                    moved = false;
+                    pressX = mouse.x;
+                }
+                onReleased: {
+                    if (tableHeader.movedColumn === "")
+                        return;
+                    tableHeader.movedColumn = "";
+                    // Later: the new order builds these areas again.
+                    Qt.callLater(root.moveColumn, modelData, tableHeader.movedBefore);
+                }
+            }
+        }
+        // While a column is dragged: where it goes, and its name at the mouse.
+        Rectangle {
+            color: root.accent
+            height: parent.height
+            visible: tableHeader.movedColumn !== ""
+            width: Math.max(2, Math.round(root.u * 0.14))
+            x: Math.min(tableHeader.width - width, tableHeader.movedBefore !== "" ? tableHeader.cols[tableHeader.movedBefore + "X"] : tableHeader.width)
+            z: 3
+        }
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            border.color: root.accent
+            border.width: 1
+            color: "#f026262e"
+            height: Math.round(parent.height * 0.86)
+            radius: Math.round(root.u * 0.3)
+            visible: tableHeader.movedColumn !== ""
+            width: movedName.implicitWidth + Math.round(root.u * 1.2)
+            x: Math.max(0, Math.min(tableHeader.width - width, tableHeader.movedX - width / 2))
+            z: 4
+
+            Text {
+                id: movedName
+
+                readonly property var choice: root.tableColumnChoices.find(c => c.id === tableHeader.movedColumn)
+
+                anchors.centerIn: parent
+                color: "#ffffff"
+                font.pixelSize: Math.round(root.f * 0.7)
+                text: choice ? choice.t : "Title"
             }
         }
         // Drag the edge between two column names to change the width (the line follows the
@@ -3039,6 +3139,40 @@ Rectangle {
                             anchors.fill: parent
                             onClicked: root.toggleTableColumn(parent.modelData.id)
                         }
+                    }
+                }
+                Text {
+                    color: "#7a7a84"
+                    font.pixelSize: Math.round(root.f * 0.62)
+                    leftPadding: Math.round(root.u * 0.6)
+                    rightPadding: Math.round(root.u * 0.6)
+                    bottomPadding: Math.round(root.u * 0.3)
+                    text: "Drag a column name to move the column."
+                    topPadding: Math.round(root.u * 0.4)
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                }
+                Rectangle {
+                    color: resetHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                    height: Math.round(root.u * 2.0)
+                    radius: Math.round(root.u * 0.25)
+                    visible: root.columnOrder.join() !== root.columnStandard.join()
+                    width: parent.width
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Math.round(root.u * 0.6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.accent
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        text: "Standard order"
+                    }
+                    HoverHandler {
+                        id: resetHover
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: root.setColumnOrder([])
                     }
                 }
             }
