@@ -2,6 +2,10 @@
 
 #include "util/assert.h"
 
+AnalyzerTrack::AnalyzerTrack(TrackPointer track)
+        : AnalyzerTrack(track, Options()) {
+}
+
 AnalyzerTrack::AnalyzerTrack(TrackPointer track, Options options)
         : m_track(track), m_options(options) {
     DEBUG_ASSERT(track);

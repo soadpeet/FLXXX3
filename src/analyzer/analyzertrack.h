@@ -21,7 +21,8 @@ class AnalyzerTrack {
         bool waveformAgain = false;
     };
 
-    explicit AnalyzerTrack(TrackPointer track, Options options = Options());
+    explicit AnalyzerTrack(TrackPointer track);
+    AnalyzerTrack(TrackPointer track, Options options);
 
     /// Fetches the (not-null) track to be analyzed.
     const TrackPointer& getTrack() const;
