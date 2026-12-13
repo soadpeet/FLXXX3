@@ -287,6 +287,17 @@ BpmControl::BpmControl(const QString& group,
     m_pBeatsUndoPossible->setReadOnly();
 }
 
+namespace {
+// A change by hand (the beat grid goes to the other device with the sync).
+void setEditedBeats(const TrackPointer& pTrack, const mixxx::BeatsPointer& pBeats) {
+    if (pTrack->trySetBeats(pBeats)) {
+#ifdef FLXXX3
+        emit pTrack->beatsEdited();
+#endif
+    }
+}
+} // namespace
+
 mixxx::Bpm BpmControl::getBpm() const {
     return mixxx::Bpm(m_pEngineBpm->get());
 }
@@ -313,7 +324,7 @@ void BpmControl::adjustBeatsBpm(double deltaBpm) {
     if (!newBeats) {
         return;
     }
-    pTrack->trySetBeats(*newBeats);
+    setEditedBeats(pTrack, *newBeats);
 }
 
 void BpmControl::slotAdjustBeatsFaster(double v) {
@@ -361,7 +372,7 @@ void BpmControl::slotTranslateBeatsHalf(double v) {
     if (!translatedBeats) {
         return;
     }
-    pTrack->trySetBeats(*translatedBeats);
+    setEditedBeats(pTrack, *translatedBeats);
 }
 
 void BpmControl::slotTranslateBeatsMove(double v) {
@@ -381,7 +392,7 @@ void BpmControl::slotTranslateBeatsMove(double v) {
                 sampleOffset / mixxx::kEngineChannelOutputCount;
         const auto translatedBeats = pBeats->tryTranslate(frameOffset);
         if (translatedBeats) {
-            pTrack->trySetBeats(*translatedBeats);
+            setEditedBeats(pTrack, *translatedBeats);
         }
     }
 }
@@ -395,6 +406,9 @@ void BpmControl::slotBeatsUndoAdjustment(double v) {
         return;
     }
     pTrack->undoBeatsChange();
+#ifdef FLXXX3
+    emit pTrack->beatsEdited();
+#endif
     m_pBeatsUndoPossible->forceSet(pTrack->canUndoBeatsChange());
 }
 
@@ -432,7 +446,7 @@ void BpmControl::slotBpmTapFilter(double averageLength, int numSamples) {
     if (!newBeats) {
         return;
     }
-    pTrack->trySetBeats(*newBeats);
+    setEditedBeats(pTrack, *newBeats);
 }
 
 void BpmControl::slotTempoTap(double v) {
@@ -474,7 +488,7 @@ void BpmControl::slotScaleBpm(mixxx::Beats::BpmScale bpmScale) {
     if (!newBeats) {
         return;
     }
-    pTrack->trySetBeats(*newBeats);
+    setEditedBeats(pTrack, *newBeats);
 }
 
 // static
@@ -1231,7 +1245,7 @@ void BpmControl::slotBeatsTranslate(double v) {
                     pBeats->getLastMarkerBpm(),
                     pBeats->getSubVersion());
             if (anchoredBeats) {
-                pTrack->trySetBeats(anchoredBeats);
+                setEditedBeats(pTrack, anchoredBeats);
                 return;
             }
         }
@@ -1240,7 +1254,7 @@ void BpmControl::slotBeatsTranslate(double v) {
         const mixxx::audio::FrameDiff_t frameOffset = currentPosition - closestBeat;
         const auto translatedBeats = pBeats->tryTranslate(frameOffset);
         if (translatedBeats) {
-            pTrack->trySetBeats(*translatedBeats);
+            setEditedBeats(pTrack, *translatedBeats);
         }
     }
 }
@@ -1262,7 +1276,7 @@ void BpmControl::slotBeatsTranslateMatchAlignment(double v) {
         const mixxx::audio::FrameDiff_t frameOffset = -getPhaseOffset(frameInfo().currentPosition);
         const auto translatedBeats = pBeats->tryTranslate(frameOffset);
         if (translatedBeats) {
-            pTrack->trySetBeats(*translatedBeats);
+            setEditedBeats(pTrack, *translatedBeats);
         }
     }
 }

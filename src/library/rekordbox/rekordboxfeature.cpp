@@ -2294,6 +2294,38 @@ qint64 ownTrackId(mixxx::flxxx3db::Database* pDb, const QString& contentId) {
     return pDb->trackIdForSource(QStringLiteral("rekordbox"), contentId);
 }
 
+// A stored beat grid for a file with another sample rate (computer: AIFF, phone: an MP3 of it;
+// the positions are frames). `fromRate` 0: not known, taken as it is.
+mixxx::BeatsPointer gridForRate(const QString& version,
+        const QByteArray& data,
+        int fromRate,
+        mixxx::audio::SampleRate toRate) {
+    if (version.isEmpty() || data.isEmpty() || !toRate.isValid()) {
+        return nullptr;
+    }
+    if (fromRate <= 0 || fromRate == static_cast<int>(toRate.value())) {
+        return mixxx::Beats::fromByteArray(toRate, version, QString(), data);
+    }
+    const mixxx::BeatsPointer pBeats = mixxx::Beats::fromByteArray(
+            mixxx::audio::SampleRate(fromRate), version, QString(), data);
+    if (!pBeats) {
+        return nullptr;
+    }
+    const double ratio = toRate.toDouble() / fromRate;
+    const auto scaled = [ratio](mixxx::audio::FramePos position) {
+        return mixxx::audio::FramePos(std::round(position.value() * ratio));
+    };
+    std::vector<mixxx::BeatMarker> markers;
+    for (const mixxx::BeatMarker& marker : pBeats->getMarkers()) {
+        markers.emplace_back(scaled(marker.position()), marker.beatsTillNextMarker());
+    }
+    return mixxx::Beats::fromBeatMarkers(toRate,
+            markers,
+            scaled(pBeats->getLastMarkerPosition()),
+            pBeats->getLastMarkerBpm(),
+            QString());
+}
+
 // A beat grid changed in FLXXX3 (stored in flxxx3.db) is put on the track; one of rekordbox
 // comes from its analysis file as before.
 bool applyOwnGrid(const TrackPointer& pTrack, const QString& contentId) {
@@ -2776,12 +2808,16 @@ QByteArray RekordboxFeature::waveformForSync(
     // A beat grid moved in FLXXX3 (flxxx3.db) goes along and wins on the phone.
     QString ownVersion;
     QByteArray ownGrid;
+    qint32 ownRate = 0;
     {
         mixxx::flxxx3db::Database db;
         const qint64 id = ownTrackId(&db, contentId);
         QString origin;
         if (id > 0) {
             ownGrid = db.beatgrid(id, &ownVersion, &origin);
+            if (const auto info = db.track(id)) {
+                ownRate = info->sampleRate;
+            }
         }
         if (origin != QLatin1String("flxxx3") || ownVersion.isEmpty()) {
             ownGrid.clear();
@@ -2789,7 +2825,8 @@ QByteArray RekordboxFeature::waveformForSync(
         }
     }
     if (!ownGrid.isEmpty()) {
-        *pStamp += QStringLiteral("|g") +
+        // "h": since the sample rate goes along.
+        *pStamp += QStringLiteral("|h") +
                 QString::number(qHash(ownGrid) ^ qHash(ownVersion), 16);
     }
     if (*pStamp == known) {
@@ -2805,7 +2842,7 @@ QByteArray RekordboxFeature::waveformForSync(
     QDataStream stream(&result, QIODevice::WriteOnly);
     // The beat grid too (the phone would else analyse its own one).
     stream << extData << anlzSections(twoEx.filePath(), {"PWV7"})
-           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"}) << ownVersion << ownGrid;
+           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"}) << ownVersion << ownGrid << ownRate;
     return result;
 }
 
@@ -2815,7 +2852,102 @@ void RekordboxFeature::setSyncedWaveformLookup(std::function<QString(const QStri
     s_syncedWaveformApplied.clear();
 }
 
+QString RekordboxFeature::takePhoneGrid(const QString& contentId,
+        const QString& phoneVersion,
+        const QByteArray& phoneGrid,
+        int sampleRate,
+        const QDateTime& modified,
+        const TrackPointer& pTrack) {
+    if (sampleRate <= 0) {
+        return QStringLiteral("format");
+    }
+    mixxx::flxxx3db::Database db;
+    const qint64 id = ownTrackId(&db, contentId);
+    if (id <= 0) {
+        return QStringLiteral("unknown");
+    }
+    // The file here may have another sample rate (AIFF) than the one on the phone (MP3).
+    mixxx::audio::SampleRate rateHere;
+    if (pTrack) {
+        rateHere = pTrack->getSampleRate();
+    }
+    if (!rateHere.isValid()) {
+        const auto info = db.track(id);
+        rateHere = mixxx::audio::SampleRate(
+                info && info->sampleRate > 0 ? info->sampleRate : sampleRate);
+    }
+    const mixxx::BeatsPointer pBeats =
+            gridForRate(phoneVersion, phoneGrid, sampleRate, rateHere);
+    if (!pBeats) {
+        return QStringLiteral("format");
+    }
+    const QString version = pBeats->getVersion();
+    const QByteArray grid = pBeats->toByteArray();
+    QString nowVersion;
+    QString origin;
+    const QByteArray now = db.beatgrid(id, &nowVersion, &origin);
+    if (now != grid || nowVersion != version || origin != QLatin1String("flxxx3")) {
+        if (origin == QLatin1String("flxxx3")) {
+            // Changed on both: the newer one counts.
+            QSqlQuery query(db.database());
+            query.prepare(QStringLiteral("SELECT modified FROM beatgrids WHERE track_id=:id"));
+            query.bindValue(QStringLiteral(":id"), id);
+            if (query.exec() && query.next()) {
+                const QDateTime here =
+                        QDateTime::fromString(query.value(0).toString(), Qt::ISODateWithMs);
+                if (here.isValid() && modified.isValid() && here > modified) {
+                    return QStringLiteral("older");
+                }
+            }
+        }
+        if (!db.setBeatgrid(id, grid, version, QStringLiteral("flxxx3"))) {
+            return QStringLiteral("unknown");
+        }
+        QMutexLocker locker(&s_localMutex);
+        const auto again = s_reanalysed.find(contentId);
+        if (again != s_reanalysed.end()) {
+            again->bpm = pBeats->getLastMarkerBpm().valueOr(again->bpm);
+            saveReanalysed();
+        }
+    }
+    if (pTrack) {
+        pTrack->trySetBeats(pBeats);
+    }
+    return QStringLiteral("taken");
+}
+
 namespace {
+std::function<void(const QString&, const QString&, const QByteArray&, int)> s_gridEdited;
+
+// Phone: changes of the beat grid by hand go to the computer with the sync.
+void watchEditedGrid(const TrackPointer& pTrack) {
+    {
+        QMutexLocker locker(&s_localMutex);
+        if (!s_gridEdited) {
+            return;
+        }
+    }
+    Track* p = pTrack.get();
+    if (p->property("flxxx3GridWatched").toBool()) {
+        return;
+    }
+    p->setProperty("flxxx3GridWatched", true);
+    // At once, in the thread of the change: the track may be gone a moment later.
+    QObject::connect(p, &Track::beatsEdited, p, [p]() {
+                const mixxx::BeatsPointer pBeats = p->getBeats();
+                std::function<void(const QString&, const QString&, const QByteArray&, int)> handler;
+                {
+                    QMutexLocker locker(&s_localMutex);
+                    handler = s_gridEdited;
+                }
+                if (handler && pBeats) {
+                    handler(p->getLocation(),
+                            pBeats->getVersion(),
+                            pBeats->toByteArray(),
+                            static_cast<int>(pBeats->getSampleRate().value()));
+                } }, Qt::DirectConnection);
+}
+
 // Phone: the waveform and beat grid of rekordbox from the computer instead of an own analysis.
 void applySyncedWaveform(const TrackPointer& pTrack) {
     const QString location = pTrack->getLocation();
@@ -2838,28 +2970,32 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     // The beat grid of rekordbox, unless the track has it already (also when it was moved on
     // the phone since: that stays).
     const auto pBeats = pTrack->getBeats();
-    if (QFileInfo::exists(base + QStringLiteral(".OWN"))) {
+    if (QFileInfo::exists(base + QStringLiteral(".PHONE"))) {
+        // Moved on this phone and not on the computer yet: stays.
+    } else if (QFileInfo::exists(base + QStringLiteral(".OWN"))) {
         // The grid moved in FLXXX3 on the computer: once after it came (moved on the phone
         // since: that stays).
         if (QFileInfo::exists(base + QStringLiteral(".ownnew"))) {
             QFile file(base + QStringLiteral(".OWN"));
             QString version;
             QByteArray data;
+            qint32 sampleRate = 0;
             if (file.open(QIODevice::ReadOnly)) {
                 QDataStream stream(&file);
-                stream >> version >> data;
+                stream >> version >> data >> sampleRate;
             }
-            const mixxx::BeatsPointer pOwn = data.isEmpty()
-                    ? mixxx::BeatsPointer()
-                    : mixxx::Beats::fromByteArray(
-                              pTrack->getSampleRate(), version, QString(), data);
-            if (pOwn && pTrack->trySetBeats(pOwn)) {
+            const mixxx::BeatsPointer pOwn =
+                    gridForRate(version, data, sampleRate, pTrack->getSampleRate());
+            if (pOwn) {
+                pTrack->trySetBeats(pOwn);
                 QFile::remove(base + QStringLiteral(".ownnew"));
             }
         }
     } else if (QFileInfo::exists(base + QStringLiteral(".DAT")) &&
-            (!pBeats || pBeats->getSubVersion() != mixxx::rekordboxconstants::beatsSubversion)) {
+            (!pBeats || pBeats->getSubVersion() != mixxx::rekordboxconstants::beatsSubversion ||
+                    QFileInfo::exists(base + QStringLiteral(".rbnew")))) {
         readAnalyze(pTrack, pTrack->getSampleRate(), 0, true, base + QStringLiteral(".DAT"));
+        QFile::remove(base + QStringLiteral(".rbnew"));
     }
     if (waveformDone) {
         return;
@@ -2878,12 +3014,19 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
 }
 } // namespace
 
+void RekordboxFeature::setGridEditedHandler(
+        std::function<void(const QString&, const QString&, const QByteArray&, int)> handler) {
+    QMutexLocker locker(&s_localMutex);
+    s_gridEdited = std::move(handler);
+}
+
 void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
     if (pTrack && importLocalData(pTrack)) {
         return;
     }
     if (pTrack) {
         applySyncedWaveform(pTrack);
+        watchEditedGrid(pTrack);
     }
     if (!pTrack || !g_pRekordboxCollection) {
         return;

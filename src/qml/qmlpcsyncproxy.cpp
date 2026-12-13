@@ -12,6 +12,7 @@
 // objbase.h makes "interface" a keyword; the code below uses it as a name.
 #undef interface
 #endif
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -43,6 +44,7 @@
 #include <cmath>
 #include <functional>
 
+#include "control/controlobject.h"
 #include "library/library.h"
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/trackcollection.h"
@@ -379,6 +381,21 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
             }
         });
         pPollTimer->start();
+    } else {
+        // Beat grids moved by hand on this phone go to the computer.
+        QPointer<QmlPcSyncProxy> pThis(this);
+        RekordboxFeature::setGridEditedHandler([pThis](const QString& location,
+                                                       const QString& version,
+                                                       const QByteArray& grid,
+                                                       int sampleRate) {
+            const QString modified =
+                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [=]() {
+                if (pThis) {
+                    pThis->gridEdited(location, version, grid, sampleRate, modified);
+                }
+            });
+        });
     }
 }
 
@@ -564,6 +581,8 @@ void QmlPcSyncProxy::loadLocalCollection() {
 QmlPcSyncProxy::~QmlPcSyncProxy() {
     if (serverAvailable()) {
         RekordboxFeature::setLocalCuesChangedHandler(nullptr);
+    } else {
+        RekordboxFeature::setGridEditedHandler(nullptr);
     }
     stopServer();
 }
@@ -1284,6 +1303,17 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         reply(pSocket, 200, answer);
         return;
     }
+    if (method == "POST" && path == "/flxxx3/grids") {
+        // Beat grids changed on the phone.
+        loadLocalCollection();
+        reply(pSocket,
+                200,
+                receiveGrids(QJsonDocument::fromJson(body)
+                                     .object()
+                                     .value(QStringLiteral("grids"))
+                                     .toArray()));
+        return;
+    }
     reply(pSocket, 404, QJsonObject{{QStringLiteral("error"), QStringLiteral("unknown")}});
 }
 
@@ -1550,7 +1580,16 @@ void QmlPcSyncProxy::sync() {
             return;
         }
     }
+    // Then the beat grids changed on the phone, before the newer ones of the computer come.
+    if (!m_gridsSent) {
+        m_gridsSent = true;
+        if (sendGrids(true)) {
+            setStatus(QStringLiteral("Sending beat grids …"), true);
+            return;
+        }
+    }
     m_notesSent = false;
+    m_gridsSent = false;
     if (!m_pNetwork) {
         m_pNetwork = new QNetworkAccessManager(this);
     }
@@ -1744,17 +1783,30 @@ void QmlPcSyncProxy::fetchWaveforms() {
             QString ownVersion;
             QByteArray ownGrid;
             QDataStream parts(waveform);
-            parts >> ext >> twoEx >> grid >> ownVersion >> ownGrid;
+            qint32 ownRate = 0; // (not sent by an older FLXXX3)
+            parts >> ext >> twoEx >> grid >> ownVersion >> ownGrid >> ownRate;
             bool ok = !ext.isEmpty();
+            // The grid of rekordbox counts (again), or rekordbox made a new one.
+            QFile oldGrid(base + QStringLiteral(".DAT"));
+            const bool hadGrid = oldGrid.open(QIODevice::ReadOnly);
+            const bool gridIsNew = !grid.isEmpty() &&
+                    (QFileInfo::exists(base + QStringLiteral(".OWN")) ||
+                            (hadGrid && oldGrid.readAll() != grid));
+            oldGrid.close();
             // The beat grid moved in FLXXX3 on the computer: taken over at the next load.
             if (ownGrid.isEmpty()) {
                 QFile::remove(base + QStringLiteral(".OWN"));
                 QFile::remove(base + QStringLiteral(".ownnew"));
+                if (gridIsNew) {
+                    QFile marker(base + QStringLiteral(".rbnew"));
+                    ok = marker.open(QIODevice::WriteOnly) && ok;
+                }
             } else {
+                QFile::remove(base + QStringLiteral(".rbnew"));
                 QSaveFile own(base + QStringLiteral(".OWN"));
                 if (own.open(QIODevice::WriteOnly)) {
                     QDataStream out(&own);
-                    out << ownVersion << ownGrid;
+                    out << ownVersion << ownGrid << ownRate;
                 }
                 QFile marker(base + QStringLiteral(".ownnew"));
                 ok = ok && own.commit() && marker.open(QIODevice::WriteOnly);
@@ -1917,6 +1969,8 @@ void QmlPcSyncProxy::ping() {
             sync(); // "Sync now" on the computer
         } else if (!m_changes.isEmpty()) {
             sendChanges(); // playlist changes made while not connected
+        } else if (!m_busy && QDateTime::currentMSecsSinceEpoch() >= m_gridRetryAt) {
+            sendGrids(false); // beat grids changed while not connected
         }
     });
 }
@@ -2744,6 +2798,74 @@ QVariantList QmlPcSyncProxy::missingFiles() const {
 
 QVariantList QmlPcSyncProxy::checkList(const QString& kind) const {
     QVariantList list;
+    if (kind == QLatin1String("removed")) {
+        QSet<QString> hidden;
+        for (const QJsonValue& value : readJsonFile(settingsFile(kHiddenFilesFile))
+                                               .value(QStringLiteral("files"))
+                                               .toArray()) {
+            hidden.insert(value.toString());
+        }
+        const auto add = [&list](const QString& title, const QString& artist, const QString& path) {
+            // In the recycle bin or moved away: nothing that could come back.
+            if (!QFileInfo::exists(path)) {
+                return;
+            }
+            QVariantMap entry;
+            entry.insert(QStringLiteral("title"),
+                    title.isEmpty() ? QFileInfo(path).completeBaseName() : title);
+            entry.insert(QStringLiteral("artist"), artist);
+            entry.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
+            list.append(entry);
+        };
+        // Title, artist and the spelling of the path from the Mixxx library.
+        Library* pLibrary = QmlLibraryProxy::get();
+        if (!hidden.isEmpty() && pLibrary && pLibrary->trackCollectionManager() &&
+                pLibrary->trackCollectionManager()->internalCollection()) {
+            QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
+            query.setForwardOnly(true);
+            if (query.exec(QStringLiteral(
+                        "SELECT library.title, library.artist, track_locations.location "
+                        "FROM library JOIN track_locations "
+                        "ON library.location = track_locations.id"))) {
+                while (query.next()) {
+                    const QString path = query.value(2).toString();
+                    if (hidden.remove(RekordboxFeature::localKey(path))) {
+                        add(query.value(0).toString(), query.value(1).toString(), path);
+                    }
+                }
+            }
+        }
+#ifdef FLXXX3_REKORDBOX_DB
+        // Files outside the music folders: what rekordbox knows of them.
+        mixxx::flxxx3db::Database db;
+        const QString ownDb = s_pConfig ? mixxx::flxxx3db::Database::defaultPath(s_pConfig)
+                                        : QString();
+        if (!hidden.isEmpty() && QFileInfo::exists(ownDb) && db.open(ownDb)) {
+            QSqlQuery query(db.database());
+            query.setForwardOnly(true);
+            if (query.exec(QStringLiteral(
+                        "SELECT tracks.title, tracks.artist, track_files.path FROM tracks "
+                        "JOIN track_files ON track_files.track_id = tracks.id "
+                        "WHERE track_files.device = 'pc'"))) {
+                while (query.next()) {
+                    const QString path = query.value(2).toString();
+                    if (hidden.remove(RekordboxFeature::localKey(path))) {
+                        add(query.value(0).toString(), query.value(1).toString(), path);
+                    }
+                }
+            }
+        }
+#endif
+        for (const QString& key : std::as_const(hidden)) {
+            add(QString(), QString(), key);
+        }
+        std::sort(list.begin(), list.end(), [](const QVariant& a, const QVariant& b) {
+            return a.toMap().value(QStringLiteral("path")).toString().compare(
+                           b.toMap().value(QStringLiteral("path")).toString(),
+                           Qt::CaseInsensitive) < 0;
+        });
+        return list;
+    }
     if (!serverAvailable()) {
         // Phone: "missing" = tracks of the computer that are not on this device, "own" =
         // files of this device the computer does not know; "outside" does not exist here.
@@ -3636,6 +3758,35 @@ void QmlPcSyncProxy::recoverFileMoves() {
     m_dbStamp = 0;
     m_foldersStamp = 0;
     loadLocalCollection();
+}
+
+void QmlPcSyncProxy::restoreFiles(const QStringList& paths) {
+    QSet<QString> keys;
+    for (const QString& path : paths) {
+        keys.insert(RekordboxFeature::localKey(path));
+    }
+    const QString filePath = settingsFile(kHiddenFilesFile);
+    QJsonObject root = readJsonFile(filePath);
+    const QJsonArray files = root.value(QStringLiteral("files")).toArray();
+    QJsonArray rest;
+    for (const QJsonValue& value : files) {
+        if (!keys.contains(value.toString())) {
+            rest.append(value);
+        }
+    }
+    if (rest.size() == files.size()) {
+        return;
+    }
+    root.insert(QStringLiteral("files"), rest);
+    writeJsonFile(filePath, root);
+    kLogger.warning() << "Back in FLXXX3:" << (files.size() - rest.size()) << "files";
+    if (serverAvailable()) {
+        m_dbStamp = 0;
+        m_foldersStamp = 0;
+        loadLocalCollection();
+    } else {
+        rematch();
+    }
 }
 
 QString QmlPcSyncProxy::removeFile(const QString& pathOrUrl, bool fromDisk) {
@@ -4598,6 +4749,208 @@ void QmlPcSyncProxy::takePlayerNotes() {
         kLogger.warning() << "player notes for rekordbox:" << taken << "values";
     }
 #endif
+}
+
+// Computer: beat grids changed on the phone go into flxxx3.db and onto the tracks.
+QJsonObject QmlPcSyncProxy::receiveGrids(const QJsonArray& grids) {
+    QHash<QString, QString> pathOf;
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        pathOf.insert(track.value(QStringLiteral("id")).toString(),
+                track.value(QStringLiteral("path")).toString());
+    }
+    QSet<QString> playing;
+    const auto loadedTracks = PlayerInfo::instance().getLoadedTracks();
+    for (auto it = loadedTracks.constBegin(); it != loadedTracks.constEnd(); ++it) {
+        if (it.value() && ControlObject::get(ConfigKey(it.key(), QStringLiteral("play"))) > 0) {
+            playing.insert(RekordboxFeature::localKey(it.value()->getLocation()));
+        }
+    }
+    Library* pLibrary = QmlLibraryProxy::get();
+    QJsonArray results;
+    int taken = 0;
+    for (const QJsonValue& value : grids) {
+        const QJsonObject grid = value.toObject();
+        const QString id = grid.value(QStringLiteral("id")).toString();
+        const QString path = pathOf.value(id);
+        QString result = QStringLiteral("unknown");
+        if (!path.isEmpty() && playing.contains(RekordboxFeature::localKey(path))) {
+            // Not under a running track: the phone sends it again.
+            result = QStringLiteral("busy");
+        } else if (!path.isEmpty()) {
+            const TrackPointer pTrack = pLibrary && pLibrary->trackCollectionManager()
+                    ? pLibrary->trackCollectionManager()->getTrackByRef(
+                              TrackRef::fromFilePath(path))
+                    : TrackPointer();
+            result = RekordboxFeature::takePhoneGrid(id,
+                    grid.value(QStringLiteral("version")).toString(),
+                    QByteArray::fromBase64(
+                            grid.value(QStringLiteral("data")).toString().toLatin1()),
+                    grid.value(QStringLiteral("rate")).toInt(),
+                    QDateTime::fromString(
+                            grid.value(QStringLiteral("modified")).toString(), Qt::ISODateWithMs),
+                    pTrack);
+        }
+        kLogger.warning() << "beat grid from the phone:" << result << path;
+        if (result == QLatin1String("taken")) {
+            ++taken;
+        }
+        results.append(QJsonObject{{QStringLiteral("id"), id},
+                {QStringLiteral("modified"), grid.value(QStringLiteral("modified"))},
+                {QStringLiteral("result"), result}});
+    }
+    if (taken > 0) {
+        // (Not inside the request: reading the list again takes a moment.)
+        QTimer::singleShot(0, this, &QmlPcSyncProxy::refreshAnalysis);
+    }
+    return QJsonObject{{QStringLiteral("results"), results}};
+}
+
+// Phone: kept as a file per track next to its waveform until the computer has it.
+void QmlPcSyncProxy::gridEdited(const QString& location,
+        const QString& version,
+        const QByteArray& grid,
+        int sampleRate,
+        const QString& modified) {
+    const QString id = trackIdForUrl(QUrl::fromLocalFile(location).toString());
+    // Only tracks of rekordbox on the computer ("fx:", "ph:": not in rekordbox).
+    if (id.isEmpty() || id.contains(QLatin1Char(':')) || id.contains(QLatin1Char('/'))) {
+        return;
+    }
+    QSaveFile file(waveformDir() + QLatin1Char('/') + id + QStringLiteral(".PHONE"));
+    if (!file.open(QIODevice::WriteOnly)) {
+        kLogger.warning() << "beat grid not kept:" << file.errorString();
+        return;
+    }
+    QDataStream stream(&file);
+    stream << version << grid << static_cast<qint32>(sampleRate) << modified;
+    if (!file.commit()) {
+        kLogger.warning() << "beat grid not kept:" << file.errorString();
+        return;
+    }
+    if (!m_pGridTimer) {
+        m_pGridTimer = new QTimer(this);
+        m_pGridTimer->setSingleShot(true);
+        m_pGridTimer->setInterval(3000);
+        connect(m_pGridTimer, &QTimer::timeout, this, [this]() {
+            if (m_pcOnline && !m_busy) {
+                sendGrids(false);
+            }
+        });
+    }
+    m_pGridTimer->start();
+}
+
+bool QmlPcSyncProxy::sendGrids(bool thenSync) {
+    if (serverAvailable() || m_token.isEmpty() || m_host.isEmpty()) {
+        return false;
+    }
+    if (m_gridsSending) {
+        m_syncAfterGrids = m_syncAfterGrids || thenSync;
+        return true;
+    }
+    const QDir dir(waveformDir());
+    QJsonArray batch;
+    int bytes = 0;
+    const QStringList files = dir.entryList({QStringLiteral("*.PHONE")}, QDir::Files, QDir::Name);
+    for (const QString& name : files) {
+        QFile file(dir.filePath(name));
+        QString version;
+        QByteArray grid;
+        qint32 sampleRate = 0;
+        QString modified;
+        if (file.open(QIODevice::ReadOnly)) {
+            QDataStream stream(&file);
+            stream >> version >> grid >> sampleRate >> modified;
+        }
+        if (grid.isEmpty()) {
+            continue;
+        }
+        const QJsonObject item{{QStringLiteral("id"), QFileInfo(name).completeBaseName()},
+                {QStringLiteral("version"), version},
+                {QStringLiteral("data"), QString::fromLatin1(grid.toBase64())},
+                {QStringLiteral("rate"), sampleRate},
+                {QStringLiteral("modified"), modified}};
+        const int size =
+                static_cast<int>(QJsonDocument(item).toJson(QJsonDocument::Compact).size()) + 1;
+        if (bytes + size > kMaxRequestBytes - 1024) {
+            continue; // with the next part
+        }
+        bytes += size;
+        batch.append(item);
+    }
+    if (batch.isEmpty()) {
+        return false;
+    }
+    if (!m_pNetwork) {
+        m_pNetwork = new QNetworkAccessManager(this);
+    }
+    m_gridsSending = true;
+    m_syncAfterGrids = thenSync;
+    QNetworkRequest request(
+            QUrl(QStringLiteral("http://%1:%2/flxxx3/grids").arg(m_host).arg(m_port)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toLatin1());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setTransferTimeout(30000);
+    QNetworkReply* pReply = m_pNetwork->post(request,
+            QJsonDocument(QJsonObject{{QStringLiteral("grids"), batch}})
+                    .toJson(QJsonDocument::Compact));
+    connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
+        pReply->deleteLater();
+        m_gridsSending = false;
+        const bool thenSync = m_syncAfterGrids;
+        m_syncAfterGrids = false;
+        const int code = pReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject answer = QJsonDocument::fromJson(pReply->readAll()).object();
+        int done = 0;
+        bool stampsChanged = false;
+        for (const QJsonValue& value : answer.value(QStringLiteral("results")).toArray()) {
+            const QJsonObject item = value.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            const QString result = item.value(QStringLiteral("result")).toString();
+            if (id.isEmpty() || id.contains(QLatin1Char('/')) ||
+                    result == QLatin1String("busy") || result == QLatin1String("unknown")) {
+                continue; // stays for the next time
+            }
+            QFile file(waveformDir() + QLatin1Char('/') + id + QStringLiteral(".PHONE"));
+            QString version;
+            QByteArray grid;
+            qint32 sampleRate = 0;
+            QString modified;
+            if (file.open(QIODevice::ReadOnly)) {
+                QDataStream stream(&file);
+                stream >> version >> grid >> sampleRate >> modified;
+                file.close();
+            }
+            if (modified != item.value(QStringLiteral("modified")).toString()) {
+                continue; // changed again meanwhile
+            }
+            file.remove();
+            ++done;
+            if (result == QLatin1String("older")) {
+                // The one of the computer is newer: fetched with the next sync.
+                loadWaveformStamps();
+                m_waveformStamps.remove(id);
+                stampsChanged = true;
+            }
+            kLogger.warning() << "beat grid for the computer:" << id << result;
+        }
+        if (stampsChanged) {
+            saveWaveformStamps();
+        }
+        if (code != 200 || done == 0) {
+            m_gridRetryAt = QDateTime::currentMSecsSinceEpoch() + 60000;
+        }
+        if (code != 200) {
+            kLogger.warning() << "beat grids not sent:" << code;
+        } else if (done > 0 && sendGrids(thenSync)) {
+            return; // the next part
+        }
+        if (thenSync) {
+            sync(); // the collection (m_gridsSent: not sent twice)
+        }
+    });
+    return true;
 }
 
 // Phone: the notes not yet on the PC go there (only tracks the PC knows).

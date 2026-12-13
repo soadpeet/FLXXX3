@@ -495,6 +495,8 @@ class Track : public QObject {
     void waveformSummaryUpdated();
     void coverArtUpdated();
     void beatsUpdated();
+    /// FLXXX3: the beat grid was changed by hand on a deck (not by an analysis or an import).
+    void beatsEdited();
     void replayGainUpdated(mixxx::ReplayGain replayGain);
     // This signal indicates that ReplayGain is being adjusted, and pregains should be
     // adjusted in the opposite direction to compensate (no audible change).

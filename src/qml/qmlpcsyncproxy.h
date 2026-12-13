@@ -243,7 +243,8 @@ class QmlPcSyncProxy : public QObject {
     /// The tracks of the collection whose file is not on the disk: [{ title, artist, path }].
     Q_INVOKABLE QVariantList missingFiles() const;
     /// Lists for the library check: kind "missing" (file not on the disk), "outside" (in rekordbox,
-    /// the file is outside the music folders) or "own" (in the music folders, not in rekordbox).
+    /// the file is outside the music folders), "own" (in the music folders, not in rekordbox) or
+    /// "removed" (taken out of FLXXX3, the file is still on the disk).
     /// [{ title, artist, path }]
     Q_INVOKABLE QVariantList checkList(const QString& kind) const;
     /// Tracks that are there more than once (same file name or same artist and title, in
@@ -256,6 +257,8 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE QString removeFile(const QString& pathOrUrl, bool fromDisk);
     // Several files at once (the collection is read again once).
     Q_INVOKABLE QString removeFiles(const QStringList& pathsOrUrls, bool fromDisk);
+    /// Files taken out of the library come back ("removed" of checkList).
+    Q_INVOKABLE void restoreFiles(const QStringList& paths);
     /// Deletes tracks from the rekordbox collection (master.db, with all playlists); written
     /// like the playlist changes (backup first, only while rekordbox is closed).
     Q_INVOKABLE int deleteTracks(const QStringList& trackIds);
@@ -418,6 +421,16 @@ class QmlPcSyncProxy : public QObject {
     void takePcValuesIntoNotes();
     /// Computer: the notes of a phone ({ notes: [{ key, modified, id, fields }] }).
     QJsonObject receiveNotes(const QJsonArray& notes);
+    /// Computer: beat grids changed on the phone.
+    QJsonObject receiveGrids(const QJsonArray& grids);
+    /// Phone: a beat grid was changed by hand: kept until the computer has it.
+    void gridEdited(const QString& location,
+            const QString& version,
+            const QByteArray& grid,
+            int sampleRate,
+            const QString& modified);
+    /// Phone: those grids to the computer (false: nothing to send). `thenSync`: sync() after it.
+    bool sendGrids(bool thenSync);
     // Computer: cues changed on a deck (rekordbox kinds) and stars / comments given in the
     // player of the computer: into flxxx3.db and onto the change list for rekordbox.
     void deckCuesChanged(const QString& location, const QJsonArray& cues);
@@ -503,6 +516,11 @@ class QmlPcSyncProxy : public QObject {
     bool m_sending = false;               // phone
     bool m_syncAfterSend = false;         // phone: sync() waits for the changes to go out
     bool m_notesSent = false;             // phone: the notes of this sync went out already
+    bool m_gridsSent = false;             // phone: the beat grids too
+    bool m_gridsSending = false;          // phone
+    qint64 m_gridRetryAt = 0;             // phone: the computer could not take one: not at once again
+    bool m_syncAfterGrids = false;        // phone: sync() waits for the beat grids to go out
+    QTimer* m_pGridTimer = nullptr;       // phone: sends a little after the last change
     QStringList m_seenUids;               // computer: changes already taken (no doubles)
     int m_matched = 0;
     int m_ambiguous = 0;

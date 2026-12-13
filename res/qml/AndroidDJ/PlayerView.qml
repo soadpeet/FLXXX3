@@ -847,7 +847,7 @@ Rectangle {
                 parts.push(lists + (lists === 1 ? " Playlist" : " Playlists"));
             return parts.join(", ");
         }
-        return entry.count !== undefined ? entry.count + " tracks" : "";
+        return entry.count !== undefined ? entry.count + (entry.count === 1 ? " track" : " tracks") : "";
     }
 
     // The source of the lists: the chosen one of the DJ mode, else the first stick, else the
@@ -1545,9 +1545,9 @@ Rectangle {
 
     // ---- computer: the check of the library ----
     // "missing" (rekordbox knows it, the file is gone), "outside" (outside the music folders),
-    // "own" (in the music folders, not in rekordbox)
+    // "own" (in the music folders, not in rekordbox), "removed" (taken out of FLXXX3)
     property string checkKind: "missing"
-    property var checkLists: ({ missing: [], outside: [], own: [], dupes: [] })
+    property var checkLists: ({ missing: [], outside: [], own: [], dupes: [], removed: [] })
     property int dupeGroups: 0
     function refreshCheck() {
         // Duplicates: a line per track, then a line per file of it.
@@ -1564,7 +1564,8 @@ Rectangle {
             // Only files (not streaming tracks like "soundcloud:tracks:…").
             missing: Mixxx.PcSync.checkList("missing").filter(t => /^([A-Za-z]:[\\\/]|\\\\|\/)/.test(t.path)),
             outside: Mixxx.PcSync.checkList("outside"),
-            own: Mixxx.PcSync.checkList("own")
+            own: Mixxx.PcSync.checkList("own"),
+            removed: Mixxx.PcSync.checkList("removed")
         };
     }
     // The ticked rows of the check (key: the path, else the id).
@@ -1604,6 +1605,12 @@ Rectangle {
             rbDeleteDialog.ask(list);
         else
             removeDialog.ask(list);
+    }
+    function checkPutBack(list) {
+        if (!list || list.length === 0)
+            return;
+        Mixxx.PcSync.restoreFiles(list.map(t => t.path));
+        root.refreshCheck();
     }
     function fileUrlOf(path) {
         // "%", "#" and "?" are part of the file name, not of the URL.
@@ -2023,7 +2030,6 @@ Rectangle {
     property bool showSame: Mixxx.Config.androidSetting("player_show_same", "0") === "1"
     readonly property var showSong: showSame ? showLib : showSongOwn
     property var quickFields: listSetting("player_quick", "comment")
-    property bool automix: Mixxx.Config.androidSetting("player_automix", "0") === "1"
     property bool showKeys: Mixxx.Config.androidSetting("player_keys", "1") === "1"
     // Computer: the opacity of the window in PLAYER mode (Utility > Window).
     property real windowOpacity: {
@@ -2046,7 +2052,6 @@ Rectangle {
         Mixxx.Config.setAndroidSetting("player_show_song", root.showSongOwn.join(","));
         Mixxx.Config.setAndroidSetting("player_show_same", root.showSame ? "1" : "0");
         Mixxx.Config.setAndroidSetting("player_quick", root.quickFields.join(","));
-        Mixxx.Config.setAndroidSetting("player_automix", root.automix ? "1" : "0");
         Mixxx.Config.setAndroidSetting("player_keys", root.showKeys ? "1" : "0");
     }
 
@@ -3942,8 +3947,8 @@ Rectangle {
             x: Math.round(root.u * 0.4)
 
             Repeater {
-                model: root.desktop ? [{ id: "missing", t: "Missing files" }, { id: "outside", t: "Outside the music folders" }, { id: "own", t: "Not in rekordbox" }, { id: "dupes", t: "Duplicates" }]
-                                    : [{ id: "missing", t: "Not on this " + root.deviceName().toLowerCase() }, { id: "own", t: "Not on the PC" }, { id: "dupes", t: "Duplicates" }]
+                model: root.desktop ? [{ id: "missing", t: "Missing files" }, { id: "outside", t: "Outside the music folders" }, { id: "own", t: "Not in rekordbox" }, { id: "dupes", t: "Duplicates" }, { id: "removed", t: "Removed from FLXXX3" }]
+                                    : [{ id: "missing", t: "Not on this " + root.deviceName().toLowerCase() }, { id: "own", t: "Not on the PC" }, { id: "dupes", t: "Duplicates" }, { id: "removed", t: "Removed from FLXXX3" }]
 
                 Rectangle {
                     id: kindChip
@@ -3998,11 +4003,13 @@ Rectangle {
             color: root.textDim
             font.pixelSize: Math.round(root.f * 0.72)
             text: !root.desktop ? (root.checkKind === "missing" ? "Tracks of the PC that are not on this " + root.deviceName().toLowerCase() + " (or not found). Copy them into a music folder to have them here."
+                                  : root.checkKind === "removed" ? "Taken out of FLXXX3, but the file is still on this " + root.deviceName().toLowerCase() + "."
                                   : root.checkKind === "own" ? "Files of your music folders the PC does not know (or not since the last Connect to PC)."
                                   : "Tracks that are on this " + root.deviceName().toLowerCase() + " more than once: the same file name or the same artist and title. Orange: the PC knows the file.")
-                                  + (root.checkKind === "missing" ? "   Tap: the whole path." : "   Box: tick.  Tap: the whole path.  Hold: play, delete.")
+                                  + (root.checkKind === "missing" ? "   Tap: the whole path." : root.checkKind === "removed" ? "   Box: tick.  Tap: the whole path.  Hold: play, put back." : "   Box: tick.  Tap: the whole path.  Hold: play, delete.")
                 : (root.checkKind === "missing" ? "rekordbox knows these tracks, but the file is not on the disk any more. They can be deleted from rekordbox."
                 : root.checkKind === "outside" ? "In rekordbox and on the disk, but outside your music folders: they show only in playlists."
+                : root.checkKind === "removed" ? "Taken out of FLXXX3, but the file is still on the disk. Put back: in the library again (files outside your music folders: in the playlists)."
                 : root.checkKind === "own" ? "In your music folders, but not in rekordbox: FLXXX3 analyses them itself. Orange: a copy of a file rekordbox has in another folder."
                 : "Tracks that are in your music folders more than once: the same file name or the same artist and title. Orange: the file is in rekordbox.")
                 + (root.checkKind === "missing" ? "   Click: tick.  Double click: open the folder.  Right click: more."
@@ -4036,9 +4043,14 @@ Rectangle {
                 onClicked: root.checkSel = {}
             }
             ToolChip {
+                text: "Put back " + root.checkSelCount
+                visible: root.checkSelCount > 0 && root.checkKind === "removed"
+                onClicked: root.checkPutBack(root.checkSelected())
+            }
+            ToolChip {
                 danger: true
                 text: (root.checkKind === "missing" ? "Delete " : "Remove ") + root.checkSelCount + " …"
-                visible: root.checkSelCount > 0
+                visible: root.checkSelCount > 0 && root.checkKind !== "removed"
                 onClicked: root.checkDelete(root.checkSelected())
             }
             Text {
@@ -4272,9 +4284,9 @@ Rectangle {
                 anchors.centerIn: parent
                 color: root.textDim
                 font.pixelSize: Math.round(root.lf * 0.9)
-                text: !root.desktop && Mixxx.PcSync.trackCount === 0 && root.checkKind !== "dupes" ? "Connect to PC first: then FLXXX3 knows the tracks of the PC."
-                    : !root.desktop ? (root.checkKind === "missing" ? "All tracks of the PC are here." : root.checkKind === "own" ? "The PC knows every file here." : "No track is there twice.")
-                    : root.checkKind === "missing" ? "No file is missing." : (root.checkKind === "outside" ? "All rekordbox tracks are in your music folders." : root.checkKind === "own" ? "Every track of your music folders is in rekordbox." : "No track is there twice.")
+                text: !root.desktop && Mixxx.PcSync.trackCount === 0 && root.checkKind !== "dupes" && root.checkKind !== "removed" ? "Connect to PC first: then FLXXX3 knows the tracks of the PC."
+                    : !root.desktop ? (root.checkKind === "removed" ? "No track was removed." : root.checkKind === "missing" ? "All tracks of the PC are here." : root.checkKind === "own" ? "The PC knows every file here." : "No track is there twice.")
+                    : root.checkKind === "removed" ? "No track was removed." : root.checkKind === "missing" ? "No file is missing." : (root.checkKind === "outside" ? "All rekordbox tracks are in your music folders." : root.checkKind === "own" ? "Every track of your music folders is in rekordbox." : "No track is there twice.")
                 visible: checkList.count === 0
             }
         }
@@ -6360,12 +6372,15 @@ Rectangle {
                 }
                 DialogButton {
                     full: true
-                    text: "Remove …"
+                    text: root.checkKind === "removed" ? "Put back" : "Remove …"
                     visible: checkDetails.canTick
                     onClicked: {
                         const e = checkDetails.entry;
                         checkDetails.close();
-                        root.checkDelete([e]);
+                        if (root.checkKind === "removed")
+                            root.checkPutBack([e]);
+                        else
+                            root.checkDelete([e]);
                     }
                 }
                 DialogButton {
@@ -6439,12 +6454,16 @@ Rectangle {
                 }
             }
             MenuRow {
-                text: (checkMenu.targets.length > 1 ? (root.checkKind === "missing" ? "Delete " : "Remove ") + checkMenu.targets.length + " ticked …"
+                text: root.checkKind === "removed" ? (checkMenu.targets.length > 1 ? "Put back " + checkMenu.targets.length + " ticked" : "Put back")
+                    : (checkMenu.targets.length > 1 ? (root.checkKind === "missing" ? "Delete " : "Remove ") + checkMenu.targets.length + " ticked …"
                                                     : (root.checkKind === "missing" ? "Delete …" : "Remove …"))
                 onClicked: {
                     const list = checkMenu.targets;
                     checkMenu.close();
-                    root.checkDelete(list);
+                    if (root.checkKind === "removed")
+                        root.checkPutBack(list);
+                    else
+                        root.checkDelete(list);
                 }
             }
         }

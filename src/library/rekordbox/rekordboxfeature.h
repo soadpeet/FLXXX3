@@ -25,6 +25,7 @@
 #pragma once
 
 #include <QFuture>
+#include <QDateTime>
 #include <functional>
 #include <optional>
 #include <QHash>
@@ -151,6 +152,21 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// FLXXX3 sync, phone: file location -> where the waveforms of rekordbox taken over from
     /// the computer lie (path without extension; empty: none).
     static void setSyncedWaveformLookup(std::function<QString(const QString&)> lookup);
+    /// FLXXX3 sync, phone: called (in any thread) when a beat grid was changed by hand on a deck.
+    static void setGridEditedHandler(std::function<void(const QString& location,
+                    const QString& version,
+                    const QByteArray& grid,
+                    int sampleRate)> handler);
+    /// FLXXX3 sync, computer: a beat grid changed on the phone (`modified`: when). Kept in
+    /// flxxx3.db and put on `pTrack` (the file here, may be null). Returns "taken", "older"
+    /// (changed here since: that one counts), "format" (unreadable)
+    /// or "unknown" (rekordbox does not know the track).
+    static QString takePhoneGrid(const QString& contentId,
+            const QString& version,
+            const QByteArray& grid,
+            int sampleRate,
+            const QDateTime& modified,
+            const TrackPointer& pTrack);
     /// flxxx3.db: beat grid and waveform previews of the tracks of rekordbox come from there
     /// (empty: from the analysis files of rekordbox).
     static void setOwnDatabase(const QString& path);
