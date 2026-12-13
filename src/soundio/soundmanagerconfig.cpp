@@ -630,17 +630,15 @@ void SoundManagerConfig::loadDefaults(SoundManager* soundManager, unsigned int f
         QList<SoundDevicePointer> outputDevices =
                 soundManager->getDeviceList(m_api, true, false);
 #if defined(FLXXX3) && defined(__ANDROID__)
-        // Without controller: headphones (wired, Bluetooth, USB) before the
-        // built-in speaker and earpiece.
+        // Without controller: the output Android chooses, not a certain device.
         std::stable_sort(outputDevices.begin(),
                 outputDevices.end(),
                 [](const SoundDevicePointer& a, const SoundDevicePointer& b) {
-                    const auto builtIn = [](const SoundDevicePointer& pDevice) {
-                        const QString& name = pDevice->getDeviceId().name;
-                        return name.endsWith(QStringLiteral(": Speaker")) ||
-                                name.endsWith(QStringLiteral(": Earpiece"));
+                    const auto isSystem = [](const SoundDevicePointer& pDevice) {
+                        return pDevice->getDeviceId().name ==
+                                QLatin1String(kAndroidSystemOutput);
                     };
-                    return !builtIn(a) && builtIn(b);
+                    return isSystem(a) && !isSystem(b);
                 });
 #endif
 #if defined(FLXXX3) && defined(__WINDOWS__)

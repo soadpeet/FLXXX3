@@ -3918,6 +3918,35 @@ bool QmlPcSyncProxy::removeFromPlaylist(const QString& playlistId, const QString
     return true;
 }
 
+int QmlPcSyncProxy::addTracksToPlaylist(const QString& playlistId, const QStringList& trackIds) {
+    const auto before = m_changes.size();
+    m_collectChanges = true;
+    for (const QString& trackId : trackIds) {
+        addToPlaylist(playlistId, trackId);
+    }
+    m_collectChanges = false;
+    const int count = static_cast<int>(m_changes.size() - before);
+    if (count > 0) {
+        changesAdded();
+    }
+    return count;
+}
+
+int QmlPcSyncProxy::removeTracksFromPlaylist(
+        const QString& playlistId, const QStringList& trackIds) {
+    const auto before = m_changes.size();
+    m_collectChanges = true;
+    for (const QString& trackId : trackIds) {
+        removeFromPlaylist(playlistId, trackId);
+    }
+    m_collectChanges = false;
+    const int count = static_cast<int>(m_changes.size() - before);
+    if (count > 0) {
+        changesAdded();
+    }
+    return count;
+}
+
 void QmlPcSyncProxy::moveTracksInPlaylist(const QString& playlistId, const QVariantList& moves) {
     const auto before = m_changes.size();
     m_collectChanges = true;

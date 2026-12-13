@@ -9,9 +9,9 @@ Rectangle {
     id: root
 
     // Sized so that both columns (34 u and 28 u wide) fit next to each other.
-    // Size unit: the left column needs about 31 units of height, so that it fits on low screens
-    // (phones) too.
-    readonly property real u: Math.max(7, Math.floor(Math.min(width / 66, height / 31)))
+    // Size unit: the left column with the mode buttons below it needs about 31 units of height
+    // (with BEAT MATCH 35), so that it fits on low screens (phones) too.
+    readonly property real u: Math.max(7, Math.floor(Math.min(width / 66, height / (cdjView ? 35 : 31))))
 
     // Shared with the main window (two-way through the signals below).
     property bool showRemain: true
@@ -33,8 +33,8 @@ Rectangle {
     }
 
     signal advancedRequested
-    signal playerModeRequested(bool on)
-    signal prepModeRequested
+    // "dj", "player" or "prep"
+    signal modeRequested(string mode)
     signal showRemainSelected(bool remain)
     signal keyCamelotSelected(bool camelot)
     signal matchKeysSelected(bool on)
@@ -112,61 +112,62 @@ Rectangle {
             onTapped: root.advancedRequested()
         }
     }
-    // PLAYER MODE / DJ MODE: left of ADVANCED SETTINGS.
-    Rectangle {
-        id: playerModeButton
-
-        border.color: playerModeTap.pressed ? "#1f8fe0" : "#27a8e0"
-        color: playerModeTap.pressed ? "#3a3a3a" : "#13283a"
-        height: root.u * 2.4
-        // Within the right column (it must not reach the taller left column on phones).
-        width: root.u * 11
+    // The mode, with the same symbols as in the Utility of the player: bottom left, below the
+    // left column.
+    Row {
+        spacing: root.u * 0.4
 
         anchors {
             bottom: parent.bottom
             bottomMargin: root.u * 0.8
-            right: parent.right
-            rightMargin: root.u * 19
+            left: parent.left
+            leftMargin: root.u
         }
 
-        Text {
-            anchors.centerIn: parent
-            color: "#ffffff"
-            font.bold: true
-            font.pixelSize: root.u * 1.0
-            text: AdvSettings.playerMode ? "DJ MODE" : "PLAYER MODE"
-        }
-        TapHandler {
-            id: playerModeTap
+        Repeater {
+            model: [
+                { id: "dj", t: "DJ", icon: "disc", w: 7 },
+                { id: "player", t: "PLAYER", icon: "note", w: 10 },
+                { id: "prep", t: "PREPARATION", icon: "sliders", w: 13 }]
 
-            onTapped: root.playerModeRequested(!AdvSettings.playerMode)
-        }
-    }
-    // PREPARATION mode: left of PLAYER MODE.
-    Rectangle {
-        border.color: prepModeTap.pressed ? "#1f8fe0" : "#27a8e0"
-        color: prepModeTap.pressed ? "#3a3a3a" : "#13283a"
-        height: root.u * 2.4
-        width: root.u * 11
+            Rectangle {
+                id: modeTile
 
-        anchors {
-            bottom: parent.bottom
-            bottomMargin: root.u * 0.8
-            right: playerModeButton.left
-            rightMargin: root.u * 1.0
-        }
+                required property var modelData
+                readonly property bool active: modelData.id === (!AdvSettings.playerMode ? "dj" : AdvSettings.prepMode ? "prep" : "player")
 
-        Text {
-            anchors.centerIn: parent
-            color: "#ffffff"
-            font.bold: true
-            font.pixelSize: root.u * 1.0
-            text: "PREP MODE"
-        }
-        TapHandler {
-            id: prepModeTap
+                border.color: active || modeTap.pressed ? "#27a8e0" : "#4a4a4a"
+                border.width: active ? 2 : 1
+                color: active ? "#13283a" : (modeTap.pressed ? "#3a3a3a" : "#202020")
+                height: root.u * 2.4
+                width: root.u * modelData.w
 
-            onTapped: root.prepModeRequested()
+                Row {
+                    anchors.centerIn: parent
+                    spacing: root.u * 0.5
+
+                    DJ.PlayerIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: modeTile.active ? "#27a8e0" : "#ffffff"
+                        height: Math.round(root.u * 1.4)
+                        name: modeTile.modelData.icon
+                        width: height
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "#ffffff"
+                        font.bold: true
+                        font.pixelSize: root.u * 0.9
+                        text: modeTile.modelData.t
+                    }
+                }
+                TapHandler {
+                    id: modeTap
+
+                    enabled: !modeTile.active
+                    onTapped: root.modeRequested(modeTile.modelData.id)
+                }
+            }
         }
     }
     Text {

@@ -99,7 +99,14 @@ SoundManager::SoundManager(
 #ifdef FLXXX3
     // Fixed routing for the controller (DDJ-FLX4, DDJ-FLX10) at app start: Main on channels 1-2,
     // Headphones on 3-4. Does nothing if the controller is not connected.
+#ifdef __ANDROID__
+    if (!m_config.applyPreferredRouting(this)) {
+        // Older versions saved a certain device (speaker, headphones).
+        m_config.loadDefaults(this, SoundManagerConfig::DEVICES);
+    }
+#else
     m_config.applyPreferredRouting(this);
+#endif
 #endif
 
     checkConfig();

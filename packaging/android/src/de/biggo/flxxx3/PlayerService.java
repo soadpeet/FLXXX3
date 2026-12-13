@@ -6,15 +6,21 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Log;
 
 // PLAYER mode: the music player as a media app of the system. While it is on, a small note
 // sits in the status bar and the pulled down notifications show a small player (title, artist,
@@ -48,6 +54,91 @@ public class PlayerService extends Service {
     private static boolean sDismissPaused = false; // the pause that goes with it has arrived
     private static long sDismissTime = 0;
 
+    // ---- audio focus ----
+    // The system has to know that music plays here: Android Auto only then sends the sound to
+    // the car, other music apps stop, and a call or a navigation voice can pause it.
+    private static AudioFocusRequest sFocus;
+    private static boolean sHasFocus = false;
+    private static boolean sResume = false; // paused by a call: goes on afterwards
+
+    private static final AudioManager.OnAudioFocusChangeListener sFocusListener =
+            new AudioManager.OnAudioFocusChangeListener() {
+                @Override
+                public void onAudioFocusChange(int change) {
+                    Log.i("FLXXX3", "audio focus " + change);
+                    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                        sHasFocus = true;
+                        if (sResume) {
+                            sResume = false;
+                            send("play", 0);
+                        }
+                    } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                        // Another app plays music now.
+                        sHasFocus = false;
+                        sResume = false;
+                        if (sPlaying) {
+                            send("pause", 0);
+                        }
+                    } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        if (sPlaying) {
+                            sResume = true;
+                            send("pause", 0);
+                        }
+                    }
+                    // Only quieter for a moment (navigation voice): the system does that.
+                }
+            };
+
+    // Headphones gone: pause, do not go on loud through the speaker.
+    private static BroadcastReceiver sNoisy;
+
+    private static void requestFocus(Context context) {
+        if (sHasFocus) {
+            return;
+        }
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        if (sFocus == null) {
+            sFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setOnAudioFocusChangeListener(sFocusListener)
+                    .build();
+        }
+        int result = manager.requestAudioFocus(sFocus);
+        sHasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (sHasFocus) {
+            sResume = false;
+        } else {
+            Log.w("FLXXX3", "audio focus not granted: " + result);
+        }
+        if (sNoisy == null) {
+            sNoisy = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent intent) {
+                    if (sPlaying) {
+                        send("pause", 0);
+                    }
+                }
+            };
+            context.registerReceiver(sNoisy,
+                    new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        }
+    }
+
+    private static void abandonFocus(Context context) {
+        if (sFocus != null) {
+            context.getSystemService(AudioManager.class).abandonAudioFocusRequest(sFocus);
+        }
+        sHasFocus = false;
+        sResume = false;
+        if (sNoisy != null) {
+            context.unregisterReceiver(sNoisy);
+            sNoisy = null;
+        }
+    }
+
     public static void update(final String title, final String artist, final long durationMs,
             final long positionMs, final boolean playing) {
         final MainActivity activity = MainActivity.sInstance;
@@ -74,6 +165,9 @@ public class PlayerService extends Service {
                 sPositionMs = positionMs;
                 sPlaying = playing;
                 Context context = activity.getApplicationContext();
+                if (playing) {
+                    requestFocus(context);
+                }
                 ensureSession(context);
                 updateSession();
                 if (sInstance != null) {
@@ -109,6 +203,10 @@ public class PlayerService extends Service {
     }
 
     private static void close() {
+        Context context = sInstance != null ? sInstance : MainActivity.sInstance;
+        if (context != null) {
+            abandonFocus(context.getApplicationContext());
+        }
         if (sInstance != null) {
             sInstance.stopForeground(true);
             sInstance.stopSelf();

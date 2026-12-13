@@ -293,6 +293,10 @@ class QmlPcSyncProxy : public QObject {
     /// is closed, from the phone when it is connected to the computer.
     Q_INVOKABLE bool addToPlaylist(const QString& playlistId, const QString& trackId);
     Q_INVOKABLE bool removeFromPlaylist(const QString& playlistId, const QString& trackId);
+    /// The same for several tracks at once (saved and shown once). Returns how many changed.
+    Q_INVOKABLE int addTracksToPlaylist(const QString& playlistId, const QStringList& trackIds);
+    Q_INVOKABLE int removeTracksFromPlaylist(
+            const QString& playlistId, const QStringList& trackIds);
     /// Order of a playlist: the track to the place before `beforeId` ("": to the end). `nth` /
     /// `beforeNth`: which one, when a track is in the playlist more than once (0: the first).
     Q_INVOKABLE bool moveInPlaylist(const QString& playlistId,

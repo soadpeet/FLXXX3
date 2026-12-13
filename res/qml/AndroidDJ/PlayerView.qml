@@ -465,31 +465,38 @@ Rectangle {
         }
         return root.sortState !== "" ? root.sortedTracks(list, root.sortState) : list;
     }
+    // The playlists as a tree in the order of rekordbox: an open folder shows its folders and
+    // playlists right below it, the others stay in view. New playlists and folders: menu of an
+    // entry (right click / hold) or of the free space. Computer: also in the other sections
+    // while tracks are dragged (to drop them on a playlist).
+    readonly property bool treeForDrag: root.desktop && root.dragging && Mixxx.PcSync.playlistsEditable
+    readonly property var playlistEntries: {
+        root.listRevision;
+        if (!root.pcSource || (root.tab !== "playlists" && !root.treeForDrag))
+            return [];
+        root.openFolders;
+        const out = [];
+        const add = (nodes, depth, parentId) => {
+            const siblings = nodes.map(n => n.id || "");
+            for (const node of nodes) {
+                const n = { label: node.name, id: node.id || "", path: node.path, folder: node.folder, children: node.children || [], count: node.count, depth: depth, parentId: parentId, siblings: siblings };
+                n.isFolder = !!n.folder;
+                n.key = "pc:" + (n.id || n.path);
+                n.open = n.isFolder && !!root.openFolders[n.key];
+                out.push(n);
+                if (n.open)
+                    add(n.children, depth + 1, n.id);
+            }
+        };
+        add(Mixxx.PcSync.playlistTree(), 0, "");
+        return out;
+    }
     readonly property var pcEntries: {
         root.listRevision;
         if (!root.pcSource)
             return [];
-        if (root.tab === "playlists") {
-            // A tree in the order of rekordbox: an open folder shows its folders and playlists
-            // right below it, the others stay in view. New playlists and folders: menu of an
-            // entry (right click / hold) or of the free space.
-            root.openFolders;
-            const out = [];
-            const add = (nodes, depth, parentId) => {
-                const siblings = nodes.map(n => n.id || "");
-                for (const node of nodes) {
-                    const n = { label: node.name, id: node.id || "", path: node.path, folder: node.folder, children: node.children || [], count: node.count, depth: depth, parentId: parentId, siblings: siblings };
-                    n.isFolder = !!n.folder;
-                    n.key = "pc:" + (n.id || n.path);
-                    n.open = n.isFolder && !!root.openFolders[n.key];
-                    out.push(n);
-                    if (n.open)
-                        add(n.children, depth + 1, n.id);
-                }
-            };
-            add(Mixxx.PcSync.playlistTree(), 0, "");
-            return out;
-        }
+        if (root.tab === "playlists")
+            return root.playlistEntries;
         // Artists or albums of the tracks that are on this device.
         const key = root.tab === "albums" ? "album" : "artist";
         const counts = {};
@@ -603,11 +610,13 @@ Rectangle {
     Timer {
         interval: 30
         repeat: true
-        running: root.treeDrag !== null && root.treeScroll !== 0
+        running: (root.treeDrag !== null || root.treeForDrag) && root.treeScroll !== 0
         onTriggered: {
             if (root.desktop) {
                 const max = Math.max(0, sideFlick.contentHeight - sideFlick.height);
                 sideFlick.contentY = Math.max(0, Math.min(max, sideFlick.contentY + root.treeScroll * root.u * 0.4));
+                if (root.treeForDrag)
+                    root.updateTrackDrop();
                 return;
             }
             // Phone: the list of playlists.
@@ -740,13 +749,13 @@ Rectangle {
     function newPlaylistAt(entry, folder) {
         const mode = folder ? "folder" : "playlist";
         if (!entry) {
-            nameDialog.ask(mode, "", "", "", "", "");
+            nameDialog.ask(mode, "", "", "", [], "");
         } else if (entry.isFolder) {
-            nameDialog.ask(mode, entry.id, "", "", "", "");
+            nameDialog.ask(mode, entry.id, "", "", [], "");
         } else {
             const i = entry.siblings ? entry.siblings.indexOf(entry.id) : -1;
             const next = i >= 0 && i + 1 < entry.siblings.length ? entry.siblings[i + 1] : "";
-            nameDialog.ask(mode, entry.parentId || "", "", "", "", next);
+            nameDialog.ask(mode, entry.parentId || "", "", "", [], next);
         }
     }
     function toggleFolder(key) {
@@ -1066,6 +1075,8 @@ Rectangle {
             nowPlaying.infoOpen = false;
         } else if (root.nowPlayingOpen) {
             root.nowPlayingOpen = false;
+        } else if (root.selecting) {
+            root.clearSelection();
         } else if (root.reorderMode) {
             root.endReorder();
         } else if (root.canGoBack) {
@@ -1299,6 +1310,7 @@ Rectangle {
     readonly property int queueStart: queueDone ? queue.length : Math.max(0, queueIndex)
     property bool nowPlayingOpen: false
     onPrepChanged: {
+        root.clearSelection();
         if (root.prep) {
             root.nowPlayingOpen = false;
             playProxy.value = 0;
@@ -1667,10 +1679,42 @@ Rectangle {
 
     // ---- computer: drag a track from the library onto the player bar ----
     property string selectedUrl: ""
-    // Computer, PREPARATION: several tracks (Ctrl / Shift + click, Ctrl + A), file URLs.
-    readonly property bool multiSelect: root.desktop && root.prep
+    // Computer: several tracks (Ctrl / Shift + click, Ctrl + A), file URLs.
+    readonly property bool multiSelect: root.desktop
     property var selection: ({})
     readonly property int selectedCount: Object.keys(root.selection).length
+    // Phone: holding a track chooses it, then a tap on others chooses them as well; what to do
+    // with them is in the bar at the bottom (selectBar). The values are the tracks.
+    readonly property bool selecting: !root.desktop && root.selectedCount > 0
+    function toggleSelect(info, url) {
+        if (String(url || "") === "")
+            return;
+        const chosen = Object.assign({}, root.selection);
+        if (chosen[url])
+            delete chosen[url];
+        else
+            chosen[url] = Object.assign({}, info, { url: url });
+        root.selection = chosen;
+    }
+    // All the chosen ones, in the order of the list.
+    function selectedTracks() {
+        if (root.pcSource || root.historyTab)
+            return root.simpleList.filter((t, i, list) => t.url !== "" && !!root.selection[t.url] && list.findIndex(x => x.url === t.url) === i);
+        return Object.keys(root.selection).map(u => root.selection[u]);
+    }
+    function queueTracks(tracks, playNext) {
+        let rest = tracks;
+        // Nothing there yet: the first one starts to play.
+        if (tracks.length > 1 && (root.queueIndex < 0 || root.queue.length === 0 || root.queueDone)) {
+            root.queueTrack(tracks[0], tracks[0].url, false);
+            rest = tracks.slice(1);
+        }
+        for (const t of playNext ? rest.slice().reverse() : rest)
+            root.queueTrack(t, t.url, playNext);
+    }
+    // The free room below the lists.
+    readonly property real bottomRoom: root.selecting ? selectBar.height + root.u
+        : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
     function selectRow(index, extend, keep) {
         const list = root.simpleList;
         if (!list[index] || list[index].url === "")
@@ -1700,7 +1744,7 @@ Rectangle {
         const chosen = {};
         for (const t of root.simpleList) {
             if (t.url !== "")
-                chosen[t.url] = true;
+                chosen[t.url] = root.desktop ? true : t;
         }
         root.selection = chosen;
     }
@@ -1709,14 +1753,62 @@ Rectangle {
             root.selection = {};
     }
     onMultiSelectChanged: root.clearSelection()
+    // The tracks a menu or a drag is for: the chosen ones if this one belongs to them.
+    function chosenTracks(info, url) {
+        if (root.multiSelect && root.selection[url])
+            return root.simpleList.filter(t => t.url !== "" && !!root.selection[t.url]);
+        return [Object.assign({}, info, { url: url })];
+    }
+    // Their ids for the rekordbox playlists (each once; without those that cannot go into them).
+    function playlistIdsOf(tracks) {
+        const ids = tracks.map(t => root.rekordboxIdOf(t)).filter(id => id !== "");
+        return Array.from(new Set(ids));
+    }
+    // The open playlist, when tracks can be taken out of it ("" for a folder, the history, ...).
+    readonly property string editablePlaylist: {
+        root.listRevision;
+        if (!root.pcSource || !root.inPlaylist || root.pcPlaylist.indexOf("id:") !== 0 || !Mixxx.PcSync.playlistsEditable)
+            return "";
+        const id = root.pcPlaylist.slice(3);
+        return Mixxx.PcSync.isPlaylist(id) ? id : "";
+    }
+    // Only out of the playlist: the files and the library stay as they are.
+    function removeFromOpenPlaylist(tracks) {
+        const id = root.editablePlaylist;
+        const ids = root.playlistIdsOf(tracks);
+        if (id === "" || ids.length === 0)
+            return;
+        // The track below the last one removed is the chosen one then.
+        const gone = t => ids.indexOf(root.rekordboxIdOf(t)) >= 0;
+        const list = root.pcTracks;
+        let last = -1;
+        for (let i = 0; i < list.length; i++) {
+            if (gone(list[i]))
+                last = i;
+        }
+        const next = list.find((t, i) => i > last && t.url !== "");
+        root.clearSelection();
+        root.selectedUrl = next ? next.url : "";
+        // After the click has ended: the rows are built anew.
+        Qt.callLater(() => Mixxx.PcSync.removeTracksFromPlaylist(id, ids));
+    }
+    Shortcut {
+        enabled: root.desktop && root.editablePlaylist !== "" && root.visible && !root.libraryBlocked && !root.dragging
+        sequence: "Delete"
+        onActivated: {
+            const list = root.simpleList;
+            root.removeFromOpenPlaylist(root.selectedCount > 0 ? list.filter(t => t.url !== "" && !!root.selection[t.url])
+                : list.filter(t => t.url !== "" && t.url === root.selectedUrl));
+        }
+    }
     // Another list: what cannot be seen is not selected.
-    readonly property string listKey: root.tab + "|" + root.pcPlaylist + "|" + root.pcValue + "|" + (root.searchOpen ? root.pcSearch : "")
+    readonly property string listKey: root.pcSource + "|" + (root.desktop ? "" : root.detail) + "|" + root.tab + "|" + root.pcPlaylist + "|" + root.pcValue + "|" + (root.searchOpen ? root.pcSearch : "")
     onListKeyChanged: root.clearSelection()
 
     // ---- computer, PREPARATION: the analysis ----
     // The tracks of the library and of the open playlist neither rekordbox nor FLXXX3 analysed.
     readonly property var unanalysedUrls: {
-        if (!root.multiSelect || !root.pcSource)
+        if (!root.desktop || !root.prep || !root.pcSource)
             return [];
         const urls = {};
         for (const t of root.pcAll.concat(root.pcTracks)) {
@@ -1812,6 +1904,7 @@ Rectangle {
     function startReorder() {
         if (!root.canReorder || root.sortState !== "")
             return;
+        root.clearSelection();
         const y = pcTrackView.contentY;
         root.reorderList = root.pcTracks.slice();
         root.reorderMoves = [];
@@ -1881,13 +1974,38 @@ Rectangle {
             root.reorderMove();
         }
     }
-    function reorderDrop() {
+    function reorderDrop(tracks) {
         const list = root.pcTracks;
         const from = root.reorderFrom;
         const to = root.dropIndex;
         const id = root.reorderId;
         if (id === "" || to < 0 || from < 0 || from >= list.length)
             return;
+        if (tracks.length > 1) {
+            // Several: one after the other before the first track below that is not one of them.
+            const known = t => !/^(fx|ph):/.test(String(t.id));
+            const cur = list.slice();
+            const moving = cur.filter(t => known(t) && tracks.indexOf(t) >= 0);
+            const end = root.reorderEnd();
+            let before = null;
+            for (let i = to; i < end && !before; i++) {
+                if (moving.indexOf(cur[i]) < 0)
+                    before = cur[i];
+            }
+            const moves = [];
+            for (const t of moving) {
+                const a = cur.indexOf(t);
+                const b = before ? cur.indexOf(before) : end;
+                if (b === a || b === a + 1)
+                    continue;
+                moves.push(root.moveOf(cur, a, b));
+                cur.splice(a, 1);
+                cur.splice(b > a ? b - 1 : b, 0, t);
+            }
+            if (moves.length > 0)
+                Qt.callLater(() => Mixxx.PcSync.moveTracksInPlaylist(id, moves));
+            return;
+        }
         const m = root.moveOf(list, from, to);
         // After the drag has ended: the list is built anew.
         Qt.callLater(() => Mixxx.PcSync.moveInPlaylist(id, m.track, m.nth, m.before, m.beforeNth));
@@ -1902,13 +2020,65 @@ Rectangle {
     // The dragged row is gone (the list was built anew meanwhile).
     function dragCancel() {
         root.reorderClear();
+        root.clearTrackDrop();
+        root.dragTracks = [];
         root.dragging = false;
         root.dragOverBar = false;
         prepDeck.dropGroup = "";
     }
-    function dragBegin(label) {
-        root.dragLabel = String(label || "");
+    function dragBegin(label, tracks) {
+        root.dragTracks = tracks || [];
+        root.dragLabel = root.dragTracks.length > 1 ? root.dragTracks.length + " tracks" : String(label || "");
         root.dragging = true;
+    }
+    // Computer: the dragged tracks (empty: only the one given to dragEnd) and the playlist of
+    // the sidebar they are over.
+    property var dragTracks: []
+    property bool dragOverSide: false
+    property string trackDropId: ""
+    property string trackDropFolder: ""
+    function clearTrackDrop() {
+        root.trackDropId = "";
+        root.trackDropFolder = "";
+        root.dragOverSide = false;
+        root.treeScroll = 0;
+    }
+    function updateTrackDrop() {
+        const f = sideFlick.mapFromItem(null, root.dragScene.x, root.dragScene.y);
+        if (!root.sideTree || !root.treeForDrag || f.x < 0 || f.x > sideFlick.width || f.y < 0 || f.y > sideBar.height) {
+            root.clearTrackDrop();
+            return;
+        }
+        root.dragOverSide = true;
+        const edge = root.u * 1.5;
+        root.treeScroll = f.y > sideFlick.height - edge ? 1 : (f.y < edge ? -1 : 0);
+        let row = null;
+        if (f.y <= sideFlick.height) {
+            const p = sideColumn.mapFromItem(null, root.dragScene.x, root.dragScene.y);
+            const section = sideColumn.childAt(sideColumn.width / 2, p.y);
+            row = section ? section.childAt(section.width / 2, p.y - section.y) : null;
+        }
+        const entry = row && row.isTreeRow ? row.modelData : null;
+        root.trackDropId = entry && !entry.isFolder ? entry.id : "";
+        root.trackDropFolder = entry && entry.isFolder && !entry.open ? entry.key : "";
+    }
+    // Held over a closed folder: it opens.
+    onTrackDropFolderChanged: {
+        if (root.trackDropFolder !== "")
+            openFolderTimer.restart();
+        else
+            openFolderTimer.stop();
+    }
+    Timer {
+        id: openFolderTimer
+
+        interval: 600
+        onTriggered: {
+            const key = root.trackDropFolder;
+            if (key !== "" && root.dragging && !root.openFolders[key])
+                root.toggleFolder(key);
+            Qt.callLater(root.updateTrackDrop);
+        }
     }
     function dragMove(scenePoint) {
         const p = root.mapFromItem(null, scenePoint.x, scenePoint.y);
@@ -1920,22 +2090,34 @@ Rectangle {
             prepDeck.dropGroup = prepDeck.groupAt(d.x, d.y);
         }
         root.dragScene = scenePoint;
+        root.updateTrackDrop();
         root.reorderMove();
     }
     function dragEnd(info, url) {
         const over = root.dragOverBar;
         const prepGroup = root.prep ? prepDeck.dropGroup : "";
+        const playlist = root.trackDropId;
+        const tracks = root.dragTracks.length > 0 ? root.dragTracks : [Object.assign({}, info, { url: url })];
+        root.clearTrackDrop();
+        root.dragTracks = [];
         root.dragging = false;
         root.dragOverBar = false;
         prepDeck.dropGroup = "";
-        if (prepGroup !== "") {
+        if (playlist !== "") {
+            const ids = root.playlistIdsOf(tracks);
+            // After the drag has ended: the lists are built anew.
+            if (ids.length > 0)
+                Qt.callLater(() => Mixxx.PcSync.addTracksToPlaylist(playlist, ids));
+        } else if (prepGroup !== "") {
             root.activeGroup = prepGroup;
             // Loaded into the deck at once (the deck of the player may change a moment later).
             Qt.callLater(() => root.dropTrack(info, url, true));
         } else if (over) {
-            root.dropTrack(info, url);
+            root.dropTrack(tracks[0], tracks[0].url);
+            for (const t of tracks.slice(1))
+                root.queueTrack(t, t.url, false);
         } else {
-            root.reorderDrop();
+            root.reorderDrop(tracks);
         }
         root.reorderClear();
     }
@@ -2309,7 +2491,7 @@ Rectangle {
 
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Math.round(root.u * 0.6)
-                visible: root.multiSelect && root.pcSource && (busy || open > 0)
+                visible: root.desktop && root.prep && root.pcSource && (busy || open > 0)
 
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
@@ -2812,7 +2994,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : root.bottomRoom
         clip: true
         // Phone: not while a playlist is dragged (it scrolls at the edges then).
         interactive: !root.desktop && !root.treeDrag
@@ -3084,7 +3266,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : root.bottomRoom
         cacheBuffer: Math.round(root.u * 20)
         clip: true
         interactive: !root.desktop
@@ -3113,11 +3295,12 @@ Rectangle {
             required property int index
             readonly property var info: root.listRevision >= 0 && root.tracklist ? root.tracklist.rowInfo(index) : ({})
             readonly property bool isCurrent: root.current && root.tracklist && String(root.tracklist.getUrl(index)) === root.current.url
-            readonly property bool selected: root.desktop && root.selectedUrl !== "" && !!root.tracklist && String(root.tracklist.getUrl(index)) === root.selectedUrl
+            readonly property bool selected: root.desktop ? root.selectedUrl !== "" && !!root.tracklist && String(root.tracklist.getUrl(index)) === root.selectedUrl
+                : root.selecting && !!root.tracklist && !!root.selection[String(root.tracklist.getUrl(index))]
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(info, "") : ["", ""]
 
             color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index, selected)
-                                : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+                                : selected ? "#3a2a20" : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
 
@@ -3139,12 +3322,33 @@ Rectangle {
                 horizontalAlignment: Text.AlignRight
                 text: String(trackRow.index + 1)
                 visible: !root.desktop
+                opacity: root.selecting ? 0 : 1
                 width: Math.round(root.lu * 2.5)
 
                 anchors {
                     left: parent.left
                     leftMargin: Math.round(root.lu * 0.5)
                     verticalCenter: parent.verticalCenter
+                }
+            }
+            // Phone, choosing several: a tick in place of the number.
+            Rectangle {
+                anchors.centerIn: cover
+                border.color: trackRow.selected ? root.accent : "#6e6e78"
+                border.width: Math.max(1, Math.round(root.lu * 0.1))
+                color: trackRow.selected ? root.accent : "transparent"
+                height: Math.round(root.lu * 1.5)
+                radius: height / 2
+                visible: root.selecting
+                width: height
+
+                DJ.PlayerIcon {
+                    anchors.centerIn: parent
+                    color: "#111111"
+                    height: Math.round(parent.height * 0.75)
+                    name: "check"
+                    visible: trackRow.selected
+                    width: height
                 }
             }
             Column {
@@ -3237,6 +3441,8 @@ Rectangle {
                 onTapped: {
                     if (root.desktop)
                         root.selectedUrl = String(root.tracklist.getUrl(trackRow.index));
+                    else if (root.selecting)
+                        root.toggleSelect(trackRow.info, String(root.tracklist.getUrl(trackRow.index)));
                     else if (trackRow.isCurrent)
                         root.nowPlayingOpen = true;
                     else
@@ -3251,7 +3457,12 @@ Rectangle {
                         root.playRow(trackRow.index);
                 }
                 // Phone: holding a track opens its menu.
-                onLongPressed: trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)))
+                onLongPressed: {
+                    if (root.desktop)
+                        trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)));
+                    else
+                        root.toggleSelect(trackRow.info, String(root.tracklist.getUrl(trackRow.index)));
+                }
             }
             // Computer: drag the track onto the player bar (empty: it loads, playing: queue).
             DragHandler {
@@ -3422,7 +3633,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : root.bottomRoom
         // While a track is moved: all rows stay (the dragged one must not go while it scrolls).
         cacheBuffer: root.reorderMode || root.reorderId !== "" ? 1000000 : Math.round(root.u * 20)
         clip: true
@@ -3506,7 +3717,7 @@ Rectangle {
             // While the order is changed (and in the history): the row.
             readonly property int number: root.reorderMode || !modelData.number ? index + 1 : modelData.number
             readonly property bool isCurrent: here && root.current && root.current.url === modelData.url
-            readonly property bool selected: root.desktop && here && (root.selectedCount > 0 ? !!root.selection[modelData.url] : root.selectedUrl !== "" && root.selectedUrl === modelData.url)
+            readonly property bool selected: !root.desktop ? here && !!root.selection[modelData.url] : here && (root.selectedCount > 0 ? !!root.selection[modelData.url] : root.selectedUrl !== "" && root.selectedUrl === modelData.url)
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(modelData,
                 [modelData.playedAt ? root.playedText(modelData.playedAt) : "",
                  // Sorted by a date: the date is shown.
@@ -3514,7 +3725,7 @@ Rectangle {
                  here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
 
             color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index, selected)
-                                : pcHandleArea.pressed ? "#34343e" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+                                : pcHandleArea.pressed ? "#34343e" : selected ? "#3a2a20" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
 
@@ -3537,12 +3748,33 @@ Rectangle {
                 horizontalAlignment: Text.AlignRight
                 text: String(pcRow.number)
                 visible: !root.desktop
+                opacity: root.selecting && pcRow.here ? 0 : 1
                 width: Math.round(root.lu * 2.5)
 
                 anchors {
                     left: parent.left
                     leftMargin: Math.round(root.lu * 0.5)
                     verticalCenter: parent.verticalCenter
+                }
+            }
+            // Phone, choosing several: a tick in place of the number.
+            Rectangle {
+                anchors.centerIn: pcCover
+                border.color: pcRow.selected ? root.accent : "#6e6e78"
+                border.width: Math.max(1, Math.round(root.lu * 0.1))
+                color: pcRow.selected ? root.accent : "transparent"
+                height: Math.round(root.lu * 1.5)
+                radius: height / 2
+                visible: root.selecting && pcRow.here
+                width: height
+
+                DJ.PlayerIcon {
+                    anchors.centerIn: parent
+                    color: "#111111"
+                    height: Math.round(parent.height * 0.75)
+                    name: "check"
+                    visible: pcRow.selected
+                    width: height
                 }
             }
             Column {
@@ -3633,10 +3865,14 @@ Rectangle {
             TapHandler {
                 id: pcTap
 
-                // PREPARATION: Ctrl / Shift choose several (below).
+                // Computer: Ctrl / Shift choose several (below).
                 acceptedModifiers: root.multiSelect ? Qt.NoModifier : Qt.KeyboardModifierMask
                 enabled: pcRow.here && !root.reorderMode
                 onTapped: {
+                    if (root.selecting) {
+                        root.toggleSelect(pcRow.modelData, pcRow.modelData.url);
+                        return;
+                    }
                     root.clearSelection();
                     if (root.desktop)
                         root.selectedUrl = pcRow.modelData.url;
@@ -3653,7 +3889,12 @@ Rectangle {
                     else
                         root.playPc(pcRow.index);
                 }
-                onLongPressed: trackMenu.openFor(pcRow.modelData, pcRow.modelData.url)
+                onLongPressed: {
+                    if (root.desktop)
+                        trackMenu.openFor(pcRow.modelData, pcRow.modelData.url);
+                    else
+                        root.toggleSelect(pcRow.modelData, pcRow.modelData.url);
+                }
             }
             TapHandler {
                 acceptedModifiers: Qt.ControlModifier
@@ -3716,8 +3957,13 @@ Rectangle {
                 target: null
                 onActiveChanged: {
                     if (active) {
+                        // A chosen row: all the chosen ones, another one: only that.
+                        if (!root.selection[pcRow.modelData.url]) {
+                            root.clearSelection();
+                            root.selectedUrl = pcRow.modelData.url;
+                        }
                         root.reorderBegin(pcRow.index, pcRow.modelData);
-                        root.dragBegin(pcRow.texts[0]);
+                        root.dragBegin(pcRow.texts[0], root.chosenTracks(pcRow.modelData, pcRow.modelData.url));
                     } else {
                         root.dragEnd(pcRow.modelData, pcRow.modelData.url);
                     }
@@ -3753,7 +3999,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+        bottomMargin: root.desktop ? root.u : root.bottomRoom
         clip: true
         interactive: !root.desktop
         model: root.queueTab ? root.queue.slice(root.queueStart) : []
@@ -4098,7 +4344,7 @@ Rectangle {
         ListView {
             id: checkList
 
-            bottomMargin: root.desktop ? root.u : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+            bottomMargin: root.desktop ? root.u : root.bottomRoom
             clip: true
             // Phone: scrolls by touch; computer: wheel and scroll bar.
             interactive: !root.desktop
@@ -4377,7 +4623,7 @@ Rectangle {
             color: "#ffffff"
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
-            text: root.dragLabel + (root.dragHint !== "" && !root.dragOverBar ? "   (" + root.dragHint + ")" : "")
+            text: root.dragLabel + (root.dragHint !== "" && !root.dragOverBar && !root.dragOverSide ? "   (" + root.dragHint + ")" : "")
         }
     }
 
@@ -4401,7 +4647,7 @@ Rectangle {
         z: 5
 
         anchors {
-            bottom: root.desktop ? desktopBar.top : (miniPlayer.visible ? miniPlayer.top : parent.bottom)
+            bottom: root.desktop ? desktopBar.top : (root.selecting ? selectBar.top : miniPlayer.visible ? miniPlayer.top : parent.bottom)
             bottomMargin: Math.round(root.u * 0.6)
             left: parent.left
             leftMargin: root.sideWidth + Math.round(root.u * 0.5)
@@ -4518,6 +4764,165 @@ Rectangle {
         }
     }
 
+    // ================= phone: the chosen tracks =================
+    // In place of the mini player: how many, all, and what to do with them.
+    Rectangle {
+        id: selectBar
+
+        // Only looked up while it is there.
+        readonly property var tracks: root.selecting ? root.selectedTracks() : []
+        readonly property var ids: root.playlistIdsOf(tracks)
+        readonly property var actions: {
+            const list = [{ id: "next", t: "Play next", icon: "next" }, { id: "queue", t: "Queue", icon: "list" }];
+            if (Mixxx.PcSync.playlistsEditable && selectBar.ids.length > 0) {
+                list.push({ id: "playlist", t: "Add to playlist", icon: "plus" });
+                if (root.editablePlaylist !== "")
+                    list.push({ id: "remove", t: "Remove", icon: "minus", danger: true });
+            }
+            if (selectBar.tracks.length === 1)
+                list.push({ id: "edit", t: "Edit info", icon: "edit" });
+            return list;
+        }
+        function run(id) {
+            const tracks = selectBar.tracks;
+            const ids = selectBar.ids;
+            if (tracks.length === 0)
+                return;
+            const title = tracks.length > 1 ? tracks.length + " tracks" : tracks[0].title || "";
+            if (id === "remove") {
+                root.removeFromOpenPlaylist(tracks);
+                return;
+            }
+            root.clearSelection();
+            if (id === "next" || id === "queue")
+                root.queueTracks(tracks, id === "next");
+            else if (id === "playlist")
+                playlistPicker.openFor(ids, title);
+            else if (id === "edit")
+                infoDialog.openFor(tracks[0], tracks[0].url);
+        }
+
+        color: "#26262e"
+        enabled: !root.libraryBlocked
+        height: selectHead.height + selectActions.height + Math.round(root.u * 0.5) + root.navInset
+        topLeftRadius: Math.round(root.u * 1.0)
+        topRightRadius: Math.round(root.u * 1.0)
+        visible: root.selecting && !root.nowPlayingOpen
+        z: 6
+
+        anchors {
+            bottom: parent.bottom
+            left: parent.left
+            right: parent.right
+        }
+
+        // Touches stay in the bar (never reach the list below).
+        MouseArea {
+            acceptedButtons: Qt.AllButtons
+            anchors.fill: parent
+            preventStealing: true
+        }
+        Item {
+            id: selectHead
+
+            height: Math.round(root.u * 2.8)
+            width: parent.width
+
+            Item {
+                id: selectClose
+
+                height: parent.height
+                width: Math.round(root.u * 3.2)
+
+                DJ.PlayerIcon {
+                    anchors.centerIn: parent
+                    color: root.textMain
+                    height: Math.round(root.u * 1.2)
+                    name: "close"
+                    width: height
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.clearSelection()
+                }
+            }
+            Text {
+                anchors.left: selectClose.right
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 0.95)
+                font.weight: Font.DemiBold
+                text: root.selectedCount + " selected"
+            }
+            Text {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.accent
+                font.pixelSize: Math.round(root.f * 0.9)
+                font.weight: Font.DemiBold
+                leftPadding: root.u
+                rightPadding: Math.round(root.u * 1.2)
+                text: "All"
+                visible: root.pcSource || root.historyTab
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(root.u * 0.6)
+                    onClicked: root.selectAllRows()
+                }
+            }
+        }
+        Row {
+            id: selectActions
+
+            anchors.top: selectHead.bottom
+            height: Math.round(root.u * 4.2)
+            width: parent.width
+
+            Repeater {
+                model: selectBar.actions
+
+                Rectangle {
+                    id: selectAction
+
+                    required property var modelData
+                    readonly property color tint: modelData.danger ? "#ff6b6b" : root.textMain
+
+                    color: selectTap.pressed ? "#33333d" : "transparent"
+                    height: selectActions.height
+                    radius: Math.round(root.u * 0.5)
+                    width: selectActions.width / selectBar.actions.length
+
+                    DJ.PlayerIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: selectAction.tint
+                        height: Math.round(root.u * 1.7)
+                        name: selectAction.modelData.icon
+                        width: height
+                        y: Math.round(root.u * 0.5)
+                    }
+                    Text {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Math.round(root.u * 0.4)
+                        color: selectAction.tint
+                        font.pixelSize: Math.round(root.f * 0.66)
+                        fontSizeMode: Text.HorizontalFit
+                        horizontalAlignment: Text.AlignHCenter
+                        minimumPixelSize: Math.round(root.f * 0.45)
+                        text: selectAction.modelData.t
+                        width: parent.width
+                    }
+                    MouseArea {
+                        id: selectTap
+
+                        anchors.fill: parent
+                        onClicked: selectBar.run(selectAction.modelData.id)
+                    }
+                }
+            }
+        }
+    }
+
     // ================= mini player =================
     Rectangle {
         id: miniPlayer
@@ -4576,7 +4981,7 @@ Rectangle {
         height: Math.round(root.u * 4.6)
         radius: Math.round(root.u * 0.7)
         // PREPARATION: not shown (the deck at the top has the buttons).
-        visible: root.current !== null && !root.nowPlayingOpen && !root.desktop && !root.prep
+        visible: root.current !== null && !root.nowPlayingOpen && !root.desktop && !root.prep && !root.selecting
 
         anchors {
             bottom: parent.bottom
@@ -4830,7 +5235,8 @@ Rectangle {
         required property var modelData
         readonly property bool active: root.pcPlaylist === "id:" + modelData.id
         readonly property bool isTreeRow: true
-        readonly property string dropMode: root.treeDropId === modelData.id ? root.treeDropMode : ""
+        readonly property string dropMode: root.trackDropId !== "" && root.trackDropId === modelData.id ? "into"
+            : root.treeDropId === modelData.id ? root.treeDropMode : ""
         property bool dragged: false
         property point pressPos: Qt.point(0, 0)
 
@@ -5090,7 +5496,7 @@ Rectangle {
                     // Computer, rekordbox library: the playlists as a tree right here; a click
                     // shows the songs on the right, a folder opens / closes.
                     Repeater {
-                        model: root.sideTree && root.sideTreeShown && root.tab === "playlists" && sideSection.modelData.id === "playlists" && !root.searchOpen ? root.pcEntries : []
+                        model: root.sideTree && sideSection.modelData.id === "playlists" && ((root.sideTreeShown && root.tab === "playlists" && !root.searchOpen) || root.treeForDrag) ? root.playlistEntries : []
 
                         SideTreeRow {}
                     }
@@ -5842,7 +6248,7 @@ Rectangle {
         property string url: ""
         // PREPARATION: the tracks the menu is for (the chosen ones when opened on one of them).
         readonly property var targets: {
-            if (!root.multiSelect || !trackMenu.opened)
+            if (!root.desktop || !root.prep || !trackMenu.opened)
                 return [];
             if (!root.selection[trackMenu.url])
                 return [trackMenu.info];
@@ -5851,7 +6257,9 @@ Rectangle {
         readonly property var analysedUrls: targets.filter(t => !t.unanalysed && t.match !== undefined).map(t => trackMenu.targets.length === 1 ? trackMenu.url : t.url)
         // With a beat grid of FLXXX3 in place of the one of rekordbox.
         readonly property var ownGridUrls: targets.filter(t => !!t.ownGrid && !t.unanalysed).map(t => trackMenu.targets.length === 1 ? trackMenu.url : t.url)
-        readonly property string rekordboxId: trackMenu.opened ? root.rekordboxIdOf(Object.assign({}, info, { url: url })) : ""
+        // The tracks for the playlists (the chosen ones when opened on one of them).
+        readonly property var playlistTargets: trackMenu.opened ? root.chosenTracks(info, url) : []
+        readonly property var rekordboxIds: root.playlistIdsOf(playlistTargets)
 
         // Computer: where it was clicked (-1: in the middle).
         property real atX: -1
@@ -5925,7 +6333,7 @@ Rectangle {
             // PREPARATION: the chosen tracks when the menu was opened on one of them.
             MenuRow {
                 readonly property var urls: {
-                    if (!root.multiSelect)
+                    if (!root.desktop || !root.prep)
                         return [];
                     const wanted = root.selection[trackMenu.url] ? Object.keys(root.selection) : [trackMenu.url];
                     return wanted.filter(u => root.unanalysedUrls.indexOf(u) >= 0);
@@ -5976,13 +6384,24 @@ Rectangle {
                 }
             }
             MenuRow {
-                text: "Add to playlist …"
-                visible: Mixxx.PcSync.playlistsEditable && trackMenu.rekordboxId !== ""
+                text: trackMenu.rekordboxIds.length > 1 ? "Add " + trackMenu.rekordboxIds.length + " tracks to playlist …" : "Add to playlist …"
+                visible: Mixxx.PcSync.playlistsEditable && trackMenu.rekordboxIds.length > 0
                 onClicked: {
-                    const id = trackMenu.rekordboxId;
-                    const title = trackMenu.info.title || "";
+                    const ids = trackMenu.rekordboxIds;
+                    const title = ids.length > 1 ? ids.length + " tracks" : trackMenu.info.title || "";
                     trackMenu.close();
-                    playlistPicker.openFor(id, title);
+                    playlistPicker.openFor(ids, title);
+                }
+            }
+            // Out of the open playlist (computer: also the Del key).
+            MenuRow {
+                danger: true
+                text: trackMenu.rekordboxIds.length > 1 ? "Remove " + trackMenu.rekordboxIds.length + " tracks from playlist" : "Remove from playlist"
+                visible: root.editablePlaylist !== "" && trackMenu.rekordboxIds.length > 0 && root.pcTracks.some(t => t.url === trackMenu.url)
+                onClicked: {
+                    const tracks = trackMenu.playlistTargets;
+                    trackMenu.close();
+                    root.removeFromOpenPlaylist(tracks);
                 }
             }
         }
@@ -6049,14 +6468,14 @@ Rectangle {
             }
             // New: inside a folder, else right below this playlist (no entry: top level).
             MenuRow {
-                text: playlistActions.entry && playlistActions.entry.isFolder ? "New playlist in this folder" : "New playlist"
+                text: "New playlist"
                 onClicked: {
                     playlistActions.close();
                     root.newPlaylistAt(playlistActions.entry, false);
                 }
             }
             MenuRow {
-                text: playlistActions.entry && playlistActions.entry.isFolder ? "New folder in this folder" : "New folder"
+                text: "New folder"
                 onClicked: {
                     playlistActions.close();
                     root.newPlaylistAt(playlistActions.entry, true);
@@ -6169,16 +6588,16 @@ Rectangle {
         property string mode: "playlist"
         property string parentId: ""
         property string targetId: ""
-        // A new playlist from "add to playlist": the track goes in at once.
-        property string trackId: ""
+        // A new playlist from "add to playlist": the tracks go in at once.
+        property var trackIds: []
         // New one: placed before this entry of the folder ("" = at the end).
         property string beforeId: ""
 
-        function ask(m, parentId, targetId, name, trackId, beforeId) {
+        function ask(m, parentId, targetId, name, trackIds, beforeId) {
             mode = m;
             nameDialog.parentId = parentId || "";
             nameDialog.targetId = targetId || "";
-            nameDialog.trackId = trackId || "";
+            nameDialog.trackIds = trackIds || [];
             nameDialog.beforeId = beforeId || "";
             nameField.text = name || "";
             open();
@@ -6198,8 +6617,8 @@ Rectangle {
                 const id = Mixxx.PcSync.createPlaylist(parentId, name, mode === "folder");
                 if (id !== "" && beforeId !== "")
                     Mixxx.PcSync.movePlaylist(id, parentId, beforeId);
-                if (id !== "" && trackId !== "" && mode === "playlist")
-                    Mixxx.PcSync.addToPlaylist(id, trackId);
+                if (id !== "" && trackIds.length > 0 && mode === "playlist")
+                    Mixxx.PcSync.addTracksToPlaylist(id, trackIds);
                 playlistPicker.listsRevision++;
                 // The folder it went into opens.
                 if (parentId !== "") {
@@ -6977,8 +7396,10 @@ Rectangle {
         // ESC closes it.
         focus: true
 
-        property string trackId: ""
+        // One track or several (a tick: all of them are in the playlist).
+        property var trackIds: []
         property string trackTitle: ""
+        readonly property bool notInRekordbox: trackIds.some(id => id.startsWith("fx:"))
         // The list is built when the picker opens (and after a new playlist): a write to
         // rekordbox in between must not move it under the finger.
         property int listsRevision: 0
@@ -6988,11 +7409,18 @@ Rectangle {
         }
         readonly property var inLists: {
             root.listRevision;
-            return playlistPicker.opened ? Mixxx.PcSync.playlistsOfTrack(trackId) : [];
+            if (!playlistPicker.opened || trackIds.length === 0)
+                return [];
+            let common = Mixxx.PcSync.playlistsOfTrack(trackIds[0]);
+            for (let i = 1; i < trackIds.length && common.length > 0; i++) {
+                const of = Mixxx.PcSync.playlistsOfTrack(trackIds[i]);
+                common = common.filter(p => of.indexOf(p) >= 0);
+            }
+            return common;
         }
 
-        function openFor(id, title) {
-            trackId = id;
+        function openFor(ids, title) {
+            trackIds = typeof ids === "string" ? [ids] : ids;
             trackTitle = title || "";
             open();
         }
@@ -7034,7 +7462,7 @@ Rectangle {
                     topPadding: Math.round(root.u * 0.4)
                 }
                 Text {
-                    bottomPadding: Math.round(root.u * (playlistPicker.trackId.startsWith("fx:") ? 0.15 : 0.5))
+                    bottomPadding: Math.round(root.u * (playlistPicker.notInRekordbox ? 0.15 : 0.5))
                     color: root.textDim
                     elide: Text.ElideRight
                     font.pixelSize: Math.round(root.f * 0.8)
@@ -7052,7 +7480,7 @@ Rectangle {
                     leftPadding: Math.round(root.u * 0.6)
                     rightPadding: Math.round(root.u * 0.6)
                     text: "Not in rekordbox yet: it shows in the playlist here now and goes into the rekordbox playlist once rekordbox knows the file."
-                    visible: playlistPicker.trackId.startsWith("fx:")
+                    visible: playlistPicker.notInRekordbox
                     width: parent.width
                     wrapMode: Text.WordWrap
                 }
@@ -7109,9 +7537,9 @@ Rectangle {
                         hoverEnabled: true
                         onClicked: {
                             if (pickRow.inside)
-                                Mixxx.PcSync.removeFromPlaylist(pickRow.modelData.id, playlistPicker.trackId);
+                                Mixxx.PcSync.removeTracksFromPlaylist(pickRow.modelData.id, playlistPicker.trackIds);
                             else
-                                Mixxx.PcSync.addToPlaylist(pickRow.modelData.id, playlistPicker.trackId);
+                                Mixxx.PcSync.addTracksToPlaylist(pickRow.modelData.id, playlistPicker.trackIds);
                         }
                     }
                     Text {
@@ -7143,7 +7571,7 @@ Rectangle {
 
                 DialogButton {
                     text: "New playlist"
-                    onClicked: nameDialog.ask("playlist", "", "", "", playlistPicker.trackId)
+                    onClicked: nameDialog.ask("playlist", "", "", "", playlistPicker.trackIds)
                 }
                 DialogButton {
                     main: true
@@ -7158,7 +7586,7 @@ Rectangle {
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.barHeight + (miniPlayer.visible ? miniPlayer.height : 0) + root.navInset + root.u
+        anchors.bottomMargin: root.barHeight + (root.selecting ? selectBar.height : (miniPlayer.visible ? miniPlayer.height : 0) + root.navInset) + root.u
         color: "#e626262e"
         border.color: Mixxx.PcSync.changesState === "confirm" ? root.accent : Mixxx.PcSync.changesState !== "" && Mixxx.PcSync.changesState !== "waiting" && Mixxx.PcSync.changesState !== "sending" ? "#ff6b6b" : Qt.rgba(1, 1, 1, 0.12)
         border.width: 1

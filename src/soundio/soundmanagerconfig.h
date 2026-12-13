@@ -119,6 +119,11 @@ class SoundManagerConfig {
     /// On Windows it also picks the sound API: ASIO if the controller has an ASIO
     /// driver, otherwise WASAPI.
     bool applyPreferredRouting(SoundManager* soundManager);
+#ifdef __ANDROID__
+    /// The output without a controller: Android decides where the sound goes (speaker,
+    /// Bluetooth, Android Auto, ...) and moves it when something is connected later.
+    static constexpr const char* kAndroidSystemOutput = "System output";
+#endif
 #endif
 
   private:

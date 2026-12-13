@@ -183,6 +183,16 @@ Canvas {
             line([0.86, 0.66, 0.16, 0.66]);
             line([0.34, 0.5, 0.16, 0.66, 0.34, 0.82]);
             break;
+        case "plus":
+            line([0.5, 0.18, 0.5, 0.82]);
+            line([0.18, 0.5, 0.82, 0.5]);
+            break;
+        case "minus":
+            c.beginPath();
+            c.arc(w * 0.5, h * 0.5, w * 0.38, 0, 2 * Math.PI);
+            c.stroke();
+            line([0.32, 0.5, 0.68, 0.5]);
+            break;
         case "check":
             line([0.2, 0.52, 0.42, 0.74, 0.8, 0.3]);
             break;

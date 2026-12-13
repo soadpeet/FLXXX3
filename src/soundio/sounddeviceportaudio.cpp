@@ -269,6 +269,12 @@ SoundDeviceStatus SoundDevicePortAudio::open(bool isClkRefDevice, int syncBuffer
         obeoStreamInfo.sharingMode = PaOboe_SharingMode::Exclusive,
         obeoStreamInfo.contentType = PaOboe_ContentType::Music,
         obeoStreamInfo.packageName = ANDROID_PACKAGE_NAME;
+#if defined(FLXXX3) && defined(__ANDROID__)
+        // The sound has to be able to move to another output (Android Auto).
+        if (m_deviceId.name == QLatin1String(SoundManagerConfig::kAndroidSystemOutput)) {
+            obeoStreamInfo.sharingMode = PaOboe_SharingMode::Shared;
+        }
+#endif
 
         m_outputParams.hostApiSpecificStreamInfo = (void*)&obeoStreamInfo;
     } else {

@@ -157,6 +157,15 @@ void PortAudioEnumerator::initialize() {
         qDebug() << "audioManager inputDevices:" << inputDevices.size();
         parse(PaOboe_Direction::Input, inputDevices);
 
+#ifdef FLXXX3
+        // Not a certain device (id 0 = unspecified): a stream bound to the speaker stays
+        // there when headphones are connected, and Android Auto gets nothing of it.
+        PaOboe_RegisterDevice(SoundManagerConfig::kAndroidSystemOutput,
+                0,
+                PaOboe_Direction::Output,
+                2,
+                48000);
+#endif
         auto outputDevices =
                 audioManager.callMethod<QJniArray<QJniObject>>("getDevices",
                         "(I)[Landroid/media/AudioDeviceInfo;",

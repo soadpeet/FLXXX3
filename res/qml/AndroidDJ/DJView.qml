@@ -627,14 +627,11 @@ Item {
         onQuantizeBeatSelected: beat => root.quantizeBeat = beat
         onShowRemainSelected: remain => root.showRemain = remain
         onAdvancedRequested: root.advancedOpen = true
-        onPlayerModeRequested: on => {
+        onModeRequested: mode => {
             root.utilityOpen = false;
-            AdvSettings.playerMode = on;
-        }
-        onPrepModeRequested: {
-            root.utilityOpen = false;
-            AdvSettings.playerMode = true;
-            AdvSettings.prepMode = true;
+            AdvSettings.playerMode = mode !== "dj";
+            if (mode !== "dj")
+                AdvSettings.prepMode = mode === "prep";
         }
 
         anchors {
