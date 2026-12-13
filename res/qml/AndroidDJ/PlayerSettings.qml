@@ -299,7 +299,7 @@ Popup {
             left: parent.left
             right: parent.right
             top: parent.top
-            topMargin: dialog.player.topInset
+            topMargin: dialog.player.popupTopInset
         }
         DJ.PlayerIcon {
             id: backIcon
@@ -334,7 +334,7 @@ Popup {
     Flickable {
         id: flick
 
-        bottomMargin: Math.round(dialog.u * 2) + dialog.player.navInset
+        bottomMargin: Math.round(dialog.u * 2) + dialog.player.popupNavInset
         clip: true
         contentHeight: content.height
         contentWidth: width
@@ -676,43 +676,70 @@ Popup {
                     visible: !dialog.player.desktop
                     text: "Quick edit in song view (max. 3)"
                 }
-                Repeater {
-                    model: dialog.player.desktop ? [] : dialog.player.editFields
+                // Two side by side.
+                Grid {
+                    columnSpacing: Math.round(dialog.u * 1.6)
+                    columns: 2
+                    visible: !dialog.player.desktop
+                    width: parent.width
 
-                    Item {
-                        id: quickRow
+                    Repeater {
+                        model: dialog.player.desktop ? [] : dialog.player.editFields.concat([{ id: "favs", t: "Favourite playlists" }])
 
-                        required property var modelData
-                        readonly property bool on: dialog.player.quickFields.indexOf(modelData.id) >= 0
+                        Item {
+                            id: quickRow
 
-                        height: Math.round(dialog.u * 2.8)
-                        width: parent.width
+                            required property var modelData
+                            readonly property bool favs: modelData.id === "favs"
+                            readonly property bool on: favs ? dialog.player.showFavs : dialog.player.quickFields.indexOf(modelData.id) >= 0
 
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            color: "#1c1c22"
-                            height: 1
-                            width: parent.width
-                        }
-                        Text {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: "#ececf1"
-                            font.pixelSize: Math.round(dialog.f * 0.92)
-                            text: quickRow.modelData.t
-                        }
-                        CheckBox {
-                            active: quickRow.on || dialog.player.quickFields.length < 3
-                            anchors.right: parent.right
-                            anchors.rightMargin: Math.round(dialog.u * 1.45)
-                            anchors.verticalCenter: parent.verticalCenter
-                            checked: quickRow.on
-                            onClicked: {
-                                dialog.player.quickFields = dialog.toggle(dialog.player.quickFields, quickRow.modelData.id);
-                                dialog.player.saveSettings();
+                            height: Math.round(dialog.u * 2.8)
+                            width: Math.floor((parent.width - parent.columnSpacing) / 2)
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                color: "#1c1c22"
+                                height: 1
+                                width: parent.width
+                            }
+                            Text {
+                                anchors.left: parent.left
+                                anchors.right: quickBox.left
+                                anchors.rightMargin: Math.round(dialog.u * 0.4)
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#ececf1"
+                                elide: Text.ElideRight
+                                font.pixelSize: Math.round(dialog.f * 0.92)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: Math.round(dialog.f * 0.7)
+                                text: quickRow.modelData.t
+                            }
+                            CheckBox {
+                                id: quickBox
+
+                                active: quickRow.favs || quickRow.on || dialog.player.quickFields.length < 3
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                checked: quickRow.on
+                                onClicked: {
+                                    if (quickRow.favs)
+                                        dialog.player.showFavs = !dialog.player.showFavs;
+                                    else
+                                        dialog.player.quickFields = dialog.toggle(dialog.player.quickFields, quickRow.modelData.id);
+                                    dialog.player.saveSettings();
+                                }
                             }
                         }
                     }
+                }
+                Text {
+                    visible: !dialog.player.desktop
+                    color: "#8a8a96"
+                    font.pixelSize: Math.round(dialog.f * 0.7)
+                    text: "Favourite playlists: one tap in the song view puts the track in or takes it out. Hold a playlist, or tap the star in \"Add to playlist\", to make it a favourite."
+                    topPadding: Math.round(dialog.u * 0.4)
+                    width: parent.width
+                    wrapMode: Text.WordWrap
                 }
 
                 // ---- playback ----

@@ -36,6 +36,12 @@ Rectangle {
     readonly property real navInset: Qt.platform.os === "android" ? root.SafeArea.margins.bottom : 0
     // Height of the Android status bar (time, battery) at the top; the app draws behind it.
     readonly property real topInset: Qt.platform.os === "android" ? root.SafeArea.margins.top : 0
+    // The same for popups: they cover the whole window, while the window may already keep its
+    // content (and this view) clear of the system bars (the insets above are 0 then).
+    readonly property real popupTopInset: Qt.platform.os === "android" && Overlay.overlay
+        ? Math.max(root.topInset, Overlay.overlay.SafeArea.margins.top) : root.topInset
+    readonly property real popupNavInset: Qt.platform.os === "android" && Overlay.overlay
+        ? Math.max(root.navInset, Overlay.overlay.SafeArea.margins.bottom) : root.navInset
 
     // ---- computer: a desktop player (side bar, track table, bar at the bottom) ----
     readonly property bool desktop: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
@@ -386,7 +392,7 @@ Rectangle {
         root.favPlaylists = list;
         Mixxx.Config.setAndroidSetting("player_fav_playlists", list.join(","));
     }
-    // The favourites that still exist: [{ id, name }].
+    // The favourites that still exist: [{ id, name, count }].
     readonly property var favEntries: {
         root.listRevision;
         const all = Mixxx.PcSync.playlistList();
@@ -395,7 +401,7 @@ Rectangle {
             const real = Mixxx.PcSync.resolvePlaylistId(f);
             const p = all.find(e => !e.folder && (e.id === real || e.id === f));
             if (p)
-                out.push({ id: p.id, name: p.name });
+                out.push({ id: p.id, name: p.name, count: p.count });
         }
         return out;
     }
@@ -2296,6 +2302,8 @@ Rectangle {
     property bool showSame: Mixxx.Config.androidSetting("player_show_same", "0") === "1"
     readonly property var showSong: showSame ? showLib : showSongOwn
     property var quickFields: listSetting("player_quick", "comment")
+    // The favourite playlists in the song screen (a tap puts the track in).
+    property bool showFavs: Mixxx.Config.androidSetting("player_show_favs", "1") === "1"
     property bool showKeys: Mixxx.Config.androidSetting("player_keys", "1") === "1"
     // Computer: the opacity of the window in PLAYER mode (Utility > Window).
     property real windowOpacity: {
@@ -2318,6 +2326,7 @@ Rectangle {
         Mixxx.Config.setAndroidSetting("player_show_song", root.showSongOwn.join(","));
         Mixxx.Config.setAndroidSetting("player_show_same", root.showSame ? "1" : "0");
         Mixxx.Config.setAndroidSetting("player_quick", root.quickFields.join(","));
+        Mixxx.Config.setAndroidSetting("player_show_favs", root.showFavs ? "1" : "0");
         Mixxx.Config.setAndroidSetting("player_keys", root.showKeys ? "1" : "0");
     }
 
@@ -6514,7 +6523,7 @@ Rectangle {
         }
 
         contentItem: Column {
-            bottomPadding: root.navInset
+            bottomPadding: root.popupNavInset
 
             Text {
                 bottomPadding: Math.round(root.u * 0.4)

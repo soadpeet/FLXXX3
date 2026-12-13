@@ -723,18 +723,24 @@ Rectangle {
                 Rectangle {
                     id: card
 
+                    required property int index
                     required property string modelData
+                    // Phone: two fields side by side, in one line (with three the last one has the
+                    // whole width, and so has the one being changed: the others are away then).
+                    readonly property bool half: !root.player.desktop && !active
+                        && (index % 2 === 1 || index + 1 < root.player.quickFields.length)
                     readonly property bool active: root.editing && root.editName === modelData
+                    readonly property bool cut: half && field.length > 0
 
                     border.color: active ? root.player.accent : "transparent"
                     border.width: 1
                     color: active ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
-                    clip: root.player.desktop
+                    clip: root.player.desktop || half
                     height: Math.max(Math.round(root.u * (root.player.desktop ? 2.6 : 3.2)), cardColumn.height + Math.round(root.u * (root.player.desktop ? 0.6 : 0.9)))
                     radius: Math.round(root.u * 0.6)
                     visible: !root.layoutEditing || active
                     // Computer: two fields side by side, the comment over the whole width.
-                    width: root.player.desktop && modelData !== "comment" ? Math.floor((parent.width - parent.spacing) / 2) : parent.width
+                    width: half || (root.player.desktop && modelData !== "comment") ? Math.floor((parent.width - parent.spacing) / 2) : parent.width
 
                     DJ.PlayerIcon {
                         id: editIcon
@@ -742,11 +748,12 @@ Rectangle {
                         color: root.player.accent
                         height: Math.round(root.u * 1.1)
                         name: "edit"
-                        width: height
+                        visible: !card.half
+                        width: card.half ? 0 : height
 
                         anchors {
                             left: parent.left
-                            leftMargin: Math.round(root.u * 0.8)
+                            leftMargin: Math.round(root.u * (card.half ? 0.2 : 0.8))
                             verticalCenter: parent.verticalCenter
                         }
                     }
@@ -775,6 +782,9 @@ Rectangle {
                             font.pixelSize: Math.round(root.f * 0.9)
                             inputMethodHints: Qt.ImhNoPredictiveText
                             leftPadding: 0
+                            // Side by side: the line below is shown (cut with "…").
+                            opacity: card.cut ? 0 : 1
+                            height: card.cut ? cutText.height : implicitHeight
                             placeholderText: "Add " + root.fieldName(card.modelData).toLowerCase()
                             placeholderTextColor: "#7a7a86"
                             readOnly: !card.active
@@ -792,6 +802,22 @@ Rectangle {
                                 root.finishComment(true);
                             }
                             Keys.onEnterPressed: root.finishComment(true)
+
+                            Text {
+                                id: cutText
+
+                                color: "#ffffff"
+                                elide: Text.ElideRight
+                                font.pixelSize: field.font.pixelSize
+                                maximumLineCount: 1
+                                parent: cardColumn.parent
+                                text: field.text.replace(/\s*\n\s*/g, " ")
+                                topPadding: field.topPadding
+                                visible: card.cut
+                                width: cardColumn.width
+                                x: cardColumn.x
+                                y: cardColumn.y + field.y
+                            }
                         }
                     }
                     // Keeps the shown text on the current track while not editing.
@@ -850,8 +876,8 @@ Rectangle {
             }
         }
         // rekordbox playlists: the favourites (a tap puts the track in or takes it out) and
-        // "Playlists" for all of them.
-        Flow {
+        // "Playlists" for all of them. Phone: at most two lines, the rest by swiping sideways.
+        Flickable {
             id: playlistChips
 
             readonly property string trackId: root.player.rekordboxIdOf(root.info)
@@ -860,72 +886,104 @@ Rectangle {
                 return trackId !== "" ? Mixxx.PcSync.playlistsOfTrack(trackId) : [];
             }
 
-            spacing: Math.round(root.u * 0.45)
-            topPadding: Math.round(root.u * 0.2)
+            clip: !root.player.desktop
+            contentHeight: height
+            contentWidth: root.player.desktop ? width : chipFlow.implicitWidth
+            flickableDirection: Flickable.HorizontalFlick
+            height: chipFlow.height
+            interactive: contentWidth > width
             visible: Mixxx.PcSync.playlistsEditable && trackId !== "" && !root.layoutEditing
             width: parent.width
 
-            Repeater {
-                model: root.player.favEntries
+            Flow {
+                id: chipFlow
 
-                Rectangle {
-                    required property var modelData
-                    readonly property bool inside: playlistChips.inLists.indexOf(modelData.id) >= 0
+                readonly property real chipHeight: Math.round(root.u * (root.player.desktop ? 1.9 : 2.4))
+                readonly property int lines: favChips.count > 1 ? 2 : 1
 
-                    border.color: inside ? root.player.accent : Qt.rgba(1, 1, 1, 0.16)
-                    border.width: 1
-                    color: inside ? Qt.rgba(root.player.accent.r, root.player.accent.g, root.player.accent.b, 0.22) : (favTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06))
-                    height: Math.round(root.u * (root.player.desktop ? 1.9 : 2.4))
-                    radius: height / 2
-                    width: Math.min(playlistChips.width, favText.implicitWidth + Math.round(root.u * 1.6))
+                flow: root.player.desktop ? Flow.LeftToRight : Flow.TopToBottom
+                height: root.player.desktop ? implicitHeight : topPadding + lines * chipHeight + (lines - 1) * spacing
+                spacing: Math.round(root.u * 0.45)
+                topPadding: Math.round(root.u * 0.2)
+                width: root.player.desktop ? playlistChips.width : implicitWidth
 
-                    Text {
-                        id: favText
+                Repeater {
+                    id: favChips
 
-                        anchors.centerIn: parent
-                        color: parent.inside ? "#ffffff" : "#c8c8d0"
-                        elide: Text.ElideRight
-                        font.pixelSize: Math.round(root.f * 0.78)
-                        font.weight: parent.inside ? Font.DemiBold : Font.Normal
-                        text: (parent.inside ? "✓ " : "+ ") + parent.modelData.name
-                        width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.2))
-                    }
-                    MouseArea {
-                        id: favTap
+                    model: root.player.desktop || root.player.showFavs ? root.player.favEntries : []
 
-                        anchors.fill: parent
-                        onClicked: {
-                            if (parent.inside)
-                                Mixxx.PcSync.removeFromPlaylist(parent.modelData.id, playlistChips.trackId);
-                            else
-                                Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId);
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool inside: playlistChips.inLists.indexOf(modelData.id) >= 0
+
+                        border.color: inside ? root.player.accent : Qt.rgba(1, 1, 1, 0.16)
+                        border.width: 1
+                        color: inside ? Qt.rgba(root.player.accent.r, root.player.accent.g, root.player.accent.b, 0.22) : (favTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06))
+                        height: chipFlow.chipHeight
+                        radius: height / 2
+                        width: Math.min(playlistChips.width, favText.implicitWidth + favCount.width + Math.round(root.u * 2.1))
+
+                        // How many tracks are in the playlist.
+                        Text {
+                            id: favCount
+
+                            anchors.right: parent.right
+                            anchors.rightMargin: Math.round(root.u * 0.8)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: parent.inside ? Qt.lighter(root.player.accent, 1.2) : "#8a8a96"
+                            font.pixelSize: Math.round(root.f * 0.7)
+                            text: String(parent.modelData.count)
+                        }
+                        Text {
+                            id: favText
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Math.round(root.u * 0.8)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: parent.inside ? "#ffffff" : "#c8c8d0"
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(root.f * 0.78)
+                            font.weight: parent.inside ? Font.DemiBold : Font.Normal
+                            text: (parent.inside ? "✓ " : "+ ") + parent.modelData.name
+                            width: Math.min(implicitWidth, parent.width - favCount.width - Math.round(root.u * 2.1))
+                        }
+                        MouseArea {
+                            id: favTap
+
+                            anchors.fill: parent
+                            onClicked: {
+                                if (parent.inside)
+                                    Mixxx.PcSync.removeFromPlaylist(parent.modelData.id, playlistChips.trackId);
+                                else
+                                    Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId);
+                            }
                         }
                     }
                 }
-            }
-            // All playlists (and the favourites are chosen there with the star).
-            Rectangle {
-                border.color: Qt.rgba(1, 1, 1, 0.16)
-                border.width: 1
-                color: allTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
-                height: Math.round(root.u * (root.player.desktop ? 1.9 : 2.4))
-                radius: height / 2
-                width: allText.implicitWidth + Math.round(root.u * 1.6)
+                // All playlists (and the favourites are chosen there with the star).
+                Rectangle {
+                    border.color: Qt.rgba(1, 1, 1, 0.16)
+                    border.width: 1
+                    color: allTap.pressed ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                    height: chipFlow.chipHeight
+                    radius: height / 2
+                    width: allText.implicitWidth + Math.round(root.u * 1.6)
 
-                Text {
-                    id: allText
+                    Text {
+                        id: allText
 
-                    anchors.centerIn: parent
-                    color: root.player.accent
-                    font.pixelSize: Math.round(root.f * 0.78)
-                    font.weight: Font.DemiBold
-                    text: playlistChips.inLists.length > 0 ? "Playlists (" + playlistChips.inLists.length + ") …" : "Add to playlist …"
-                }
-                MouseArea {
-                    id: allTap
+                        anchors.centerIn: parent
+                        color: root.player.accent
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        font.weight: Font.DemiBold
+                        text: playlistChips.inLists.length > 0 ? "Playlists (" + playlistChips.inLists.length + ") …" : "Add to playlist …"
+                    }
+                    MouseArea {
+                        id: allTap
 
-                    anchors.fill: parent
-                    onClicked: root.player.openPlaylistPicker(playlistChips.trackId, root.player.fieldOf(root.info, "title"))
+                        anchors.fill: parent
+                        onClicked: root.player.openPlaylistPicker(playlistChips.trackId, root.player.fieldOf(root.info, "title"))
+                    }
                 }
             }
         }

@@ -136,7 +136,7 @@ Popup {
     width: Math.min(parent ? parent.width - 2 * u : 600, u * 26)
     x: parent ? Math.round((parent.width - width) / 2) : 0
     // At the top: the keyboard of the system fits below.
-    y: Math.round(u * 3) + player.topInset
+    y: Math.round(u * 3) + player.popupTopInset
 
     background: Rectangle {
         border.color: "#26262e"
