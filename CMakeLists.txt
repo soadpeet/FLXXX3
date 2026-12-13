@@ -3684,6 +3684,19 @@ if(KEYFINDER)
   endif()
 
   target_sources(mixxx-lib PRIVATE src/analyzer/plugins/analyzerkeyfinder.cpp)
+  # FLXXX3: key detection with two small networks (they listen to the chromagram of KeyFinder).
+  target_sources(
+    mixxx-lib
+    PRIVATE
+      src/analyzer/plugins/analyzerflxkey.cpp
+      src/analyzer/plugins/flxkeymodel.cpp
+  )
+  target_sources(mixxx PRIVATE res/keymodel/own.qrc)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/keymodel/keysh.bin")
+    target_sources(mixxx PRIVATE res/keymodel/keysh.qrc)
+  else()
+    message(STATUS "FLXXX3: res/keymodel/keysh.bin is missing, the key is found by one network")
+  endif()
   target_compile_definitions(mixxx-lib PUBLIC __KEYFINDER__)
 endif()
 

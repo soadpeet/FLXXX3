@@ -79,6 +79,8 @@ const ConfigKey kXmlKey(QStringLiteral("[FLXXX3]"), QStringLiteral("rekordbox_xm
 const ConfigKey kDbKey(QStringLiteral("[FLXXX3]"), QStringLiteral("rekordbox_db"));
 // Playlist changes not yet in rekordbox (computer: not yet written, phone: not yet sent).
 const QString kChangesFile = QStringLiteral("flxxx3_playlist_changes.json");
+// In library.keys_sub_version: the key is only a guess (see AnalyzerKey).
+const QString kUnsureKey = QStringLiteral("unsure=1");
 // Computer: what the import of rekordbox data took over last (track -> stamp).
 const QString kImportStampsFile = QStringLiteral("flxxx3_rekordbox_import.json");
 // Computer: files taken out of FLXXX3 (duplicates): they do not show in the library.
@@ -2042,7 +2044,7 @@ void QmlPcSyncProxy::match() {
                     "SELECT library.artist, library.title, library.duration, "
                     "track_locations.location, library.album, library.genre, library.bpm, "
                     "library.key, library.rating, library.comment, library.datetime_added, "
-                    "library.year FROM library JOIN "
+                    "library.year, library.keys_sub_version FROM library JOIN "
                     "track_locations ON library.location = track_locations.id "
                     "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
                     "AND COALESCE(track_locations.fs_deleted, 0) = 0"))) {
@@ -2067,6 +2069,9 @@ void QmlPcSyncProxy::match() {
                         static_cast<qint64>(std::lround(query.value(2).toDouble())));
                 track.insert(QStringLiteral("bpm"), query.value(6).toDouble());
                 track.insert(QStringLiteral("key"), query.value(7).toString());
+                if (query.value(12).toString().contains(kUnsureKey)) {
+                    track.insert(QStringLiteral("keyUnsure"), true);
+                }
                 track.insert(QStringLiteral("rating"), std::clamp(query.value(8).toInt(), 0, 5));
                 track.insert(QStringLiteral("comment"), query.value(9).toString());
                 track.insert(QStringLiteral("path"), path);
@@ -2366,6 +2371,24 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             }
         }
     }
+    // For tracks without a key in rekordbox: the key from the tags of the file or found by
+    // FLXXX3, and whether it is only a guess.
+    QHash<QString, QPair<QString, bool>> foundKeys;
+    {
+        QSqlQuery query(database);
+        query.setForwardOnly(true);
+        if (query.exec(QStringLiteral(
+                    "SELECT track_locations.location, library.key, library.keys_sub_version "
+                    "FROM library JOIN track_locations ON library.location = track_locations.id "
+                    "WHERE COALESCE(library.key, '') != '' "
+                    "OR library.keys_sub_version LIKE '%flxkey%'"))) {
+            while (query.next()) {
+                foundKeys.insert(RekordboxFeature::localKey(query.value(0).toString()),
+                        {query.value(1).toString(),
+                                query.value(2).toString().contains(kUnsureKey)});
+            }
+        }
+    }
     // Analysed again or moved by hand in FLXXX3.
     const auto knownOwnGrids = RekordboxFeature::tracksWithOwnGrid();
     const QSet<QString> ownGrids = knownOwnGrids.value_or(QSet<QString>());
@@ -2433,7 +2456,10 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
         const auto again = reanalysed.constFind(entry.contentId);
         if (again != reanalysed.constEnd()) {
             track.insert(QStringLiteral("ownBpm"), again->bpm);
-            track.insert(QStringLiteral("ownKey"), again->keyText);
+            // A key of rekordbox (Mixed In Key) always stays.
+            if (entry.keyText.isEmpty()) {
+                track.insert(QStringLiteral("ownKey"), again->keyText);
+            }
             tracks[i] = track;
         }
         // Neither rekordbox nor FLXXX3 analysed it.
@@ -2451,6 +2477,17 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
             }
             tracks[i] = track;
         }
+        if (entry.keyText.isEmpty()) {
+            const auto found = foundKeys.constFind(key);
+            if (found != foundKeys.constEnd()) {
+                track.insert(QStringLiteral("key"), keyText(found->first));
+                track.insert(QStringLiteral("keyUnsure"), found->second);
+            } else if (track.value(QStringLiteral("ownKey")).toString().isEmpty()) {
+                // rekordbox analysed it, but there is no key: the analysis finds one.
+                track.insert(QStringLiteral("unanalysed"), true);
+            }
+            tracks[i] = track;
+        }
     }
     RekordboxFeature::setLocalTracks(std::move(local), settingsFile(kImportStampsFile));
 
@@ -2461,7 +2498,7 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
                 "SELECT library.id, library.title, library.artist, library.album, "
                 "library.genre, library.duration, library.bpm, library.key, library.rating, "
                 "library.comment, track_locations.location, library.datetime_added, "
-                "library.year FROM library JOIN track_locations "
+                "library.year, library.keys_sub_version FROM library JOIN track_locations "
                 "ON library.location = track_locations.id "
                 "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
                 "AND COALESCE(track_locations.fs_deleted, 0) = 0"))) {
@@ -2482,6 +2519,9 @@ void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
                     static_cast<qint64>(std::lround(query.value(5).toDouble())));
             track.insert(QStringLiteral("bpm"), query.value(6).toDouble());
             track.insert(QStringLiteral("key"), keyText(query.value(7).toString()));
+            if (query.value(13).toString().contains(kUnsureKey)) {
+                track.insert(QStringLiteral("keyUnsure"), true);
+            }
             track.insert(QStringLiteral("rating"), std::clamp(query.value(8).toInt(), 0, 5));
             track.insert(QStringLiteral("comment"), query.value(9).toString());
             track.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));

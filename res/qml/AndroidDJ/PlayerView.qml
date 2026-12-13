@@ -2146,6 +2146,60 @@ Rectangle {
             root.queuedAhead--;
         root.queue = q;
     }
+    // Removing from the queue can be taken back for a few seconds ("Undo"), as long as nothing
+    // else changed it.
+    property var queueUndo: null
+    function queueChange(text, change) {
+        const before = { queue: root.queue, index: root.queueIndex, ahead: root.queuedAhead };
+        const top = root.queueTop();
+        change();
+        if (root.queue.length === before.queue.length)
+            return;
+        root.queueUndo = { before: before, after: root.queue, text: text };
+        queueUndoTimer.restart();
+        root.queueScrollBack(top);
+    }
+    // The row at the top of the list and how far it is scrolled out.
+    function queueTop() {
+        const i = queueView.indexAt(10, queueView.contentY + 2);
+        const row = i >= 0 ? queueView.itemAtIndex(i) : null;
+        return { index: row ? i : 0, shift: row ? queueView.contentY - row.y : 0 };
+    }
+    function queueScrollBack(top) {
+        queueView.forceLayout();
+        if (top.index <= 0) {
+            queueView.positionViewAtBeginning();
+            return;
+        }
+        queueView.positionViewAtIndex(Math.min(top.index, queueView.count - 1), ListView.Beginning);
+        queueView.contentY += top.shift;
+        queueView.returnToBounds();
+    }
+    function undoQueueChange() {
+        const undo = root.queueUndo;
+        root.queueUndo = null;
+        if (!undo || undo.after !== root.queue || root.queueDone)
+            return;
+        // The next track may have started meanwhile.
+        const at = undo.before.queue.indexOf(root.queue[root.queueIndex]);
+        if (at < 0)
+            return;
+        const top = root.queueTop();
+        root.queue = undo.before.queue;
+        root.queueIndex = at;
+        root.queuedAhead = Math.max(0, undo.before.ahead - (at - undo.before.index));
+        root.queueScrollBack(top);
+    }
+    onQueueChanged: {
+        if (root.queueUndo && root.queueUndo.after !== root.queue)
+            root.queueUndo = null;
+    }
+    Timer {
+        id: queueUndoTimer
+
+        interval: 5000
+        onTriggered: root.queueUndo = null
+    }
     function clearQueueAhead() {
         if (root.queueIndex < 0)
             return;
@@ -2259,6 +2313,11 @@ Rectangle {
     function keyTextOf(info) {
         return info ? String(info.keyText || info.key || "") : "";
     }
+    // As shown: a key FLXXX3 is not sure about has a question mark.
+    function keyShownOf(info) {
+        const text = root.keyTextOf(info);
+        return text !== "" && info.keyUnsure ? text + " ?" : text;
+    }
     // The two lines of a track in the lists, after the settings.
     function rowTexts(info, extra) {
         const show = root.showLib;
@@ -2271,7 +2330,7 @@ Rectangle {
             if (id === "bpm")
                 v = info.bpm > 0 ? Math.round(info.bpm) + " BPM" : "";
             else if (id === "key")
-                v = root.keyTextOf(info);
+                v = root.keyShownOf(info);
             else if (id === "duration")
                 v = info.duration > 0 ? root.timeText(info.duration) : "";
             else
@@ -3406,7 +3465,7 @@ Rectangle {
                     color: parent.match ? "#6ee59c" : root.textDim
                     font.pixelSize: Math.round(root.lf * 0.72)
                     font.weight: parent.match ? Font.Bold : Font.Normal
-                    text: parent.key
+                    text: root.keyShownOf(trackRow.info)
                 }
             }
             Text {
@@ -3457,6 +3516,7 @@ Rectangle {
                         root.playRow(trackRow.index);
                 }
                 // Phone: holding a track opens its menu.
+                longPressThreshold: root.desktop ? 0.8 : 0.3
                 onLongPressed: {
                     if (root.desktop)
                         trackMenu.openFor(trackRow.info, String(root.tracklist.getUrl(trackRow.index)));
@@ -3832,7 +3892,7 @@ Rectangle {
                     color: parent.match ? "#6ee59c" : root.textDim
                     font.pixelSize: Math.round(root.lf * 0.72)
                     font.weight: parent.match ? Font.Bold : Font.Normal
-                    text: parent.key
+                    text: root.keyShownOf(pcRow.modelData)
                 }
             }
             Text {
@@ -3889,6 +3949,7 @@ Rectangle {
                     else
                         root.playPc(pcRow.index);
                 }
+                longPressThreshold: root.desktop ? 0.8 : 0.3
                 onLongPressed: {
                     if (root.desktop)
                         trackMenu.openFor(pcRow.modelData, pcRow.modelData.url);
@@ -4035,7 +4096,8 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.85)
-                text: (root.queue.length - root.queueStart) + (root.queue.length - root.queueStart === 1 ? " track in the queue" : " tracks in the queue")
+                text: root.desktop ? (root.queue.length - root.queueStart) + (root.queue.length - root.queueStart === 1 ? " track in the queue" : " tracks in the queue")
+                    : (root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length ? "Swipe left to remove" : "")
             }
             Rectangle {
                 color: clearQueueTap.pressed ? "#2a2a32" : root.card
@@ -4055,13 +4117,13 @@ Rectangle {
                     anchors.centerIn: parent
                     color: root.textMain
                     font.pixelSize: Math.round(root.f * 0.8)
-                    text: "Clear"
+                    text: root.desktop ? "Clear" : "Clear queue"
                 }
                 MouseArea {
                     id: clearQueueTap
 
                     anchors.fill: parent
-                    onClicked: root.clearQueueAhead()
+                    onClicked: root.queueChange("Queue cleared", () => root.clearQueueAhead())
                 }
             }
         }
@@ -4076,7 +4138,11 @@ Rectangle {
             readonly property bool past: false
 
             color: root.desktop ? root.rowColor(isCurrent, queueHover.hovered, index, false) : (isCurrent ? "#1a1420" : "transparent")
-            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4) * shrink)
+            clip: !root.desktop
+            // Phone: swiped to the left it goes (the row closes, then it leaves the queue).
+            property real slideX: 0
+            property real shrink: 1
             opacity: past ? 0.45 : 1
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
             width: ListView.view.width
@@ -4086,47 +4152,120 @@ Rectangle {
 
                 cursorShape: Qt.PointingHandCursor
             }
-            Text {
-                id: queueNumber
-
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                color: queueRow.isCurrent ? root.accent : "#6e6e78"
-                font.pixelSize: Math.round(root.lf * 0.78)
-                horizontalAlignment: Text.AlignRight
-                text: queueRow.isCurrent ? (root.playing ? "▶" : "❚❚") : String(queueRow.index)
-                width: Math.round(root.lu * 3.2)
-            }
-            Text {
-                anchors.left: queueNumber.right
-                anchors.leftMargin: Math.round(root.lu * 0.8)
-                anchors.right: queueRemove.left
-                anchors.rightMargin: Math.round(root.lu * 0.5)
-                anchors.verticalCenter: parent.verticalCenter
-                color: queueRow.isCurrent ? root.accent : root.textMain
-                elide: Text.ElideRight
-                font.pixelSize: Math.round(root.lf * 0.82)
-                font.weight: queueRow.isCurrent ? Font.DemiBold : Font.Normal
-                text: root.fieldOf(queueRow.modelData.info, "title") + (root.fieldOf(queueRow.modelData.info, "artist") !== "" ? "   ·   " + root.fieldOf(queueRow.modelData.info, "artist") : "")
-            }
-            Text {
-                id: queueRemove
-
+            Rectangle {
                 anchors.right: parent.right
-                anchors.rightMargin: Math.round(root.lu * 0.8)
-                anchors.verticalCenter: parent.verticalCenter
-                color: removeTap.containsMouse ? "#ff6b6b" : "#8a8a94"
-                font.pixelSize: Math.round(root.lf * 0.9)
-                text: "✕"
-                visible: !queueRow.isCurrent
+                color: -queueRow.slideX > queueRow.width * 0.3 ? "#c8323c" : "#5a2329"
+                height: parent.height
+                visible: queueRow.slideX < 0
+                width: -queueRow.slideX
 
-                MouseArea {
-                    id: removeTap
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: root.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#ffffff"
+                    font.pixelSize: Math.round(root.lf * 0.82)
+                    font.weight: Font.DemiBold
+                    text: "Remove"
+                    visible: parent.width > implicitWidth + root.u * 1.5
+                }
+            }
+            Item {
+                height: parent.height
+                width: parent.width
+                x: queueRow.slideX
 
-                    anchors.fill: parent
-                    anchors.margins: -Math.round(root.lu * 0.5)
-                    hoverEnabled: true
-                    onClicked: root.removeFromQueue(queueRow.qi)
+                Text {
+                    id: queueNumber
+
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: queueRow.isCurrent ? root.accent : "#6e6e78"
+                    font.pixelSize: Math.round(root.lf * 0.78)
+                    horizontalAlignment: Text.AlignRight
+                    text: queueRow.isCurrent ? (root.playing ? "▶" : "❚❚") : String(queueRow.index)
+                    width: Math.round(root.lu * 3.2)
+                }
+                Text {
+                    anchors.left: queueNumber.right
+                    anchors.leftMargin: Math.round(root.lu * 0.8)
+                    anchors.right: root.desktop ? queueRemove.left : parent.right
+                    anchors.rightMargin: Math.round(root.lu * 0.5)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: queueRow.isCurrent ? root.accent : root.textMain
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(root.lf * 0.82)
+                    font.weight: queueRow.isCurrent ? Font.DemiBold : Font.Normal
+                    text: root.fieldOf(queueRow.modelData.info, "title") + (root.fieldOf(queueRow.modelData.info, "artist") !== "" ? "   ·   " + root.fieldOf(queueRow.modelData.info, "artist") : "")
+                }
+                Text {
+                    id: queueRemove
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Math.round(root.lu * 0.8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: removeTap.containsMouse ? "#ff6b6b" : "#8a8a94"
+                    font.pixelSize: Math.round(root.lf * 0.9)
+                    text: "✕"
+                    visible: root.desktop && !queueRow.isCurrent
+
+                    MouseArea {
+                        id: removeTap
+
+                        anchors.fill: parent
+                        anchors.margins: -Math.round(root.lu * 0.5)
+                        hoverEnabled: true
+                        onClicked: root.queueChange("Removed from the queue", () => root.removeFromQueue(queueRow.qi))
+                    }
+                }
+            }
+            DragHandler {
+                id: queueSwipe
+
+                enabled: !root.desktop && !queueRow.isCurrent && !queueGone.running
+                target: null
+                xAxis.enabled: true
+                yAxis.enabled: false
+
+                onActiveChanged: {
+                    if (active)
+                        return;
+                    if (-queueRow.slideX > queueRow.width * 0.3)
+                        queueGone.start();
+                    else
+                        queueBack.start();
+                }
+                onTranslationChanged: {
+                    if (active)
+                        queueRow.slideX = Math.min(0, translation.x);
+                }
+            }
+            NumberAnimation {
+                id: queueBack
+
+                duration: 140
+                easing.type: Easing.OutCubic
+                property: "slideX"
+                target: queueRow
+                to: 0
+            }
+            SequentialAnimation {
+                id: queueGone
+
+                onFinished: root.queueChange("Removed from the queue", () => root.removeFromQueue(queueRow.qi))
+
+                NumberAnimation {
+                    duration: 130
+                    easing.type: Easing.OutCubic
+                    property: "slideX"
+                    target: queueRow
+                    to: -queueRow.width
+                }
+                NumberAnimation {
+                    duration: 120
+                    property: "shrink"
+                    target: queueRow
+                    to: 0
                 }
             }
             TapHandler {
@@ -4148,7 +4287,8 @@ Rectangle {
             anchors.centerIn: parent
             color: root.textDim
             font.pixelSize: Math.round(root.lf * 0.9)
-            text: "The queue is empty. Drag a track onto the player bar, or use “Add to queue”."
+            text: root.desktop ? "The queue is empty. Drag a track onto the player bar, or use “Add to queue”."
+                : "The queue is empty. Hold a track to add it."
             visible: root.queue.length === root.queueStart
         }
     }
@@ -4764,6 +4904,55 @@ Rectangle {
         }
     }
 
+    // ================= the queue: taking it back =================
+    Rectangle {
+        border.color: Qt.rgba(1, 1, 1, 0.12)
+        border.width: 1
+        color: "#2c2c35"
+        enabled: !root.libraryBlocked
+        height: Math.round(root.u * 2.8)
+        radius: Math.round(root.u * 0.6)
+        visible: root.queueUndo !== null && root.queueTab && !root.nowPlayingOpen && !root.queueDone
+        width: undoLabel.implicitWidth + undoButton.implicitWidth
+        z: 7
+
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: root.desktop ? root.barHeight + root.u : root.bottomRoom
+            horizontalCenter: parent.horizontalCenter
+        }
+        MouseArea {
+            anchors.fill: parent
+        }
+        Text {
+            id: undoLabel
+
+            anchors.verticalCenter: parent.verticalCenter
+            color: root.textMain
+            font.pixelSize: Math.round(root.f * 0.85)
+            leftPadding: Math.round(root.u * 1.2)
+            text: root.queueUndo ? root.queueUndo.text : ""
+        }
+        Text {
+            id: undoButton
+
+            anchors.left: undoLabel.right
+            color: root.accent
+            font.pixelSize: Math.round(root.f * 0.85)
+            font.weight: Font.Bold
+            height: parent.height
+            leftPadding: Math.round(root.u * 1.4)
+            rightPadding: Math.round(root.u * 1.2)
+            text: "Undo"
+            verticalAlignment: Text.AlignVCenter
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: root.undoQueueChange()
+            }
+        }
+    }
+
     // ================= phone: the chosen tracks =================
     // In place of the mini player: how many, all, and what to do with them.
     Rectangle {
@@ -5122,7 +5311,7 @@ Rectangle {
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.85)
                 font.weight: Font.DemiBold
-                text: root.currentKey
+                text: root.keyShownOf(root.current)
                 visible: text !== ""
             }
             DJ.PlayerIcon {
@@ -5823,7 +6012,7 @@ Rectangle {
                 color: "#ffffff"
                 font.pixelSize: Math.round(root.f * 0.95)
                 font.weight: Font.Bold
-                text: root.currentKey
+                text: root.keyShownOf(root.current)
                 visible: text !== ""
             }
             Text {

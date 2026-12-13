@@ -5,6 +5,7 @@
 #include "analyzer/analyzertrack.h"
 #include "analyzer/constants.h"
 #if defined __KEYFINDER__
+#include "analyzer/plugins/analyzerflxkey.h"
 #include "analyzer/plugins/analyzerkeyfinder.h"
 #endif
 #include "analyzer/plugins/analyzerqueenmarykey.h"
@@ -20,6 +21,9 @@ constexpr int excludeFirstChannelMask = 0x1;
 QList<mixxx::AnalyzerPluginInfo> AnalyzerKey::availablePlugins() {
     QList<mixxx::AnalyzerPluginInfo> analyzers;
     // First one below is the default
+#if defined(__KEYFINDER__) && defined(FLXXX3)
+    analyzers.push_back(mixxx::AnalyzerFlxKey::pluginInfo());
+#endif
     analyzers.push_back(mixxx::AnalyzerQueenMaryKey::pluginInfo());
 #if defined __KEYFINDER__
     analyzers.push_back(mixxx::AnalyzerKeyFinder::pluginInfo());
@@ -93,6 +97,14 @@ bool AnalyzerKey::initialize(const AnalyzerTrack& track,
 
     // if we can't load a stored track reanalyze it
     bool bShouldAnalyze = track.getOptions().again || shouldAnalyze(track.getTrack());
+#ifdef FLXXX3
+    // A key from rekordbox or from the tags of the file (Mixed In Key) always stays.
+    const Keys knownKeys = track.getTrack()->getKeys();
+    if (knownKeys.getGlobalKey() != mixxx::track::io::key::INVALID &&
+            !knownKeys.isFromAnalyzer()) {
+        bShouldAnalyze = false;
+    }
+#endif
 
     DEBUG_ASSERT(!m_pPlugin);
     if (bShouldAnalyze) {
@@ -101,6 +113,8 @@ bool AnalyzerKey::initialize(const AnalyzerTrack& track,
 #if defined __KEYFINDER__
         } else if (m_pluginId == mixxx::AnalyzerKeyFinder::pluginInfo().id()) {
             m_pPlugin = std::make_unique<mixxx::AnalyzerKeyFinder>();
+        } else if (m_pluginId == mixxx::AnalyzerFlxKey::pluginInfo().id()) {
+            m_pPlugin = std::make_unique<mixxx::AnalyzerFlxKey>();
 #endif
         } else {
             // This must not happen, because we have already verified above
@@ -225,6 +239,9 @@ void AnalyzerKey::storeResults(TrackPointer tio) {
     KeyChangeList key_changes = m_pPlugin->getKeyChanges();
     QHash<QString, QString> extraVersionInfo = getExtraVersionInfo(
             m_pluginId, m_bPreferencesFastAnalysisEnabled);
+    if (m_pPlugin->isUnsure()) {
+        extraVersionInfo[QStringLiteral("unsure")] = QStringLiteral("1");
+    }
     Keys track_keys = KeyFactory::makePreferredKeys(
             key_changes, extraVersionInfo, m_sampleRate, m_totalFrames);
     tio->setKeys(track_keys);

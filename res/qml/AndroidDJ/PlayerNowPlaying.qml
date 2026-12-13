@@ -416,7 +416,7 @@ Rectangle {
         Column {
             id: keyBpmColumn
 
-            readonly property string keyText: root.shows("key") ? root.player.keyTextOf(root.info) : ""
+            readonly property string keyText: root.shows("key") ? root.player.keyShownOf(root.info) : ""
             readonly property real bpm: bpmProxy.value > 0 ? bpmProxy.value : (root.info.bpm || 0)
 
             spacing: Math.round(root.u * 0.1)
@@ -1242,7 +1242,7 @@ Rectangle {
                 // What can not be changed here.
                 Repeater {
                     model: root.infoOpen ? [
-                        { t: "Key", v: root.player.keyTextOf(root.infoTrack) },
+                        { t: "Key", v: root.player.keyShownOf(root.infoTrack) },
                         { t: "BPM", v: bpmProxy.value > 0 ? String(Math.round(bpmProxy.value * 10) / 10) : (root.infoTrack && root.infoTrack.bpm ? String(root.infoTrack.bpm) : "") },
                         { t: "Length", v: durationProxy.value > 0 ? root.player.timeText(durationProxy.value) : "" },
                         { t: "File", v: root.infoTrack ? decodeURIComponent(String(root.infoTrack.url || "").replace(/^file:\/\//, "")) : "" }] : []

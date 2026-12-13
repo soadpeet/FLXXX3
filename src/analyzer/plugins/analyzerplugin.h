@@ -83,6 +83,10 @@ class AnalyzerKeyPlugin : public AnalyzerPlugin {
     ~AnalyzerKeyPlugin() override = default;
 
     virtual KeyChangeList getKeyChanges() const = 0;
+    /// FLXXX3: the key is only a guess (shown with a question mark).
+    virtual bool isUnsure() const {
+        return false;
+    }
 };
 
 } // namespace mixxx

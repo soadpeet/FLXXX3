@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/flxkey">
+        <file>keysh.bin</file>
+    </qresource>
+</RCC>

@@ -132,7 +132,7 @@ Item {
             font.letterSpacing: row.header ? 0.6 : 0
             font.pixelSize: row.textSize
             font.weight: row.keyMatch ? Font.Bold : Font.Normal
-            text: row.header ? row.head("key", "KEY") : row.keyText
+            text: row.header ? row.head("key", "KEY") : row.player.keyShownOf(row.info)
             width: Math.max(0, parent.width - row.padL - row.padR)
             x: row.padL
         }

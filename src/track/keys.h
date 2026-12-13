@@ -33,6 +33,11 @@ class Keys final {
     // or the Key found in the track metadata
     mixxx::track::io::key::ChromaticKey getGlobalKey() const;
 
+    // FLXXX3: found by an analysis, not from rekordbox or the tags of the file.
+    bool isFromAnalyzer() const {
+        return m_keyMap.source() == mixxx::track::io::key::ANALYZER;
+    }
+
     // Return key text form the track metadata literally (not normalized)
     QString getGlobalKeyText() const;
 
