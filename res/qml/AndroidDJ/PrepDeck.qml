@@ -570,9 +570,11 @@ Item {
         property string icon: ""
         property bool on: false
         property bool main: false
+        // Diameter in units.
+        property real size: (main ? 2.3 : 1.7) * (deck.phone ? 1.3 : 1)
         signal clicked
 
-        height: Math.round(deck.u * (main ? 2.3 : 1.7) * (deck.phone ? 1.3 : 1))
+        height: Math.round(deck.u * size)
         width: height
 
         Rectangle {
@@ -1644,29 +1646,24 @@ Item {
             }
         }
     }
-    // Shuffle, back, CUE, PLAY, next, repeat.
+    // Back, CUE, PLAY, next (shuffle and repeat are in the player).
     Item {
         id: phoneBar
 
         anchors.bottom: phoneTabBar.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: deck.phone ? Math.round(deck.u * 3.6) : 0
+        height: deck.phone ? Math.round(deck.u * 5.0) : 0
         visible: deck.phone && !deck.collapsed
 
         Row {
             anchors.centerIn: parent
-            spacing: Math.round(deck.u * 0.8)
+            spacing: Math.round(deck.u * 1.3)
 
             HeadButton {
                 anchors.verticalCenter: parent.verticalCenter
-                icon: "shuffle"
-                on: deck.player.shuffle
-                onClicked: deck.player.shuffle = !deck.player.shuffle
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
                 icon: "prev"
+                size: 3.7
                 onClicked: deck.player.previous()
             }
             Rectangle {
@@ -1674,7 +1671,7 @@ Item {
                 border.color: cueArea.pressed ? deck.player.accent : "#8a8a96"
                 border.width: 2
                 color: "transparent"
-                height: Math.round(deck.u * 3.0)
+                height: Math.round(deck.u * 4.5)
                 opacity: deck.loaded ? 1 : 0.4
                 radius: height / 2
                 width: height
@@ -1682,7 +1679,7 @@ Item {
                 Text {
                     anchors.centerIn: parent
                     color: deck.player.accent
-                    font.pixelSize: Math.round(deck.f * 0.7)
+                    font.pixelSize: Math.round(deck.f * 1.05)
                     font.weight: Font.DemiBold
                     text: "CUE"
                 }
@@ -1700,18 +1697,14 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 icon: playControl.value > 0 ? "pause" : "play"
                 main: true
+                size: 4.5
                 onClicked: if (deck.loaded) playControl.value = playControl.value > 0 ? 0 : 1
             }
             HeadButton {
                 anchors.verticalCenter: parent.verticalCenter
                 icon: "next"
+                size: 3.7
                 onClicked: deck.player.next(false)
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "repeat"
-                on: deck.player.repeat
-                onClicked: deck.player.repeat = !deck.player.repeat
             }
         }
     }
