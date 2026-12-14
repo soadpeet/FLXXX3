@@ -52,10 +52,11 @@ Item {
     signal deckRequested
     // Phone with the list open: the deck is folded to one bar.
     property bool collapsed: false
-    readonly property bool popupOpened: colorPopup.opened || bpmPopup.opened
+    readonly property bool popupOpened: colorPopup.opened || bpmPopup.opened || jumpPopup.opened
     function closePopup() {
         colorPopup.close();
         bpmPopup.close();
+        jumpPopup.close();
     }
     // Height of a moving waveform when the deck fills the screen.
     readonly property real fillLaneHeight: phone
@@ -94,6 +95,25 @@ Item {
         const sec = Math.floor(s % 60);
         return m + ":" + (sec < 10 ? "0" : "") + sec;
     }
+    // How far the jump buttons go: 1, 2, 4 or 8 bars (both decks, kept). The controls with a
+    // fixed size, so that the jump size of the DJ view and of controllers stays.
+    property int jumpBars: {
+        const bars = Number(Mixxx.Config.androidSetting("prep_jump_bars", "1"));
+        return [1, 2, 4, 8].indexOf(bars) >= 0 ? bars : 1;
+    }
+    readonly property int jumpBeats: jumpBars * 4
+    readonly property string jumpText: jumpBars + (jumpBars === 1 ? " BAR" : " BARS")
+    function setJumpBars(bars) {
+        deck.jumpBars = bars;
+        Mixxx.Config.setAndroidSetting("prep_jump_bars", String(bars));
+    }
+    // Beat jump forward, but not behind the end of the track.
+    function jumpForwards() {
+        if (bpmControl.value > 0 && durationControl.value > 0
+                && deck.elapsed + deck.jumpBeats * 60 / bpmControl.value >= durationControl.value)
+            return;
+        deck.tap(jumpForward);
+    }
     // Beat jump back, but not in front of the first beat of the track (there it stops).
     function jumpBackward() {
         const first = deck.track ? deck.track.firstBeatSeconds() : -1;
@@ -101,7 +121,7 @@ Item {
             deck.tap(jumpBack);
             return;
         }
-        const target = deck.elapsed - jumpSize.value * 60 / bpmControl.value;
+        const target = deck.elapsed - deck.jumpBeats * 60 / bpmControl.value;
         if (target >= first - 0.005)
             deck.tap(jumpBack);
         else if (deck.elapsed > first + 0.005)
@@ -119,9 +139,8 @@ Item {
     Mixxx.ControlProxy { id: positionControl; group: deck.group; key: "playposition" }
     Mixxx.ControlProxy { id: durationControl; group: deck.group; key: "duration" }
     Mixxx.ControlProxy { id: bpmControl; group: deck.group; key: "bpm" }
-    Mixxx.ControlProxy { id: jumpBack; group: deck.group; key: "beatjump_backward" }
-    Mixxx.ControlProxy { id: jumpForward; group: deck.group; key: "beatjump_forward" }
-    Mixxx.ControlProxy { id: jumpSize; group: deck.group; key: "beatjump_size" }
+    Mixxx.ControlProxy { id: jumpBack; group: deck.group; key: "beatjump_" + deck.jumpBeats + "_backward" }
+    Mixxx.ControlProxy { id: jumpForward; group: deck.group; key: "beatjump_" + deck.jumpBeats + "_forward" }
     Mixxx.ControlProxy { id: gridEarlier; group: deck.group; key: "beats_translate_earlier" }
     Mixxx.ControlProxy { id: gridLater; group: deck.group; key: "beats_translate_later" }
     Mixxx.ControlProxy { id: gridHere; group: deck.group; key: "beats_translate_curpos" }
@@ -1048,12 +1067,22 @@ Item {
                     onReleased: cueControl.value = 0
                 }
                 DeckButton {
-                    text: "◀ " + jumpSize.value
+                    text: "◀"
+                    tip: deck.jumpText + " back (left arrow)"
                     onPressed: deck.jumpBackward()
                 }
                 DeckButton {
-                    text: jumpSize.value + " ▶"
-                    onPressed: deck.tap(jumpForward)
+                    id: jumpButton
+
+                    always: true
+                    text: deck.jumpText
+                    tip: "How far the arrows jump"
+                    onReleased: jumpPopup.openFor(jumpButton)
+                }
+                DeckButton {
+                    text: "▶"
+                    tip: deck.jumpText + " forward (right arrow)"
+                    onPressed: deck.jumpForwards()
                 }
                 DeckButton {
                     lit: quantizeControl.value > 0
@@ -1465,21 +1494,31 @@ Item {
             PhoneRow {
                 DeckButton {
                     height: deck.rowH
-                    text: "‹ " + jumpSize.value
+                    text: "‹"
                     width: phonePanel.bw
                     onPressed: deck.jumpBackward()
                 }
                 DeckButton {
+                    id: phoneJumpButton
+
+                    always: true
                     height: deck.rowH
-                    text: jumpSize.value + " ›"
+                    text: deck.jumpText
                     width: phonePanel.bw
-                    onPressed: deck.tap(jumpForward)
+                    onReleased: jumpPopup.openFor(phoneJumpButton)
+                }
+                DeckButton {
+                    height: deck.rowH
+                    text: "›"
+                    width: phonePanel.bw
+                    onPressed: deck.jumpForwards()
                 }
                 DeckButton {
                     height: deck.rowH
                     lit: quantizeControl.value > 0
-                    text: deck.quantizeText
-                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
+                    subText: deck.quantizeText.replace("QUANTIZE", "").trim()
+                    text: "QUANTIZE"
+                    width: phonePanel.bw
                     onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
@@ -1715,6 +1754,67 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     onClicked: deck.phonePage = pageTab.modelData.id
+                }
+            }
+        }
+    }
+
+    // ---- how far the jump buttons go ----
+    Popup {
+        id: jumpPopup
+
+        readonly property real pf: deck.phone ? 1.5 : 1
+
+        function openFor(item) {
+            const point = item.mapToItem(deck, 0, 0);
+            jumpPopup.x = deck.phone ? Math.round((deck.width - jumpPopup.implicitWidth) / 2)
+                                     : Math.max(0, Math.min(point.x, deck.width - jumpPopup.implicitWidth));
+            // Phone: above the button, under the thumb.
+            jumpPopup.y = deck.phone ? Math.max(0, Math.round(point.y - jumpPopup.implicitHeight - deck.u * 0.3))
+                                     : point.y + item.height + Math.round(deck.u * 0.2);
+            jumpPopup.open();
+        }
+
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        dim: false
+        focus: true
+        modal: true
+        padding: Math.round(deck.u * (deck.phone ? 0.8 : 0.5))
+
+        background: Rectangle {
+            border.color: "#3a3a44"
+            border.width: 1
+            color: "#1c1c22"
+            radius: Math.round(deck.u * 0.3)
+        }
+
+        Column {
+            spacing: Math.round(deck.u * 0.4 * jumpPopup.pf)
+
+            Text {
+                color: "#8a8a96"
+                font.letterSpacing: 1
+                font.pixelSize: Math.round(deck.f * 0.5 * jumpPopup.pf)
+                text: "JUMP"
+            }
+            Row {
+                spacing: Math.round(deck.u * 0.25 * jumpPopup.pf)
+
+                Repeater {
+                    model: [1, 2, 4, 8]
+
+                    DeckButton {
+                        required property int modelData
+
+                        always: true
+                        lit: deck.jumpBars === modelData
+                        text: modelData + (modelData === 1 ? " BAR" : " BARS")
+                        width: Math.round(deck.u * (deck.phone ? 4.6 : 3.4))
+                        onReleased: {
+                            deck.setJumpBars(modelData);
+                            jumpPopup.close();
+                        }
+                    }
                 }
             }
         }
@@ -1999,7 +2099,7 @@ Item {
     Shortcut {
         enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Right"
-        onActivated: deck.tap(jumpForward)
+        onActivated: deck.jumpForwards()
     }
     Repeater {
         model: 8

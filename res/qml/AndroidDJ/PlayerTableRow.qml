@@ -134,9 +134,12 @@ Item {
         column: "year"
         text: row.header ? row.head("year", "YEAR") : String(row.info.year || "")
     }
+    // In a narrow column the number gets smaller instead of losing its decimals.
     Cell {
         column: "bpm"
-        text: row.header ? row.head("bpm", "BPM") : (row.bpm > 0 ? String(Math.round(row.bpm)) : "")
+        fontSizeMode: row.header ? Text.FixedSize : Text.HorizontalFit
+        minimumPixelSize: Math.round(row.textSize * 0.6)
+        text: row.header ? row.head("bpm", "BPM") : (row.bpm > 0 ? row.bpm.toFixed(2) : "")
     }
     // The key: matching the current track (settings: matching keys) highlighted.
     Item {

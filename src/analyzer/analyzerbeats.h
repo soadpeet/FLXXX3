@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "analyzer/analyzer.h"
+#include "analyzer/flxbeatgrid.h"
 #include "analyzer/plugins/analyzerplugin.h"
 #include "preferences/beatdetectionsettings.h"
 #include "preferences/usersettings.h"
@@ -34,6 +35,10 @@ class AnalyzerBeats : public Analyzer {
 
     BeatDetectionSettings m_bpmSettings;
     std::unique_ptr<mixxx::AnalyzerBeatsPlugin> m_pPlugin;
+#ifdef FLXXX3
+    /// Aligns a constant grid with the attacks and the bars.
+    std::unique_ptr<FlxBeatGrid> m_pFlxBeatGrid;
+#endif
     const bool m_enforceBpmDetection;
     QString m_pluginId;
     bool m_bPreferencesReanalyzeOldBpm;

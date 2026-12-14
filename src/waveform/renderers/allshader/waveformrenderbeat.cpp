@@ -1,6 +1,7 @@
 #include "waveform/renderers/allshader/waveformrenderbeat.h"
 
 #include <QDomNode>
+#include <algorithm>
 
 #include "engine/engine.h"
 #include "moc_waveformrenderbeat.cpp"
@@ -17,6 +18,65 @@
 using namespace rendergraph;
 
 namespace allshader {
+
+#ifdef FLXXX3
+namespace {
+
+/// Many files have a little silence (or faint noise) before the music starts. A constant
+/// tempo grid goes on into it, so that up to three beats stood before the first bar line
+/// without any music. Returns where the beats to draw start: a beat before the first bar line
+/// only counts if it can be heard, compared with the bar that follows. A real upbeat
+/// keeps its beats. Only the drawing is concerned, not the grid itself.
+mixxx::audio::FramePos firstVisibleBeat(const mixxx::Beats& beats,
+        const ConstWaveformPointer& pWaveform,
+        mixxx::audio::FramePos startPosition) {
+    constexpr int kBeatsPerBar = 4;
+    // Of the loudest place in the following bar (-14 dB).
+    constexpr double kAudibleRatio = 0.2;
+    // The attack of the next beat can begin a little before its line.
+    constexpr double kBeatPart = 0.85;
+    if (!pWaveform || pWaveform->getAudioVisualRatio() <= 0.0) {
+        return startPosition;
+    }
+    auto it = beats.iteratorFrom(startPosition);
+    const int firstIndex = it - beats.cbegin();
+    const int beatsBeforeBar = (kBeatsPerBar - firstIndex % kBeatsPerBar) % kBeatsPerBar;
+    if (beatsBeforeBar == 0 || beatsBeforeBar >= kBeatsPerBar) {
+        return startPosition;
+    }
+    const auto loudest = [&](double from, double to) {
+        const double ratio = pWaveform->getAudioVisualRatio() / mixxx::kEngineChannelOutputCount;
+        const int begin = std::max(0, static_cast<int>(from / ratio));
+        const int end = std::min(static_cast<int>(to / ratio), pWaveform->getDataSize());
+        int value = 0;
+        for (int i = begin; i < end; ++i) {
+            value = std::max({value,
+                    static_cast<int>(pWaveform->getLow(i)),
+                    static_cast<int>(pWaveform->getMid(i)),
+                    static_cast<int>(pWaveform->getHigh(i))});
+        }
+        return value;
+    };
+    const double barStart = (*(it + beatsBeforeBar)).value();
+    const double barEnd = (*(it + beatsBeforeBar + kBeatsPerBar)).value();
+    const double ratio = pWaveform->getAudioVisualRatio() / mixxx::kEngineChannelOutputCount;
+    if (pWaveform->getCompletion() < std::min(static_cast<int>(barEnd / ratio),
+                pWaveform->getDataSize())) {
+        return startPosition; // not analysed yet
+    }
+    const double audible = kAudibleRatio * loudest(barStart, barEnd);
+    for (int i = 0; i < beatsBeforeBar; ++i, ++it) {
+        const double begin = (*it).value();
+        const double end = (*(it + 1)).value();
+        if (loudest(begin, begin + (end - begin) * kBeatPart) > audible) {
+            break;
+        }
+    }
+    return *it - 1.0; // surely before the beat
+}
+
+} // namespace
+#endif
 
 WaveformRenderBeat::WaveformRenderBeat(WaveformWidgetRenderer* waveformWidget,
         ::WaveformRendererAbstract::PositionSource type)
@@ -119,6 +179,16 @@ bool WaveformRenderBeat::preprocessInner() {
     if (endPosition > trackEndPosition) {
         endPosition = trackEndPosition;
     }
+#ifdef FLXXX3
+    // Only in the first seconds of the track; also when the start is scrolled out a little.
+    constexpr double kLeadInSeconds = 4.0;
+    if (startPosition.value() < kLeadInSeconds * trackBeats->getSampleRate().toDouble()) {
+        startPosition = std::max(startPosition,
+                firstVisibleBeat(*trackBeats,
+                        trackInfo->getWaveform(),
+                        mixxx::audio::FramePos(kFirstBeatToleranceFrames)));
+    }
+#endif
     if (startPosition > endPosition) {
         return false;
     }

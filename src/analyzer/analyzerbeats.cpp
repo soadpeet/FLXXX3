@@ -116,6 +116,11 @@ bool AnalyzerBeats::initialize(const AnalyzerTrack& track,
         if (m_pPlugin) {
             if (m_pPlugin->initialize(m_sampleRate)) {
                 qDebug() << "Beat calculation started with plugin" << m_pluginId;
+#ifdef FLXXX3
+                if (m_bPreferencesFixedTempo && m_pPlugin->supportsBeatTracking()) {
+                    m_pFlxBeatGrid = std::make_unique<FlxBeatGrid>(m_sampleRate.toDouble());
+                }
+#endif
             } else {
                 qDebug() << "Beat calculation will not start.";
                 m_pPlugin.reset();
@@ -237,6 +242,11 @@ bool AnalyzerBeats::processSamples(const CSAMPLE* pIn, SINT count) {
     }
 
     bool ret = m_pPlugin->processSamples(pBeatInput, count);
+#ifdef FLXXX3
+    if (m_pFlxBeatGrid) {
+        m_pFlxBeatGrid->processStereo(pBeatInput, static_cast<long>(numFrames));
+    }
+#endif
     if (pDrumChannel) {
         SampleUtil::free(pDrumChannel);
     }
@@ -245,6 +255,9 @@ bool AnalyzerBeats::processSamples(const CSAMPLE* pIn, SINT count) {
 
 void AnalyzerBeats::cleanup() {
     m_pPlugin.reset();
+#ifdef FLXXX3
+    m_pFlxBeatGrid.reset();
+#endif
 }
 
 void AnalyzerBeats::storeResults(TrackPointer pTrack) {
@@ -267,6 +280,19 @@ void AnalyzerBeats::storeResults(TrackPointer pTrack) {
                 extraVersionInfo,
                 m_bPreferencesFixedTempo,
                 m_sampleRate);
+#ifdef FLXXX3
+        if (m_pFlxBeatGrid && pBeats && pBeats->hasConstantTempo()) {
+            const FlxBeatGrid::Grid detected{pBeats->getLastMarkerBpm().value(),
+                    pBeats->getLastMarkerPosition().value()};
+            const FlxBeatGrid::Grid refined = m_pFlxBeatGrid->refine(detected);
+            qDebug() << "Beat grid refined from" << detected.bpm << detected.firstBeat
+                     << "to" << refined.bpm << refined.firstBeat;
+            pBeats = mixxx::Beats::fromConstTempo(m_sampleRate,
+                    mixxx::audio::FramePos(refined.firstBeat).toNearestFrameBoundary(),
+                    mixxx::Bpm(refined.bpm),
+                    pBeats->getSubVersion());
+        }
+#endif
         qDebug() << "AnalyzerBeats plugin detected" << beats.size()
                  << "beats. Predominant BPM:"
                  << (pBeats ? pBeats->getBpmInRange(
@@ -289,6 +315,9 @@ QHash<QString, QString> AnalyzerBeats::getExtraVersionInfo(
         const QString& pluginId, bool bPreferencesFastAnalysis) {
     QHash<QString, QString> extraVersionInfo;
     extraVersionInfo["vamp_plugin_id"] = pluginId;
+#ifdef FLXXX3
+    extraVersionInfo["flx_grid"] = "1";
+#endif
     if (bPreferencesFastAnalysis) {
         extraVersionInfo["fast_analysis"] = "1";
     }

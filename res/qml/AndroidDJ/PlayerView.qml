@@ -201,7 +201,7 @@ Rectangle {
         order.splice(i < 0 ? order.length : i, 0, id);
         root.setColumnOrder(order);
     }
-    readonly property var columnDefaults: ({ title: 16, waveform: 14, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
+    readonly property var columnDefaults: ({ title: 16, waveform: 14, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 4.2, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
     property var colWidths: {
         const o = {};
         String(Mixxx.Config.androidSetting("player_col_widths", "")).split(";").forEach(p => {
@@ -2524,7 +2524,7 @@ Rectangle {
                 continue;
             let v = "";
             if (id === "bpm")
-                v = info.bpm > 0 ? Math.round(info.bpm) + " BPM" : "";
+                v = info.bpm > 0 ? Number(info.bpm).toFixed(2) + " BPM" : "";
             else if (id === "key")
                 v = root.keyShownOf(info);
             else if (id === "duration")
