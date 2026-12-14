@@ -48,11 +48,13 @@ Item {
     // ---- PLAYER mode (UTILITY > PLAYER MODE): a music player over the whole window
     // (PlayerView); upright on Android. ----
     readonly property bool playerMode: AdvSettings.playerMode
-    // Computer: tracks are analysed in the PREPARATION mode only (phone and tablet: always).
+    readonly property bool mobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    // Computer: tracks are analysed in the PREPARATION mode only. Phone and tablet: never while
+    // paired with a computer (its analyses come with the sync), else at loading.
     Binding {
         property: "allowed"
         target: Mixxx.Analysis
-        value: Qt.platform.os === "android" || Qt.platform.os === "ios" || (AdvSettings.playerMode && AdvSettings.prepMode)
+        value: root.mobile ? !Mixxx.PcSync.paired : (AdvSettings.playerMode && AdvSettings.prepMode)
     }
     // Computer: the DJ mode measures nothing either (loudness for AUTO GAIN: music player and
     // PREPARATION).

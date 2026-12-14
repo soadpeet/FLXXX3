@@ -128,6 +128,25 @@ Item {
     Mixxx.ControlProxy { id: bpmDouble; group: deck.group; key: "beats_set_double" }
     Mixxx.ControlProxy { id: gridUndo; group: deck.group; key: "beats_undo_adjustment" }
     Mixxx.ControlProxy { id: quantizeControl; group: deck.group; key: "quantize" }
+    // One switch for deck 1 and deck 2 (each deck keeps its own one in the DJ view: hot cues
+    // were not quantized when the other deck was chosen).
+    Mixxx.ControlProxy { id: quantizeBoth1; group: "[Channel1]"; key: "quantize" }
+    Mixxx.ControlProxy { id: quantizeBoth2; group: "[Channel2]"; key: "quantize" }
+    function setQuantize(on) {
+        quantizeBoth1.value = on;
+        quantizeBoth2.value = on;
+    }
+    function alignQuantize() {
+        if (deck.player.prep && (quantizeBoth1.value > 0) !== (quantizeBoth2.value > 0))
+            deck.setQuantize(1);
+    }
+    Component.onCompleted: deck.alignQuantize()
+    onVisibleChanged: deck.alignQuantize()
+    // With the QUANTIZE BEAT VALUE (UTILITY) if it is not a whole beat.
+    readonly property string quantizeText: {
+        const beat = deck.player.host ? deck.player.host.quantizeBeat : "1";
+        return beat && beat !== "1" ? "QUANTIZE " + beat : "QUANTIZE";
+    }
     Mixxx.ControlProxy { id: bpmTap; group: deck.group; key: "bpm_tap" }
     Mixxx.ControlProxy { id: bpmFaster; group: deck.group; key: "beats_adjust_faster" }
     Mixxx.ControlProxy { id: bpmSlower; group: deck.group; key: "beats_adjust_slower" }
@@ -303,6 +322,28 @@ Item {
             visible: lane.laneLoaded
 
             onScrubStarted: deck.chooseDeck(lane.laneGroup)
+        }
+        // Phone: nothing is analysed here while it is paired with a computer.
+        property bool notAnalysed: false
+
+        onLaneLoadedChanged: lane.notAnalysed = false
+
+        Timer {
+            interval: 1500
+            repeat: true
+            running: !Mixxx.Analysis.allowed && lane.laneLoaded && lane.visible
+            onTriggered: lane.notAnalysed = Mixxx.Analysis.deckMissing(lane.laneGroup)
+        }
+        Text {
+            anchors.centerIn: parent
+            color: "#ff9a3c"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            style: Text.Outline
+            styleColor: "#000000"
+            text: "NOT ANALYSED\nanalyse it on the PC, then sync"
+            visible: lane.notAnalysed && !Mixxx.Analysis.allowed && lane.laneLoaded
         }
         Text {
             anchors.centerIn: parent
@@ -1007,9 +1048,9 @@ Item {
                 }
                 DeckButton {
                     lit: quantizeControl.value > 0
-                    text: "QUANTIZE"
+                    text: deck.quantizeText
                     tip: "Cues, loops and jumps snap to the beat (Q)"
-                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
         }
@@ -1415,9 +1456,9 @@ Item {
                 DeckButton {
                     height: deck.rowH
                     lit: quantizeControl.value > 0
-                    text: "QUANTIZE"
+                    text: deck.quantizeText
                     width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
-                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
         }
@@ -1518,9 +1559,9 @@ Item {
                 DeckButton {
                     height: deck.rowH
                     lit: quantizeControl.value > 0
-                    text: "QUANTIZE"
+                    text: deck.quantizeText
                     width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
-                    onPressed: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
         }
@@ -1815,7 +1856,7 @@ Item {
     Shortcut {
         enabled: deck.visible && deck.keysFree && deck.loaded
         sequence: "Q"
-        onActivated: quantizeControl.value = quantizeControl.value > 0 ? 0 : 1
+        onActivated: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
     }
     Shortcut {
         enabled: deck.visible && deck.keysFree && deck.loaded

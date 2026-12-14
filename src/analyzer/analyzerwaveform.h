@@ -2,11 +2,14 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 
 #include "analyzer/analyzer.h"
 #include "library/dao/analysisdao.h"
 #include "util/performancetimer.h"
 #include "util/sample.h"
+#include "waveform/rekordbox3banddetector.h"
 #include "waveform/waveform.h"
 
 //NOTS vrince some test to segment sound, to apply color in the waveform
@@ -201,6 +204,15 @@ class AnalyzerWaveform : public Analyzer {
     };
 
     Buffers m_buffers;
+
+#ifdef FLXXX3
+    // The bands as Rekordbox has them, for the main waveform.
+    void storeColumns(bool finished);
+    std::optional<rekordbox3band::Detector> m_detector;
+    std::vector<rekordbox3band::Column> m_columns;
+    int m_columnFrame = 0; // next visual frame to fill
+    double m_visualRate = 0.0;
+#endif
 
     PerformanceTimer m_timer;
 

@@ -1,5 +1,6 @@
 #include "analyzer/analyzerwaveform.h"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -63,6 +64,10 @@ bool AnalyzerWaveform::initialize(const AnalyzerTrack& track,
         return false;
     }
 
+#ifdef FLXXX3
+    // What is stored of an older analysis goes (else its overview would stay next to the new one).
+    m_replaceStored = m_replaceStored || track.getTrack()->getId().isValid();
+#endif
     m_timer.start();
 
     // Now actually initialize the AnalyzerWaveform:
@@ -81,6 +86,14 @@ bool AnalyzerWaveform::initialize(const AnalyzerTrack& track,
             sampleRate, frameLength, mainWaveformSampleRate, -1, stemCount));
     m_waveformSummary = WaveformPointer(new Waveform(
             sampleRate, frameLength, mainWaveformSampleRate, summaryWaveformSamples, stemCount));
+
+#ifdef FLXXX3
+    m_detector.emplace(sampleRate.toDouble());
+    m_columns.clear();
+    m_columnFrame = 0;
+    m_visualRate = sampleRate.toDouble() / m_waveform->getAudioVisualRatio();
+    m_waveform->setRekordbox3Band(true);
+#endif
 
     // Now, that the Waveform memory is initialized, we can set set them to
     // the track. Be aware that other threads of Mixxx can touch them from
@@ -281,6 +294,14 @@ bool AnalyzerWaveform::processSamples(const CSAMPLE* pIn, SINT count) {
             storeIfGreater(&m_stride.m_stemData[Right][s], cstem[Right]);
         }
 
+#ifdef FLXXX3
+        rekordbox3band::Column column;
+        if (m_detector->process((static_cast<double>(pWaveformInput[i]) + pWaveformInput[i + 1]) / 2.0,
+                    &column)) {
+            m_columns.push_back(column);
+        }
+#endif
+
         m_stride.m_position++;
 
         if (strideBoundaryReached(m_stride.m_position, m_stride.m_length)) {
@@ -290,6 +311,9 @@ bool AnalyzerWaveform::processSamples(const CSAMPLE* pIn, SINT count) {
             }
             m_stride.store(m_waveformData + m_currentStride);
             m_currentStride += ChannelCount;
+#ifdef FLXXX3
+            storeColumns(false);
+#endif
             m_waveform->setCompletion(m_currentStride);
         }
 
@@ -322,6 +346,39 @@ bool AnalyzerWaveform::processSamples(const CSAMPLE* pIn, SINT count) {
     return true;
 }
 
+#ifdef FLXXX3
+// The finished columns go into the main waveform, like those of Rekordbox
+// (applyRekordboxWaveform() in rekordboxfeature.cpp).
+void AnalyzerWaveform::storeColumns(bool finished) {
+    const int columns = static_cast<int>(m_columns.size());
+    const int frames = finished ? m_waveform->getDataSize() / ChannelCount
+                                : m_currentStride / ChannelCount;
+    for (; columns > 0 && m_columnFrame < frames; ++m_columnFrame) {
+        const double centre = (m_columnFrame + 0.5) / m_visualRate *
+                        rekordbox3band::Detector::kColumnsPerSecond -
+                0.5;
+        const int first = std::max(0, static_cast<int>(std::floor(centre)));
+        if (first + 1 >= columns && !finished) {
+            return; // with the next column
+        }
+        const auto& a = m_columns[std::min(first, columns - 1)];
+        const auto& b = m_columns[std::min(first + 1, columns - 1)];
+        const double part = std::clamp(centre - first, 0.0, 1.0);
+        const auto value = [&](std::size_t band) {
+            return static_cast<unsigned char>(
+                    std::lround(a[band] * (1.0 - part) + b[band] * part));
+        };
+        for (int channel = 0; channel < ChannelCount; ++channel) {
+            WaveformData& datum = m_waveformData[m_columnFrame * ChannelCount + channel];
+            datum.filtered.low = value(0);
+            datum.filtered.mid = value(1);
+            datum.filtered.high = value(2);
+            datum.filtered.all = std::max({value(0), value(1), value(2)});
+        }
+    }
+}
+#endif
+
 void AnalyzerWaveform::cleanup() {
     m_waveform.clear();
     m_waveformData = nullptr;
@@ -332,9 +389,17 @@ void AnalyzerWaveform::cleanup() {
 void AnalyzerWaveform::storeResults(TrackPointer pTrack) {
     // Force completion to waveform size
     if (m_waveform) {
+#ifdef FLXXX3
+        storeColumns(true);
+        m_columns.clear();
+#endif
         m_waveform->setSaveState(Waveform::SaveState::SavePending);
         m_waveform->setCompletion(m_waveform->getDataSize());
+#ifdef FLXXX3
+        m_waveform->setVersion(QStringLiteral(WAVEFORM_FLXXX3_VERSION));
+#else
         m_waveform->setVersion(WaveformFactory::currentWaveformVersion());
+#endif
         m_waveform->setDescription(WaveformFactory::currentWaveformDescription());
     }
 

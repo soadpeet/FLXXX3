@@ -8,11 +8,23 @@ Waveform* WaveformFactory::loadWaveformFromAnalysis(
     pWaveform->setId(analysis.analysisId);
     pWaveform->setVersion(analysis.version);
     pWaveform->setDescription(analysis.description);
+#ifdef FLXXX3
+    pWaveform->setRekordbox3Band(analysis.version == WAVEFORM_FLXXX3_VERSION);
+#endif
     return pWaveform;
 }
 
 // static
 WaveformFactory::VersionClass WaveformFactory::waveformVersionToVersionClass(const QString& version) {
+#ifdef FLXXX3
+    if (version == WAVEFORM_FLXXX3_VERSION) {
+        return VC_USE;
+    }
+    if (version == WAVEFORM_CURRENT_VERSION) {
+        // Other bands than Rekordbox, looked different: analysed again.
+        return VC_REMOVE;
+    }
+#endif
     if (version == WAVEFORM_CURRENT_VERSION) {
         // use, since is our version
         return VC_USE;

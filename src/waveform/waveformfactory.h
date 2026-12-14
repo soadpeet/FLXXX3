@@ -4,6 +4,9 @@
 
 class Waveform;
 
+// FLXXX3: the bands as Rekordbox has them (rekordbox3banddetector.h).
+#define WAVEFORM_FLXXX3_VERSION "Waveform-FLXXX3-1"
+
 #define WAVEFORM_2_VERSION "Waveform-2.0"
 #define WAVEFORMSUMMARY_2_VERSION "WaveformSummary-2.0"
 #define WAVEFORM_2_DESCRIPTION "Waveform 2.0"

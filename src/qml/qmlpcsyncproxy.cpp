@@ -1225,15 +1225,38 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         // The waveforms of rekordbox of the tracks the phone asks for (only those changed
         // since the stamp it has).
         loadLocalCollection();
-        const QJsonObject have =
-                QJsonDocument::fromJson(body).object().value(QStringLiteral("have")).toObject();
+        const QJsonObject wanted = QJsonDocument::fromJson(body).object();
+        const QJsonObject have = wanted.value(QStringLiteral("have")).toObject();
+        // Analysed by FLXXX3 itself (an older FLXXX3 on the phone cannot read those).
+        const bool own = wanted.value(QStringLiteral("own")).toBool();
+        QHash<QString, QString> pathOf;
+        if (own) {
+            for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+                const QJsonObject track = value.toObject();
+                const QString id = track.value(QStringLiteral("id")).toString();
+                if (have.contains(id)) {
+                    pathOf.insert(id,
+                            QDir::fromNativeSeparators(
+                                    track.value(QStringLiteral("path")).toString()));
+                }
+            }
+        }
+        Library* pOwnLibrary = QmlLibraryProxy::get();
         QByteArray data;
         QDataStream stream(&data, QIODevice::WriteOnly);
         QList<QPair<QString, QPair<QString, QByteArray>>> entries;
         for (auto it = have.constBegin(); it != have.constEnd(); ++it) {
             const QString known = it.value().toString();
             QString stamp;
-            const QByteArray waveform = RekordboxFeature::waveformForSync(it.key(), known, &stamp);
+            QByteArray waveform = RekordboxFeature::waveformForSync(it.key(), known, &stamp);
+            if (own && stamp == QLatin1String("none") && pOwnLibrary &&
+                    pOwnLibrary->trackCollectionManager()) {
+                waveform = RekordboxFeature::ownWaveformForSync(pathOf.value(it.key()),
+                        known,
+                        pOwnLibrary->trackCollectionManager()->internalCollection()->database(),
+                        s_pConfig,
+                        &stamp);
+            }
             if (stamp == known) {
                 continue;
             }
@@ -1647,6 +1670,13 @@ void QmlPcSyncProxy::sync() {
     });
 }
 
+namespace {
+// The files of a track in waveformDir() (ids of tracks that are not in rekordbox: "fx:12").
+QString waveformName(const QString& id) {
+    return QString(id).replace(QLatin1Char(':'), QLatin1Char('_'));
+}
+} // namespace
+
 QString QmlPcSyncProxy::waveformDir() const {
     const QString file = settingsFile(QStringLiteral("rekordbox_waveforms"));
     if (!file.isEmpty()) {
@@ -1689,7 +1719,7 @@ void QmlPcSyncProxy::installWaveformLookup() {
             continue;
         }
         byPath.insert(RekordboxFeature::localKey(QUrl(url).toLocalFile()),
-                dir + QLatin1Char('/') + it.key());
+                dir + QLatin1Char('/') + waveformName(it.key()));
     }
     RekordboxFeature::setSyncedWaveformLookup([byPath](const QString& location) {
         return byPath.value(RekordboxFeature::localKey(location));
@@ -1706,7 +1736,7 @@ void QmlPcSyncProxy::syncWaveforms() {
         }
         // Files gone (cleaned up), or taken over before the beat grid came along: fetch again.
         const QString stamp = m_waveformStamps.value(it.key());
-        const QString base = dir + QLatin1Char('/') + it.key();
+        const QString base = dir + QLatin1Char('/') + waveformName(it.key());
         if (!stamp.isEmpty() && stamp != QLatin1String("none") &&
                 (!QFileInfo::exists(base + QStringLiteral(".EXT")) ||
                         (!QFileInfo::exists(base + QStringLiteral(".DAT")) &&
@@ -1743,7 +1773,7 @@ void QmlPcSyncProxy::fetchWaveforms() {
                       .arg(m_waveformsTotal),
             true);
     QNetworkReply* pReply = m_pNetwork->post(request,
-            QJsonDocument(QJsonObject{{QStringLiteral("have"), have}})
+            QJsonDocument(QJsonObject{{QStringLiteral("have"), have}, {QStringLiteral("own"), true}})
                     .toJson(QJsonDocument::Compact));
     connect(pReply, &QNetworkReply::finished, this, [this, pReply]() {
         pReply->deleteLater();
@@ -1769,7 +1799,7 @@ void QmlPcSyncProxy::fetchWaveforms() {
             if (id.isEmpty() || id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\'))) {
                 continue;
             }
-            const QString base = dir + QLatin1Char('/') + id;
+            const QString base = dir + QLatin1Char('/') + waveformName(id);
             if (waveform.isEmpty()) {
                 QFile::remove(base + QStringLiteral(".OWN"));
                 QFile::remove(base + QStringLiteral(".ownnew"));
@@ -1787,13 +1817,24 @@ void QmlPcSyncProxy::fetchWaveforms() {
             QDataStream parts(waveform);
             qint32 ownRate = 0; // (not sent by an older FLXXX3)
             parts >> ext >> twoEx >> grid >> ownVersion >> ownGrid >> ownRate;
+            double leadMs = 0.0;
+            double pcOffsetMs = 0.0;
+            const bool withTimes = !parts.atEnd();
+            if (withTimes) {
+                parts >> leadMs >> pcOffsetMs;
+            }
             bool ok = !ext.isEmpty();
             // The grid of rekordbox counts (again), or rekordbox made a new one.
             QFile oldGrid(base + QStringLiteral(".DAT"));
             const bool hadGrid = oldGrid.open(QIODevice::ReadOnly);
+            QFile oldLead(base + QStringLiteral(".LEAD"));
+            const double leadBefore =
+                    oldLead.open(QIODevice::ReadOnly) ? oldLead.readAll().toDouble() : 0.0;
+            oldLead.close();
+            const bool leadIsNew = std::abs(leadBefore - leadMs) >= 0.5;
             const bool gridIsNew = !grid.isEmpty() &&
                     (QFileInfo::exists(base + QStringLiteral(".OWN")) ||
-                            (hadGrid && oldGrid.readAll() != grid));
+                            (hadGrid && (leadIsNew || oldGrid.readAll() != grid)));
             oldGrid.close();
             // The beat grid moved in FLXXX3 on the computer: taken over at the next load.
             if (ownGrid.isEmpty()) {
@@ -1809,9 +1850,19 @@ void QmlPcSyncProxy::fetchWaveforms() {
                 if (own.open(QIODevice::WriteOnly)) {
                     QDataStream out(&own);
                     out << ownVersion << ownGrid << ownRate;
+                    if (withTimes) {
+                        out << pcOffsetMs;
+                    }
                 }
                 QFile marker(base + QStringLiteral(".ownnew"));
                 ok = ok && own.commit() && marker.open(QIODevice::WriteOnly);
+            }
+            if (std::abs(leadMs) < 0.5) {
+                QFile::remove(base + QStringLiteral(".LEAD"));
+            } else {
+                QSaveFile lead(base + QStringLiteral(".LEAD"));
+                ok = ok && lead.open(QIODevice::WriteOnly) &&
+                        lead.write(QByteArray::number(leadMs, 'f', 3)) > 0 && lead.commit();
             }
             // No beat grid in rekordbox: noted (else it would be fetched at every sync).
             if (grid.isEmpty()) {
@@ -4856,6 +4907,10 @@ QJsonObject QmlPcSyncProxy::receiveGrids(const QJsonArray& grids) {
                     QByteArray::fromBase64(
                             grid.value(QStringLiteral("data")).toString().toLatin1()),
                     grid.value(QStringLiteral("rate")).toInt(),
+                    grid.contains(QStringLiteral("offset"))
+                            ? std::optional<double>(
+                                      grid.value(QStringLiteral("offset")).toDouble())
+                            : std::nullopt,
                     QDateTime::fromString(
                             grid.value(QStringLiteral("modified")).toString(), Qt::ISODateWithMs),
                     pTrack);
@@ -4892,7 +4947,8 @@ void QmlPcSyncProxy::gridEdited(const QString& location,
         return;
     }
     QDataStream stream(&file);
-    stream << version << grid << static_cast<qint32>(sampleRate) << modified;
+    stream << version << grid << static_cast<qint32>(sampleRate) << modified
+           << RekordboxFeature::syncedTimingOffsetMs(location);
     if (!file.commit()) {
         kLogger.warning() << "beat grid not kept:" << file.errorString();
         return;
@@ -4928,18 +4984,27 @@ bool QmlPcSyncProxy::sendGrids(bool thenSync) {
         QByteArray grid;
         qint32 sampleRate = 0;
         QString modified;
+        std::optional<double> offsetMs;
         if (file.open(QIODevice::ReadOnly)) {
             QDataStream stream(&file);
             stream >> version >> grid >> sampleRate >> modified;
+            if (!stream.atEnd()) { // (kept by an older FLXXX3: without)
+                double value = 0.0;
+                stream >> value;
+                offsetMs = value;
+            }
         }
         if (grid.isEmpty()) {
             continue;
         }
-        const QJsonObject item{{QStringLiteral("id"), QFileInfo(name).completeBaseName()},
+        QJsonObject item{{QStringLiteral("id"), QFileInfo(name).completeBaseName()},
                 {QStringLiteral("version"), version},
                 {QStringLiteral("data"), QString::fromLatin1(grid.toBase64())},
                 {QStringLiteral("rate"), sampleRate},
                 {QStringLiteral("modified"), modified}};
+        if (offsetMs) {
+            item.insert(QStringLiteral("offset"), *offsetMs);
+        }
         const int size =
                 static_cast<int>(QJsonDocument(item).toJson(QJsonDocument::Compact).size()) + 1;
         if (bytes + size > kMaxRequestBytes - 1024) {

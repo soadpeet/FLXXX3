@@ -1,9 +1,11 @@
 #include "library/rekordbox/rekordboxfeature.h"
+#include <QCryptographicHash>
 #include <QFile>
 #include <QtEndian>
 #include <QDataStream>
 
 #include "waveform/rekordbox3band.h"
+#include "waveform/rekordbox3bandscale.h"
 
 #include <mp3guessenc.h>
 #include <rekordbox_anlz.h>
@@ -11,6 +13,7 @@
 #include <QTimer>
 #include <QRegularExpression>
 #include <algorithm>
+#include <optional>
 #include <limits>
 #include <cstdlib>
 #include <cmath>
@@ -1229,7 +1232,7 @@ thread_local bool t_waveformOnly = false;
 
 void applyRekordboxWaveform(const TrackPointer& track,
         mixxx::audio::SampleRate sampleRate,
-        int timingOffsetMs,
+        double timingOffsetMs,
         const RekordboxWaveformColumns& columns,
         const RekordboxWaveformColumns& threeBand) {
     constexpr int kMainVisualSampleRate = 441; // same as AnalyzerWaveform
@@ -1307,7 +1310,13 @@ void applyRekordboxWaveform(const TrackPointer& track,
             quint8 mid = 0;
             quint8 high = 0;
             quint8 all = 0;
-            if (visualRate > kRekordboxWaveformColumnsPerSecond) {
+#ifdef FLXXX3
+            if (t1 <= 0.0 || t0 * kRekordboxWaveformColumnsPerSecond >= columnCount) {
+                // Before the music starts (encoder silence of an MP3) or after its end: nothing.
+                // (The first column was repeated there, a bar in front of the waveform.)
+            } else
+#endif
+                    if (visualRate > kRekordboxWaveformColumnsPerSecond) {
                 // The Rekordbox columns are coarser than the Mixxx waveform:
                 // interpolate between neighbouring columns instead of
                 // repeating each one (smoother, same information).
@@ -1366,7 +1375,7 @@ void applyRekordboxWaveform(const TrackPointer& track,
 
 void readAnalyze(TrackPointer track,
         mixxx::audio::SampleRate sampleRate,
-        int timingOffset,
+        double timingOffset,
         bool ignoreCues,
         const QString& anlzPath,
         const RekordboxWaveformColumns& threeBand = RekordboxWaveformColumns()) {
@@ -1382,6 +1391,7 @@ void readAnalyze(TrackPointer track,
     rekordbox_anlz_t anlz = rekordbox_anlz_t(&ks);
 
     const double sampleRateKhz = sampleRate / 1000.0;
+    const int offsetMs = static_cast<int>(std::lround(timingOffset));
     // FLXXX3: a hot loop of Rekordbox (hot cue with a loop end) becomes a hot cue of
     // type loop, so that its pad starts the loop like on the players; before, the end
     // was dropped and the pad only jumped to the start.
@@ -1389,7 +1399,7 @@ void readAnalyze(TrackPointer track,
         if (!isLoop) {
             return mixxx::audio::kInvalidFramePos;
         }
-        int endTime = static_cast<int>(loopTimeMs) - timingOffset;
+        int endTime = static_cast<int>(loopTimeMs) - offsetMs;
         if (endTime < 1) {
             endTime = 1;
         }
@@ -1434,7 +1444,7 @@ void readAnalyze(TrackPointer track,
                             section->body());
 
             QVector<mixxx::audio::FramePos> beats;
-            QVector<int> beatTimesMs;
+            QVector<double> beatTimesMs;
             // The first beat of the grid is not always the first beat of a bar (rekordbox
             // numbers the beats 1-4). The grid starts at the first "1": the bar lines
             // (orange) are drawn from there.
@@ -1450,57 +1460,79 @@ void readAnalyze(TrackPointer track,
             }
 
             for (const auto& beat : *beatGridTag->beats()) {
-                int time = static_cast<int>(beat->time()) - timingOffset;
-                // Ensure no offset times are less than 1
-                if (time < 1) {
-                    time = 1;
-                }
+                const double time = static_cast<double>(beat->time()) - timingOffset;
                 beatTimesMs << time;
-                beats << mixxx::audio::FramePos(sampleRateKhz * static_cast<double>(time));
+                // Ensure no offset times are less than 1
+                beats << mixxx::audio::FramePos(sampleRateKhz * std::max(1.0, time));
             }
 
-            // Rekordbox stores beat times in whole milliseconds. Building the
-            // grid from them gives a slightly wrong tempo (e.g. 160.2 instead
-            // of 160.0). If all beats lie on a regular grid within the
-            // rounding error of the stated tempo, use a constant tempo grid.
+            // Rekordbox stores the beat times in whole milliseconds and the tempo with two
+            // decimals. A grid of the stated tempo drifts away from the beats (159.99 instead
+            // of 160: up to 7 ms at the end of a track), so the line through all beat times
+            // counts. The stated tempo stays if it fits within the rounding.
             mixxx::BeatsPointer pBeats;
-            if (!beatGridTag->beats()->empty() && beatTimesMs.size() >= 2) {
-                const double tempoBpm =
-                        beatGridTag->beats()->front()->tempo() / 100.0;
-                // Offset of every beat against an ideal grid of the stated
-                // tempo. For a regular grid all offsets are (nearly) equal;
-                // the first beat of a track is not always exact, so the grid
-                // is centred between the smallest and largest offset.
-                double maxDeviationMs = 0.0;
-                double gridStartMs = beatTimesMs.front();
-                if (tempoBpm > 0.0) {
-                    const double beatLengthMs = 60000.0 / tempoBpm;
+            if (beatTimesMs.size() >= 2) {
+                const double statedBpm = beatGridTag->beats()->front()->tempo() / 100.0;
+                const int count = static_cast<int>(beatTimesMs.size());
+                double startMs = 0.0;
+                // Largest distance of a beat from the grid with this beat length (centred).
+                const auto deviation = [&](double beatLengthMs) {
                     double minOffset = 1e18;
                     double maxOffset = -1e18;
-                    for (int i = 0; i < beatTimesMs.size(); ++i) {
+                    for (int i = 0; i < count; ++i) {
                         const double offset = beatTimesMs.at(i) - i * beatLengthMs;
                         minOffset = std::min(minOffset, offset);
                         maxOffset = std::max(maxOffset, offset);
                     }
-                    gridStartMs = (minOffset + maxOffset) / 2.0 +
-                            firstDownbeat * beatLengthMs;
-                    maxDeviationMs = (maxOffset - minOffset) / 2.0;
-                }
+                    startMs = (minOffset + maxOffset) / 2.0;
+                    return (maxOffset - minOffset) / 2.0;
+                };
+                constexpr double kRoundingMs = 0.6;
                 // Real tempo changes deviate by far more than this.
-                constexpr double kMaxRoundingDeviationMs = 10.0;
-                const bool constantTempo = tempoBpm > 0.0 &&
-                        maxDeviationMs <= kMaxRoundingDeviationMs;
+                constexpr double kMaxFittedDeviationMs = 2.5;
+                double bpm = 0.0;
+                double deviationMs = 1e18;
+                if (statedBpm > 0.0) {
+                    deviationMs = deviation(60000.0 / statedBpm);
+                    if (deviationMs <= kRoundingMs || count < 16) {
+                        bpm = deviationMs <= 10.0 ? statedBpm : 0.0;
+                    }
+                }
+                if (bpm <= 0.0 && count >= 16) {
+                    const double meanIndex = (count - 1) / 2.0;
+                    double meanTime = 0.0;
+                    for (double time : std::as_const(beatTimesMs)) {
+                        meanTime += time / count;
+                    }
+                    double numerator = 0.0;
+                    double denominator = 0.0;
+                    for (int i = 0; i < count; ++i) {
+                        numerator += (i - meanIndex) * (beatTimesMs.at(i) - meanTime);
+                        denominator += (i - meanIndex) * (i - meanIndex);
+                    }
+                    const double beatLengthMs = numerator / denominator;
+                    if (beatLengthMs > 0.0) {
+                        deviationMs = deviation(beatLengthMs);
+                        startMs = meanTime - meanIndex * beatLengthMs;
+                        if (deviationMs <= kMaxFittedDeviationMs) {
+                            bpm = 60000.0 / beatLengthMs;
+                        }
+                    }
+                }
                 RB_LOG("mixxx-rekordbox",
-                        "beat grid: %d beats, tempo %.2f, max deviation %.2f ms -> %s",
-                        static_cast<int>(beatTimesMs.size()),
-                        tempoBpm,
-                        maxDeviationMs,
-                        constantTempo ? "constant tempo" : "variable");
-                if (constantTempo) {
+                        "beat grid: %d beats, tempo %.2f, max deviation %.2f ms -> %.4f (0: variable), "
+                        "offset %.1f ms",
+                        count,
+                        statedBpm,
+                        deviationMs,
+                        bpm,
+                        timingOffset);
+                if (bpm > 0.0) {
                     pBeats = mixxx::Beats::fromConstTempo(
                             sampleRate,
-                            mixxx::audio::FramePos(sampleRateKhz * gridStartMs),
-                            mixxx::Bpm(tempoBpm),
+                            mixxx::audio::FramePos(sampleRateKhz *
+                                    (startMs + firstDownbeat * 60000.0 / bpm)),
+                            mixxx::Bpm(bpm),
                             mixxx::rekordboxconstants::beatsSubversion);
                 }
             }
@@ -1524,7 +1556,7 @@ void readAnalyze(TrackPointer track,
                             section->body());
 
             for (const auto& cueEntry : *cuesTag->cues()) {
-                int time = static_cast<int>(cueEntry->time()) - timingOffset;
+                int time = static_cast<int>(cueEntry->time()) - offsetMs;
                 // Ensure no offset times are less than 1
                 if (time < 1) {
                     time = 1;
@@ -1543,7 +1575,7 @@ void readAnalyze(TrackPointer track,
                         memoryCuesAndLoops << memoryCue;
                     } break;
                     case rekordbox_anlz_t::CUE_ENTRY_TYPE_LOOP: {
-                        int endTime = static_cast<int>(cueEntry->loop_time()) - timingOffset;
+                        int endTime = static_cast<int>(cueEntry->loop_time()) - offsetMs;
                         // Ensure no offset times are less than 1
                         if (endTime < 1) {
                             endTime = 1;
@@ -1585,7 +1617,7 @@ void readAnalyze(TrackPointer track,
                             section->body());
 
             for (const auto& cueExtendedEntry : *cuesExtendedTag->cues()) {
-                int time = static_cast<int>(cueExtendedEntry->time()) - timingOffset;
+                int time = static_cast<int>(cueExtendedEntry->time()) - offsetMs;
                 // Ensure no offset times are less than 1
                 if (time < 1) {
                     time = 1;
@@ -1609,7 +1641,7 @@ void readAnalyze(TrackPointer track,
                         int endTime =
                                 static_cast<int>(
                                         cueExtendedEntry->loop_time()) -
-                                timingOffset;
+                                offsetMs;
                         // Ensure no offset times are less than 1
                         if (endTime < 1) {
                             endTime = 1;
@@ -1812,7 +1844,7 @@ void RekordboxPlaylistModel::initSortColumnMapping() {
 // colors and comments) and .2EX (3-band waveform) files next to it are read when they exist.
 static void readAnalyzeFiles(const TrackPointer& track,
         mixxx::audio::SampleRate sampleRate,
-        int timingOffset,
+        double timingOffset,
         const QString& anlzPath) {
     QString anlzPathExt = anlzPath.left(anlzPath.length() - 3) + "EXT";
 
@@ -1834,6 +1866,113 @@ static void readAnalyzeFiles(const TrackPointer& track,
 // Reads the Rekordbox analysis files of a track (waveform, beat grid, cues) and
 // puts the data on the track object. The track object is the one that the
 // library hands out; location is its file.
+#ifdef FLXXX3
+namespace {
+// What the start of an MP3 file says about its timing.
+struct Mp3Start {
+    int sampleRate = 0;
+    // Info / Xing frame
+    bool hasTag = false;
+    // written by FFmpeg
+    bool lavc = false;
+    // encoder delay in samples (0: not known)
+    int delay = 0;
+};
+
+Mp3Start readMp3Start(const QString& location) {
+    Mp3Start result;
+    QFile file(location);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return result;
+    }
+    qint64 start = 0;
+    // ID3v2 tags (with the cover) in front of the audio.
+    for (int i = 0; i < 4; ++i) {
+        if (!file.seek(start)) {
+            return result;
+        }
+        const QByteArray id3 = file.read(10);
+        if (id3.size() < 10 || !id3.startsWith("ID3")) {
+            break;
+        }
+        const auto part = [&id3](int k) { return static_cast<qint64>(id3.at(k) & 0x7f); };
+        start += 10 + (part(6) << 21) + (part(7) << 14) + (part(8) << 7) + part(9) +
+                ((id3.at(5) & 0x10) ? 10 : 0);
+    }
+    if (!file.seek(start)) {
+        return result;
+    }
+    const QByteArray data = file.read(64 * 1024);
+    const auto at = [&data](qsizetype k) { return static_cast<quint8>(data.at(k)); };
+    constexpr int kRates[3] = {44100, 48000, 32000};
+    constexpr int kBitrates1[15] = {
+            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320};
+    constexpr int kBitrates2[15] = {
+            0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160};
+    for (qsizetype i = 0; i + 200 < data.size(); ++i) {
+        if (at(i) != 0xff || (at(i + 1) & 0xe6) != 0xe2) { // layer III
+            continue;
+        }
+        const int version = (at(i + 1) >> 3) & 3; // 3: MPEG 1, 2: MPEG 2, 0: MPEG 2.5
+        const int bitrate = at(i + 2) >> 4;
+        const int rate = (at(i + 2) >> 2) & 3;
+        if (version == 1 || bitrate == 0 || bitrate == 15 || rate == 3) {
+            continue;
+        }
+        const bool mpeg1 = version == 3;
+        const int sampleRate = kRates[rate] / (mpeg1 ? 1 : version == 2 ? 2 : 4);
+        const int length = (mpeg1 ? 144 : 72) * 1000 *
+                        (mpeg1 ? kBitrates1[bitrate] : kBitrates2[bitrate]) / sampleRate +
+                ((at(i + 2) >> 1) & 1);
+        // The next frame has to follow.
+        const qsizetype next = i + length;
+        if (next + 2 < data.size() && (at(next) != 0xff || (at(next + 1) & 0xfe) != (at(i + 1) & 0xfe))) {
+            continue;
+        }
+        result.sampleRate = sampleRate;
+        const bool mono = (at(i + 3) >> 6) == 3;
+        qsizetype tag = i + 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+        const QByteArray name = data.mid(tag, 4);
+        if (name != "Info" && name != "Xing") {
+            return result;
+        }
+        result.hasTag = true;
+        const int flags = at(tag + 7);
+        tag += 8 + ((flags & 1) ? 4 : 0) + ((flags & 2) ? 4 : 0) + ((flags & 4) ? 100 : 0) +
+                ((flags & 8) ? 4 : 0);
+        if (tag + 24 < data.size()) {
+            result.lavc = data.mid(tag, 4).toLower() == "lavc" ||
+                    data.mid(tag, 4).toLower() == "lavf";
+            if (at(tag) != 0) {
+                result.delay = (at(tag + 21) << 4) | (at(tag + 22) >> 4);
+            }
+        }
+        return result;
+    }
+    return result;
+}
+
+// Time of a file in FLXXX3 minus the time in the music itself, in ms. MP3: the silence of
+// encoder and decoder (MAD plays it), and the first frame that FLXXX3 always skips. Other
+// files have none.
+double decoderDelayMs(const QString& location) {
+    if (!location.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive)) {
+        return 0.0;
+    }
+    const Mp3Start start = readMp3Start(location);
+    if (start.sampleRate <= 0) {
+        return 0.0;
+    }
+    constexpr int kDecoderDelay = 529;
+    constexpr int kFrame = 1152;
+    const int samples = !start.hasTag ? -kFrame
+            : start.delay > 0         ? start.delay + kDecoderDelay
+                                      : 0;
+    return samples * 1000.0 / start.sampleRate;
+}
+} // namespace
+#endif
+
 static int rekordboxTimingOffset(const QString& location) {
     int timingOffset = 0;
 
@@ -1859,8 +1998,20 @@ static int rekordboxTimingOffset(const QString& location) {
 #elif defined(__MAD__)
         case EXIT_CODE_CASE_A:
         case EXIT_CODE_CASE_D:
+#ifdef FLXXX3
+        {
+            // One MP3 frame: 26 ms with 44.1 kHz, 24 ms with 48 kHz (measured with the
+            // waveforms of rekordbox, 2026-12-13). Files of FFmpeg have no offset.
+            const Mp3Start start = readMp3Start(location);
+            timingOffset = start.lavc ? 0
+                    : start.sampleRate > 0
+                    ? static_cast<int>(std::lround(1152000.0 / start.sampleRate))
+                    : 26;
+        } break;
+#else
             timingOffset = 26;
             break;
+#endif
 #elif defined(__FFMPEG__)
         case EXIT_CODE_CASE_D:
             timingOffset = 26;
@@ -2295,15 +2446,20 @@ qint64 ownTrackId(mixxx::flxxx3db::Database* pDb, const QString& contentId) {
 }
 
 // A stored beat grid for a file with another sample rate (computer: AIFF, phone: an MP3 of it;
-// the positions are frames). `fromRate` 0: not known, taken as it is.
+// the positions are frames). `fromRate` 0: not known, taken as it is. `shiftMs`: the beats are
+// this much later in the other file.
 mixxx::BeatsPointer gridForRate(const QString& version,
         const QByteArray& data,
         int fromRate,
-        mixxx::audio::SampleRate toRate) {
+        mixxx::audio::SampleRate toRate,
+        double shiftMs) {
     if (version.isEmpty() || data.isEmpty() || !toRate.isValid()) {
         return nullptr;
     }
-    if (fromRate <= 0 || fromRate == static_cast<int>(toRate.value())) {
+    if (fromRate <= 0) {
+        fromRate = static_cast<int>(toRate.value());
+    }
+    if (fromRate == static_cast<int>(toRate.value()) && std::abs(shiftMs) < 0.5) {
         return mixxx::Beats::fromByteArray(toRate, version, QString(), data);
     }
     const mixxx::BeatsPointer pBeats = mixxx::Beats::fromByteArray(
@@ -2312,8 +2468,9 @@ mixxx::BeatsPointer gridForRate(const QString& version,
         return nullptr;
     }
     const double ratio = toRate.toDouble() / fromRate;
-    const auto scaled = [ratio](mixxx::audio::FramePos position) {
-        return mixxx::audio::FramePos(std::round(position.value() * ratio));
+    const double shift = shiftMs / 1000.0 * toRate.toDouble();
+    const auto scaled = [ratio, shift](mixxx::audio::FramePos position) {
+        return mixxx::audio::FramePos(std::round(position.value() * ratio + shift));
     };
     std::vector<mixxx::BeatMarker> markers;
     for (const mixxx::BeatMarker& marker : pBeats->getMarkers()) {
@@ -2528,6 +2685,13 @@ bool importLocalData(const TrackPointer& pTrack) {
     // More memory cues than FLXXX3 shows: its cues are not written back (would drop the rest).
     const bool watch = memoryCount <= kLastMemoryCueIndex - kFirstMemoryCueIndex + 1;
     if (takenBefore && pTrack->getBeats()) {
+        // A grid of rekordbox that an older FLXXX3 calculated (a little beside the beats):
+        // once more, only the grid.
+        if (pTrack->getBeats()->getSubVersion() == mixxx::rekordboxconstants::oldBeatsSubversion &&
+                !entry.anlzPath.isEmpty() && QFileInfo::exists(entry.anlzPath)) {
+            readAnalyze(pTrack, pTrack->getSampleRate(), timingOffset, true, entry.anlzPath);
+            applyOwnGrid(pTrack, entry.contentId);
+        }
         // The waveform of rekordbox as for every other track (else an old analysis of
         // FLXXX3 itself could show up, which looks different).
         if (!(pTrack->getWaveform() && pTrack->getWaveformSummary()) &&
@@ -2712,7 +2876,7 @@ bool RekordboxFeature::hasLocalAnalysis(const QString& location) {
 void RekordboxFeature::keepReanalysed(const TrackPointer& pTrack) {
     const mixxx::BeatsPointer pBeats = pTrack ? pTrack->getBeats() : mixxx::BeatsPointer();
     // No beats found: the grid of rekordbox is still there.
-    if (!pBeats || pBeats->getSubVersion() == mixxx::rekordboxconstants::beatsSubversion) {
+    if (!pBeats || mixxx::rekordboxconstants::isRekordboxGrid(pBeats->getSubVersion())) {
         return;
     }
     QString contentId;
@@ -2778,6 +2942,99 @@ bool RekordboxFeature::restoreLocalAnalysis(const TrackPointer& pTrack) {
     return pBeats && pBeats->getSubVersion() == mixxx::rekordboxconstants::beatsSubversion;
 }
 
+namespace {
+// The same for the same data, also after a restart (qHash() is not: it has a random part).
+QString contentStamp(const QList<QByteArray>& parts) {
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    for (const QByteArray& part : parts) {
+        hash.addData(QByteArray(QByteArray::number(part.size()) + ':'));
+        hash.addData(part);
+    }
+    return QString::fromLatin1(hash.result().toHex().left(16));
+}
+
+// Starts the waveform of a track that FLXXX3 on the computer analysed itself (sent in the
+// place of the analysis file of rekordbox).
+constexpr char kOwnWaveformMark[] = "FLXXX3-WAVEFORM-1";
+
+// Phone: such a waveform on the track. False: the file is one of rekordbox.
+bool applyOwnSyncedWaveform(const TrackPointer& pTrack, const QString& path, double offsetMs) {
+    QFile file(path);
+    const qint64 markSize = static_cast<qint64>(qstrlen(kOwnWaveformMark));
+    if (!file.open(QIODevice::ReadOnly) || file.read(markSize) != kOwnWaveformMark) {
+        return false;
+    }
+    QList<QByteArray> bands;
+    QDataStream stream(&file);
+    stream >> bands;
+    if (stream.status() != QDataStream::Ok || bands.size() != 7) {
+        return true;
+    }
+    const auto values = [&bands](int band) {
+        const QByteArray& data = bands.at(band);
+        return QVector<quint8>(data.cbegin(), data.cend());
+    };
+    RekordboxWaveformColumns main;
+    main.low = values(0);
+    main.mid = values(1);
+    main.high = values(2);
+    main.all = main.low;
+    RekordboxWaveformColumns overview;
+    overview.low = values(3);
+    overview.mid = values(4);
+    overview.high = values(5);
+    overview.all = values(6);
+    const auto size = main.low.size();
+    for (const auto* pBand : {&main.mid, &main.high, &overview.low, &overview.mid, &overview.high,
+                 &overview.all}) {
+        if (pBand->size() != size) {
+            return true;
+        }
+    }
+    for (qsizetype i = 0; i < size; ++i) {
+        main.all[i] = std::max({main.low.at(i), main.mid.at(i), main.high.at(i)});
+    }
+    applyRekordboxWaveform(pTrack, pTrack->getSampleRate(), offsetMs, overview, main);
+    return true;
+}
+
+// Computer: how much later the times of rekordbox are than the music itself, and than the
+// times of FLXXX3 for this file (ms; only MP3 files have such offsets). Read once per file.
+std::pair<double, double> rekordboxTimes(const QString& location) {
+    if (!location.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive)) {
+        return {0.0, 0.0};
+    }
+    static QMutex s_mutex;
+    static QHash<QString, std::pair<qint64, std::pair<double, double>>> s_known;
+    const qint64 modified = QFileInfo(location).lastModified().toMSecsSinceEpoch();
+    {
+        QMutexLocker locker(&s_mutex);
+        const auto it = s_known.constFind(location);
+        if (it != s_known.constEnd() && it->first == modified) {
+            return it->second;
+        }
+    }
+    const double offset = rekordboxTimingOffset(location);
+    // (Rounding of the offset: nothing that is meant.)
+    const double lead = std::max(0.0, offset + decoderDelayMs(location));
+    const std::pair<double, double> times{lead < 0.5 ? 0.0 : lead, offset};
+    QMutexLocker locker(&s_mutex);
+    s_known.insert(location, {modified, times});
+    return times;
+}
+
+// Phone: how much later the times of rekordbox (from the computer, `base`: its files there)
+// are than the times of FLXXX3 for this file, in ms.
+double syncedOffsetMs(const QString& location, const QString& base) {
+    double lead = 0.0;
+    QFile file(base + QStringLiteral(".LEAD"));
+    if (file.open(QIODevice::ReadOnly)) {
+        lead = file.readAll().trimmed().toDouble();
+    }
+    return lead - decoderDelayMs(location);
+}
+} // namespace
+
 // FLXXX3: tracks are loaded by file location (FLX4 browse knob), from
 // whichever list is shown. Make sure that their Rekordbox data (waveform, beat
 // grid, cues) is read in any case.
@@ -2785,11 +3042,13 @@ QByteArray RekordboxFeature::waveformForSync(
         const QString& contentId, const QString& known, QString* pStamp) {
     *pStamp = QStringLiteral("none");
     QString anlzPath;
+    QString location;
     {
         QMutexLocker locker(&s_localMutex);
         for (auto it = s_localTracks.cbegin(); it != s_localTracks.cend(); ++it) {
             if (it.value().contentId == contentId) {
                 anlzPath = it.value().anlzPath;
+                location = it.key();
                 break;
             }
         }
@@ -2824,10 +3083,15 @@ QByteArray RekordboxFeature::waveformForSync(
             ownVersion.clear();
         }
     }
+    // Where the times of rekordbox lie against the music, and against FLXXX3 here.
+    const auto [leadMs, offsetMs] = rekordboxTimes(location);
+    if (leadMs >= 0.5) {
+        *pStamp += QStringLiteral("|l") + QString::number(qRound(leadMs));
+    }
     if (!ownGrid.isEmpty()) {
-        // "h": since the sample rate goes along.
-        *pStamp += QStringLiteral("|h") +
-                QString::number(qHash(ownGrid) ^ qHash(ownVersion), 16);
+        // "h": since the sample rate goes along, "i": since the offsets do, "j": since the
+        // stamp stays the same after a restart.
+        *pStamp += QStringLiteral("|j") + contentStamp({ownGrid, ownVersion.toUtf8()});
     }
     if (*pStamp == known) {
         return QByteArray();
@@ -2842,7 +3106,127 @@ QByteArray RekordboxFeature::waveformForSync(
     QDataStream stream(&result, QIODevice::WriteOnly);
     // The beat grid too (the phone would else analyse its own one).
     stream << extData << anlzSections(twoEx.filePath(), {"PWV7"})
-           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"}) << ownVersion << ownGrid << ownRate;
+           << anlzSections(base + QStringLiteral("DAT"), {"PQTZ"}) << ownVersion << ownGrid << ownRate
+           << leadMs << offsetMs;
+    return result;
+}
+
+QByteArray RekordboxFeature::ownWaveformForSync(const QString& location,
+        const QString& known,
+        const QSqlDatabase& database,
+        const UserSettingsPointer& pConfig,
+        QString* pStamp) {
+    *pStamp = QStringLiteral("none");
+    if (location.isEmpty() || !pConfig) {
+        return QByteArray();
+    }
+    QSqlQuery query(database);
+    query.prepare(QStringLiteral(
+            "SELECT library.id, library.samplerate, library.beats, library.beats_version, "
+            "(SELECT group_concat(id || ':' || data_checksum || ':' || version) "
+            "FROM track_analysis WHERE track_id = library.id) "
+            "FROM library JOIN track_locations ON library.location = track_locations.id "
+            "WHERE track_locations.location = :location COLLATE NOCASE"));
+    query.bindValue(QStringLiteral(":location"), location);
+    if (!query.exec() || !query.next()) {
+        return QByteArray();
+    }
+    const TrackId trackId(query.value(0));
+    const int sampleRate = query.value(1).toInt();
+    const QByteArray grid = query.value(2).toByteArray();
+    const QString gridVersion = query.value(3).toString();
+    const QString analyses = query.value(4).toString();
+    if (analyses.isEmpty() || sampleRate <= 0) {
+        return QByteArray(); // not analysed yet
+    }
+    const double delayMs = decoderDelayMs(location);
+    const QString stamp = QStringLiteral("own1|") +
+            contentStamp({analyses.toUtf8(), grid, gridVersion.toUtf8()}) +
+            QStringLiteral("|l") + QString::number(qRound(delayMs));
+    if (stamp == known) {
+        *pStamp = stamp;
+        return QByteArray();
+    }
+    AnalysisDao analysisDao(pConfig);
+    analysisDao.initialize(database);
+    std::unique_ptr<Waveform> pMain;
+    std::unique_ptr<Waveform> pSummary;
+    const QList<AnalysisDao::AnalysisInfo> found = analysisDao.getAnalysesForTrack(trackId);
+    for (const AnalysisDao::AnalysisInfo& analysis : found) {
+        auto& pTarget = analysis.type == AnalysisDao::TYPE_WAVEFORM ? pMain : pSummary;
+        pTarget.reset(WaveformFactory::loadWaveformFromAnalysis(analysis));
+    }
+    if (!pMain || !pSummary || pMain->getDataSize() < 4 || pSummary->getDataSize() < 4 ||
+            pMain->getAudioVisualRatio() <= 0 || pSummary->getAudioVisualRatio() <= 0) {
+        return QByteArray();
+    }
+    // As columns of rekordbox (150 per second), in the time of this file.
+    const double mainPerColumn =
+            sampleRate / pMain->getAudioVisualRatio() / kRekordboxWaveformColumnsPerSecond;
+    const double summaryPerColumn =
+            sampleRate / pSummary->getAudioVisualRatio() / kRekordboxWaveformColumnsPerSecond;
+    const int mainFrames = pMain->getDataSize() / ChannelCount;
+    const int summaryFrames = pSummary->getDataSize() / ChannelCount;
+    const int count = static_cast<int>(mainFrames / mainPerColumn);
+    // low, mid, high of the main waveform, then low, mid, high, all of the overview
+    QList<QByteArray> bands(7, QByteArray(count, 0));
+    const bool threeBand = rekordbox3band::isMarked(pMain.get());
+    for (int column = 0; column < count; ++column) {
+        unsigned char low = 0;
+        unsigned char mid = 0;
+        unsigned char high = 0;
+        if (threeBand) {
+            const double centre = (column + 0.5) * mainPerColumn - 0.5;
+            const int a = std::clamp(static_cast<int>(std::floor(centre)), 0, mainFrames - 1);
+            const int b = std::min(a + 1, mainFrames - 1);
+            const double part = std::clamp(centre - a, 0.0, 1.0);
+            const auto& one = pMain->get(a * ChannelCount).filtered;
+            const auto& two = pMain->get(b * ChannelCount).filtered;
+            const auto between = [part](unsigned char x, unsigned char y) {
+                return static_cast<unsigned char>(std::lround(x * (1.0 - part) + y * part));
+            };
+            low = between(one.low, two.low);
+            mid = between(one.mid, two.mid);
+            high = between(one.high, two.high);
+        } else {
+            // Analysed by an older FLXXX3: its peaks on the scale of rekordbox.
+            const int first = static_cast<int>(column * mainPerColumn) * ChannelCount;
+            const int last = std::min(pMain->getDataSize(),
+                    static_cast<int>((column + 1) * mainPerColumn + 1) * ChannelCount);
+            for (int i = first; i < last; ++i) {
+                low = std::max(low, pMain->getLow(i));
+                mid = std::max(mid, pMain->getMid(i));
+                high = std::max(high, pMain->getHigh(i));
+            }
+            rekordbox3band::ownToRekordbox(&low, &mid, &high);
+        }
+        bands[0][column] = static_cast<char>(low);
+        bands[1][column] = static_cast<char>(mid);
+        bands[2][column] = static_cast<char>(high);
+        const int s = std::clamp(static_cast<int>((column + 0.5) * summaryPerColumn),
+                              0,
+                              summaryFrames - 1) *
+                ChannelCount;
+        // (left and right are drawn as one)
+        const auto mean = [](unsigned char x, unsigned char y) {
+            return static_cast<char>((x + y + 1) / 2);
+        };
+        bands[3][column] = mean(pSummary->getLow(s), pSummary->getLow(s + 1));
+        bands[4][column] = mean(pSummary->getMid(s), pSummary->getMid(s + 1));
+        bands[5][column] = mean(pSummary->getHigh(s), pSummary->getHigh(s + 1));
+        bands[6][column] = mean(pSummary->getAll(s), pSummary->getAll(s + 1));
+    }
+    QByteArray waveform(kOwnWaveformMark);
+    {
+        QDataStream stream(&waveform, QIODevice::Append);
+        stream << bands;
+    }
+    *pStamp = stamp;
+    QByteArray result;
+    QDataStream stream(&result, QIODevice::WriteOnly);
+    // The fields of waveformForSync(). The times are those of FLXXX3 here (offset 0).
+    stream << waveform << QByteArray() << QByteArray() << (grid.isEmpty() ? QString() : gridVersion)
+           << grid << static_cast<qint32>(sampleRate) << delayMs << 0.0;
     return result;
 }
 
@@ -2856,6 +3240,7 @@ QString RekordboxFeature::takePhoneGrid(const QString& contentId,
         const QString& phoneVersion,
         const QByteArray& phoneGrid,
         int sampleRate,
+        std::optional<double> offsetMs,
         const QDateTime& modified,
         const TrackPointer& pTrack) {
     if (sampleRate <= 0) {
@@ -2876,8 +3261,23 @@ QString RekordboxFeature::takePhoneGrid(const QString& contentId,
         rateHere = mixxx::audio::SampleRate(
                 info && info->sampleRate > 0 ? info->sampleRate : sampleRate);
     }
+    // The music may start later in one of the two files (MP3).
+    double shiftMs = 0.0;
+    if (offsetMs) {
+        QString location;
+        {
+            QMutexLocker locker(&s_localMutex);
+            for (auto it = s_localTracks.cbegin(); it != s_localTracks.cend(); ++it) {
+                if (it.value().contentId == contentId) {
+                    location = it.key();
+                    break;
+                }
+            }
+        }
+        shiftMs = *offsetMs - rekordboxTimes(location).second;
+    }
     const mixxx::BeatsPointer pBeats =
-            gridForRate(phoneVersion, phoneGrid, sampleRate, rateHere);
+            gridForRate(phoneVersion, phoneGrid, sampleRate, rateHere, shiftMs);
     if (!pBeats) {
         return QStringLiteral("format");
     }
@@ -2967,6 +3367,7 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
         return;
     }
     QMutexLocker applyLocker(&s_applyMutex);
+    const double offsetMs = syncedOffsetMs(location, base);
     // The beat grid of rekordbox, unless the track has it already (also when it was moved on
     // the phone since: that stays).
     const auto pBeats = pTrack->getBeats();
@@ -2980,12 +3381,19 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
             QString version;
             QByteArray data;
             qint32 sampleRate = 0;
+            double pcOffsetMs = offsetMs; // (not sent by an older FLXXX3)
             if (file.open(QIODevice::ReadOnly)) {
                 QDataStream stream(&file);
                 stream >> version >> data >> sampleRate;
+                if (!stream.atEnd()) {
+                    stream >> pcOffsetMs;
+                }
             }
-            const mixxx::BeatsPointer pOwn =
-                    gridForRate(version, data, sampleRate, pTrack->getSampleRate());
+            const mixxx::BeatsPointer pOwn = gridForRate(version,
+                    data,
+                    sampleRate,
+                    pTrack->getSampleRate(),
+                    pcOffsetMs - offsetMs);
             if (pOwn) {
                 pTrack->trySetBeats(pOwn);
                 QFile::remove(base + QStringLiteral(".ownnew"));
@@ -2994,7 +3402,7 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     } else if (QFileInfo::exists(base + QStringLiteral(".DAT")) &&
             (!pBeats || pBeats->getSubVersion() != mixxx::rekordboxconstants::beatsSubversion ||
                     QFileInfo::exists(base + QStringLiteral(".rbnew")))) {
-        readAnalyze(pTrack, pTrack->getSampleRate(), 0, true, base + QStringLiteral(".DAT"));
+        readAnalyze(pTrack, pTrack->getSampleRate(), offsetMs, true, base + QStringLiteral(".DAT"));
         QFile::remove(base + QStringLiteral(".rbnew"));
     }
     if (waveformDone) {
@@ -3005,7 +3413,9 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     pTrack->setWaveformSummary(ConstWaveformPointer());
     t_waveformOnly = true;
     // A name without .DAT file: only the waveform (the beat grid is done above).
-    readAnalyzeFiles(pTrack, pTrack->getSampleRate(), 0, base + QStringLiteral(".NDT"));
+    if (!applyOwnSyncedWaveform(pTrack, base + QStringLiteral(".EXT"), offsetMs)) {
+        readAnalyzeFiles(pTrack, pTrack->getSampleRate(), offsetMs, base + QStringLiteral(".NDT"));
+    }
     t_waveformOnly = false;
     if (pTrack->getWaveform()) {
         QMutexLocker locker(&s_localMutex);
@@ -3013,6 +3423,16 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     }
 }
 } // namespace
+
+double RekordboxFeature::syncedTimingOffsetMs(const QString& location) {
+    std::function<QString(const QString&)> lookup;
+    {
+        QMutexLocker locker(&s_localMutex);
+        lookup = s_syncedWaveformLookup;
+    }
+    const QString base = lookup ? lookup(location) : QString();
+    return base.isEmpty() ? -decoderDelayMs(location) : syncedOffsetMs(location, base);
+}
 
 void RekordboxFeature::setGridEditedHandler(
         std::function<void(const QString&, const QString&, const QByteArray&, int)> handler) {

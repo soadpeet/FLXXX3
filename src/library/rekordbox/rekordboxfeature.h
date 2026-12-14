@@ -149,6 +149,13 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// stamp "none".
     static QByteArray waveformForSync(
             const QString& contentId, const QString& known, QString* pStamp);
+    /// The same for a file that rekordbox does not know or did not analyse: waveform and beat
+    /// grid of the analysis of FLXXX3 itself. `database`: the library of FLXXX3.
+    static QByteArray ownWaveformForSync(const QString& location,
+            const QString& known,
+            const QSqlDatabase& database,
+            const UserSettingsPointer& pConfig,
+            QString* pStamp);
     /// FLXXX3 sync, phone: file location -> where the waveforms of rekordbox taken over from
     /// the computer lie (path without extension; empty: none).
     static void setSyncedWaveformLookup(std::function<QString(const QString&)> lookup);
@@ -158,15 +165,20 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
                     const QByteArray& grid,
                     int sampleRate)> handler);
     /// FLXXX3 sync, computer: a beat grid changed on the phone (`modified`: when). Kept in
-    /// flxxx3.db and put on `pTrack` (the file here, may be null). Returns "taken", "older"
+    /// flxxx3.db and put on `pTrack` (the file here, may be null). `offsetMs`: the
+    /// syncedTimingOffsetMs() there (an older FLXXX3: not known). Returns "taken", "older"
     /// (changed here since: that one counts), "format" (unreadable)
     /// or "unknown" (rekordbox does not know the track).
     static QString takePhoneGrid(const QString& contentId,
             const QString& version,
             const QByteArray& grid,
             int sampleRate,
+            std::optional<double> offsetMs,
             const QDateTime& modified,
             const TrackPointer& pTrack);
+    /// FLXXX3 sync, phone: how much later the times of rekordbox are than the times of this file
+    /// here, in ms (encoder silence of MP3 files).
+    static double syncedTimingOffsetMs(const QString& location);
     /// flxxx3.db: beat grid and waveform previews of the tracks of rekordbox come from there
     /// (empty: from the analysis files of rekordbox).
     static void setOwnDatabase(const QString& path);

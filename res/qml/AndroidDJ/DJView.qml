@@ -78,8 +78,8 @@ Item {
 
                 required property int index
 
-                // Computer: a track that was not analysed has no beat grid and no waveform here
-                // (only the PREPARATION mode analyses). Looked up a moment after loading: a
+                // A track that was not analysed has no beat grid and no waveform here (only the
+                // PREPARATION mode on the computer analyses). Looked up a moment after loading: a
                 // stored waveform comes a little later than the track.
                 property bool notAnalysed: false
 
@@ -104,7 +104,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     style: Text.Outline
                     styleColor: "#000000"
-                    text: "NOT ANALYSED\nno beat grid or waveform – analyse it in PREPARATION"
+                    text: "NOT ANALYSED\nno beat grid or waveform – " + (Qt.platform.os === "android" ? "analyse it on the PC, then sync" : "analyse it in PREPARATION")
                     visible: mainWave.notAnalysed && !Mixxx.Analysis.allowed && waveLoaded.value > 0
                     z: 5
                 }
