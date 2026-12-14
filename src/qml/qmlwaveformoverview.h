@@ -34,6 +34,8 @@ class QmlWaveformOverview : public QQuickPaintedItem {
                     NOTIFY minuteMarkersChanged)
     // FLXXX3: hot cues and memory cues of the track on the overview (library list).
     Q_PROPERTY(bool showCues READ showCues WRITE setShowCues NOTIFY showCuesChanged)
+    // Size of their symbols (part of the height).
+    Q_PROPERTY(double cueSize MEMBER m_cueSize NOTIFY cueSizeChanged)
     Q_PROPERTY(double analyzerProgress READ analyzerProgress WRITE setAnalyzerProgress
                     NOTIFY analyzerProgressChanged)
     Q_PROPERTY(QColor colorHigh MEMBER m_colorHigh NOTIFY colorHighChanged)
@@ -108,6 +110,7 @@ class QmlWaveformOverview : public QQuickPaintedItem {
     void normalizedChanged();
     void minuteMarkersChanged();
     void showCuesChanged();
+    void cueSizeChanged();
     void analyzerProgressChanged();
     void colorHighChanged(const QColor& color);
     void colorMidChanged(const QColor& color);
@@ -153,6 +156,7 @@ class QmlWaveformOverview : public QQuickPaintedItem {
     bool m_normalized;
     bool m_minuteMarkers;
     bool m_showCues = false;
+    double m_cueSize = 0.24;
     double m_analyzerProgress{-1.0};
     QColor m_colorHigh;
     QColor m_colorMid;

@@ -742,6 +742,22 @@ Popup {
                     wrapMode: Text.WordWrap
                 }
 
+                // ---- library (phone; computer: a column of the table) ----
+                SectionTitle {
+                    text: "Library"
+                    visible: !dialog.player.desktop
+                }
+                SwitchRow {
+                    checked: dialog.player.showWaves
+                    hint: "In PREPARATION: the whole track with its hot cues and memory cues below the title"
+                    text: "Show waveforms"
+                    visible: !dialog.player.desktop
+                    onClicked: {
+                        dialog.player.showWaves = !dialog.player.showWaves;
+                        dialog.player.saveSettings();
+                    }
+                }
+
                 // ---- playback ----
                 SectionTitle {
                     text: "Playback"

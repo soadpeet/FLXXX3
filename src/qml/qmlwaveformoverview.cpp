@@ -324,7 +324,7 @@ void QmlWaveformOverview::drawCues(QPainter* pPainter, const TrackPointer& pTrac
     if (!(duration > 0.0) || !(sampleRate > 0.0) || width() <= 0.0) {
         return;
     }
-    const double size = std::max(6.0, std::round(height() * 0.24));
+    const double size = std::max(6.0, std::round(height() * m_cueSize));
     pPainter->save();
     pPainter->setRenderHint(QPainter::Antialiasing, true);
     const QList<CuePointer> cues = pTrack->getCuePoints();

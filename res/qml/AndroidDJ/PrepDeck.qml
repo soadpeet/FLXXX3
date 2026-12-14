@@ -1368,7 +1368,7 @@ Item {
 
                     CueCell {
                         cellGroup: deck.group
-                        height: Math.round(deck.u * 2.8 * deck.pscale)
+                        height: Math.round(Math.min(deck.rowH, width * 0.95))
                         width: (phoneCues.width - phoneCues.spacing * 7) / 8
                     }
                 }

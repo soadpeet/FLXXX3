@@ -234,6 +234,9 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// with sample rate and duration set). Any thread.
     static void readAnalysisForImport(const TrackPointer& pTrack, const QString& anlzPath);
     static TrackPointer folderPreviewTrack(const QString& location);
+    /// New results of the own analysis: previews that were missing or came from the own
+    /// analysis are read again.
+    static void forgetOwnPreviews();
 #endif
 
   public slots:

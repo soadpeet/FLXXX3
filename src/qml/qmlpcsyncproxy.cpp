@@ -1,3 +1,6 @@
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX // windows.h: no macros min / max
+#endif
 #include "track/keyutils.h"
 #include "util/flxstartmark.h"
 #include "qml/qmlpcsyncproxy.h"
@@ -50,6 +53,7 @@
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
 #include "mixer/playerinfo.h"
+#include "track/cue.h"
 #include "track/track.h"
 #include "track/trackref.h"
 #include "moc_qmlpcsyncproxy.cpp"
@@ -556,6 +560,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
         for (const QJsonObject& change : knownNow) {
             addChange(change);
         }
+        resolvePendingFields();
         kLogger.warning() << "FLXXX3 start: library read" << flxRead << "ms, music folders"
                           << flxMerge << "ms, files" << flxTimer.restart() << "ms";
         kLogger.warning() << "rekordbox library ("
@@ -566,6 +571,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
                           << "only in the music folders";
         emit libraryChanged();
         takePlayerNotes();
+        takePcValuesIntoNotes();
         if (!m_fileMovesChecked) {
             m_fileMovesChecked = true;
             recoverFileMoves();
@@ -1771,6 +1777,9 @@ void QmlPcSyncProxy::installWaveformLookup() {
     RekordboxFeature::setSyncedWaveformLookup([byPath](const QString& location) {
         return byPath.value(RekordboxFeature::localKey(location));
     });
+    // The small waveforms in the list: with the new ones.
+    RekordboxFeature::forgetOwnPreviews();
+    QTimer::singleShot(0, this, [this]() { emit listCuesChanged(QString()); });
 }
 
 void QmlPcSyncProxy::syncWaveforms() {
@@ -2413,8 +2422,168 @@ void QmlPcSyncProxy::refreshAnalysis() {
     if (!serverAvailable() || m_library.isEmpty()) {
         return;
     }
+    RekordboxFeature::forgetOwnPreviews();
     m_foldersStamp = -1;
     loadLocalCollection();
+}
+
+// ---- computer: small waveforms in the list ----
+
+namespace {
+QHash<QString, TrackPointer> tracksInPlayers(bool playing); // below
+} // namespace
+
+void QmlPcSyncProxy::watchListCues(const TrackPointer& pTrack) {
+    if (!pTrack) {
+        return;
+    }
+    const QString url = QUrl::fromLocalFile(pTrack->getLocation()).toString();
+    disconnect(pTrack.get(), &Track::cuesUpdated, this, nullptr);
+    connect(
+            pTrack.get(),
+            &Track::cuesUpdated,
+            this,
+            [this, url]() { emit listCuesChanged(url); },
+            Qt::QueuedConnection);
+}
+
+bool QmlPcSyncProxy::prepareListWave(const QString& url, double duration) {
+    Library* pLibrary = QmlLibraryProxy::get();
+    const QString location = QUrl(url).toLocalFile();
+    if (location.isEmpty() || !pLibrary || !pLibrary->trackCollectionManager()) {
+        return true;
+    }
+    if (!m_listCuesWatched) {
+        m_listCuesWatched = true;
+        connect(&PlayerInfo::instance(),
+                &PlayerInfo::trackChanged,
+                this,
+                [this](const QString&, const TrackPointer& pTrack, const TrackPointer&) {
+                    watchListCues(pTrack);
+                });
+        const auto loaded = PlayerInfo::instance().getLoadedTracks();
+        for (const TrackPointer& pTrack : loaded) {
+            watchListCues(pTrack);
+        }
+    }
+    if (RekordboxFeature::hasFolderPreview(location)) {
+        return true;
+    }
+    // For the own analysis (tracks rekordbox did not analyse).
+    TrackId trackId;
+    QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
+    query.prepare(QStringLiteral(
+            "SELECT library.id FROM library JOIN track_locations "
+            "ON library.location = track_locations.id WHERE track_locations.location = :l"));
+    query.bindValue(QStringLiteral(":l"), location);
+    if (query.exec() && query.next()) {
+        trackId = TrackId(query.value(0));
+    }
+    QPointer<QmlPcSyncProxy> pThis(this);
+    return RekordboxFeature::prefetchFolderPreview(location,
+            trackId,
+            duration,
+            s_pConfig,
+            pLibrary->dbConnectionPool(),
+            [pThis, url]() {
+                if (pThis) {
+                    emit pThis->listWaveReady(url);
+                }
+            });
+}
+
+QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
+    const QString location = QUrl(url).toLocalFile();
+    const TrackPointer pTrack = RekordboxFeature::folderPreviewTrack(location);
+    if (!pTrack) {
+        return nullptr;
+    }
+    const double sampleRate = pTrack->getSampleRate();
+    QList<CuePointer> cues;
+    auto add = [&](int index, double from, double to, mixxx::RgbColor color) {
+        const bool loop = to > from;
+        cues.append(CuePointer(new Cue(DbId(),
+                loop ? mixxx::CueType::Loop : mixxx::CueType::HotCue,
+                mixxx::audio::FramePos(from * sampleRate),
+                loop ? (to - from) * sampleRate : 0.0,
+                index,
+                QString(),
+                color)));
+    };
+    constexpr int kFirstMemory = 16;
+    const QString key = RekordboxFeature::localKey(location);
+    const auto local = RekordboxFeature::localTracks();
+    const auto known = local.constFind(key);
+    if (const TrackPointer pLoaded = tracksInPlayers(false).value(key)) {
+        // On a deck: as they are there.
+        const double rate = pLoaded->getSampleRate();
+        const QList<CuePointer> loaded = pLoaded->getCuePoints();
+        for (const CuePointer& pCue : loaded) {
+            if ((pCue->getType() != mixxx::CueType::HotCue &&
+                        pCue->getType() != mixxx::CueType::Loop) ||
+                    pCue->getHotCue() < 0 || !pCue->getPosition().isValid() || rate <= 0) {
+                continue;
+            }
+            const double from = pCue->getPosition().value() / rate;
+            add(pCue->getHotCue(),
+                    from,
+                    from + pCue->getLengthFrames() / rate,
+                    pCue->getColor());
+        }
+    } else if (known != local.constEnd() || m_cueLookup.contains(key)) {
+        QList<RekordboxFeature::LocalCue> list;
+        if (known != local.constEnd()) {
+            list = known->cues;
+        } else {
+            // Phone: those of the computer, or changed here and not on the computer yet.
+            QString text = m_cueLookup.value(key).text;
+            const QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+            if (pNotes && pNotes->cuesPending(url)) {
+                text = pNotes->note(url)
+                               .value(QStringLiteral("fields"))
+                               .toMap()
+                               .value(QStringLiteral("cues"))
+                               .toString();
+            }
+            list = RekordboxFeature::cuesFromText(text);
+        }
+        int memory = kFirstMemory;
+        for (const RekordboxFeature::LocalCue& cue : std::as_const(list)) {
+            const QVariant color = RekordboxFeature::hotCueColorOfCode(cue.colorCode);
+            const int index = cue.kind == 0 ? memory++ : (cue.kind <= 3 ? cue.kind - 1 : cue.kind - 2);
+            add(index,
+                    cue.inMs / 1000.0,
+                    cue.outMs / 1000.0,
+                    mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
+                            cue.kind != 0 && color.isValid() ? color.toInt() : 0xff8c00)));
+        }
+    } else if (Library* pLibrary = QmlLibraryProxy::get()) {
+        // Not in rekordbox: the library of FLXXX3.
+        QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
+        query.prepare(QStringLiteral(
+                "SELECT cues.hotcue, cues.position, cues.length, cues.color, library.samplerate "
+                "FROM cues JOIN library ON cues.track_id = library.id "
+                "JOIN track_locations ON library.location = track_locations.id "
+                "WHERE track_locations.location = :l AND cues.type IN (1, 4) "
+                "AND cues.hotcue >= 0 AND cues.position >= 0"));
+        query.bindValue(QStringLiteral(":l"), location);
+        if (query.exec()) {
+            while (query.next()) {
+                // Positions are stored in samples (two per frame).
+                const double rate = query.value(4).toDouble() * 2;
+                if (rate > 0) {
+                    const double from = query.value(1).toDouble() / rate;
+                    add(query.value(0).toInt(),
+                            from,
+                            from + query.value(2).toDouble() / rate,
+                            mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
+                                    query.value(3).toLongLong() & 0xffffff)));
+                }
+            }
+        }
+    }
+    pTrack->setCuePoints(cues);
+    return make_qml_owned<QmlTrackProxy>(pTrack);
 }
 
 void QmlPcSyncProxy::mergeMusicFolders(QJsonObject* pLibrary) {
@@ -3829,13 +3998,15 @@ void QmlPcSyncProxy::fileMovesDone(const QList<FileMove>& moves) {
     if (QmlTrackNotesProxy::instance()) {
         QmlTrackNotesProxy::instance()->moveFiles(paths);
     }
-    for (int i = 0; i < m_pendingTracks.size(); ++i) {
-        QJsonObject pending = m_pendingTracks.at(i).toObject();
-        const auto it = newPaths.constFind(RekordboxFeature::localKey(
-                pending.value(QStringLiteral("path")).toString()));
-        if (it != newPaths.constEnd()) {
-            pending.insert(QStringLiteral("path"), QDir::toNativeSeparators(it.value()));
-            m_pendingTracks[i] = pending;
+    for (QJsonArray* pPending : {&m_pendingTracks, &m_pendingFields}) {
+        for (int i = 0; i < pPending->size(); ++i) {
+            QJsonObject pending = pPending->at(i).toObject();
+            const auto it = newPaths.constFind(RekordboxFeature::localKey(
+                    pending.value(QStringLiteral("path")).toString()));
+            if (it != newPaths.constEnd()) {
+                pending.insert(QStringLiteral("path"), QDir::toNativeSeparators(it.value()));
+                (*pPending)[i] = pending;
+            }
         }
     }
     saveChanges();
@@ -4471,6 +4642,7 @@ void QmlPcSyncProxy::loadChanges() {
         m_newIds.insert(it.key(), it.value().toString());
     }
     m_pendingTracks = root.value(QStringLiteral("pending")).toArray();
+    m_pendingFields = root.value(QStringLiteral("pendingFields")).toArray();
     m_seenUids.clear();
     for (const QJsonValue& uid : root.value(QStringLiteral("seen")).toArray()) {
         m_seenUids.append(uid.toString());
@@ -4487,6 +4659,7 @@ void QmlPcSyncProxy::saveChanges() {
     root.insert(QStringLiteral("changes"), m_changes);
     root.insert(QStringLiteral("newIds"), newIds);
     root.insert(QStringLiteral("pending"), m_pendingTracks);
+    root.insert(QStringLiteral("pendingFields"), m_pendingFields);
     root.insert(QStringLiteral("seen"), QJsonArray::fromStringList(m_seenUids));
     writeJsonFile(settingsFile(kChangesFile), root);
 }
@@ -4598,6 +4771,124 @@ QList<QJsonObject> QmlPcSyncProxy::resolvePendingTracks() {
     return knownNow;
 }
 
+namespace {
+TrackPointer ownTrackOfId(const QString& id); // below
+} // namespace
+
+// Computer: tracks with stars or texts given in FLXXX3 that rekordbox knows by now.
+void QmlPcSyncProxy::resolvePendingFields() {
+#ifdef FLXXX3_REKORDBOX_DB
+    if (m_pendingFields.isEmpty() || !s_pConfig) {
+        return;
+    }
+    QHash<QString, QString> rekordboxIds; // file -> id in rekordbox
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString path = track.value(QStringLiteral("path")).toString();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        if (!path.isEmpty() && !id.startsWith(QLatin1String("fx:"))) {
+            rekordboxIds.insert(RekordboxFeature::localKey(path), id);
+        }
+    }
+    QJsonArray keep;
+    QList<QJsonObject> known;
+    for (const QJsonValue& value : std::as_const(m_pendingFields)) {
+        const QString key = RekordboxFeature::localKey(
+                value.toObject().value(QStringLiteral("path")).toString());
+        if (rekordboxIds.contains(key)) {
+            known.append(value.toObject());
+        } else {
+            keep.append(value);
+        }
+    }
+    if (known.isEmpty()) {
+        return;
+    }
+    mixxx::flxxx3db::Database db;
+    QString error;
+    if (!db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig), &error)) {
+        kLogger.warning() << "stars and texts not handed to rekordbox:" << error;
+        return;
+    }
+    QList<QJsonObject> changes;
+    for (const QJsonObject& entry : std::as_const(known)) {
+        const QString id = rekordboxIds.value(RekordboxFeature::localKey(
+                entry.value(QStringLiteral("path")).toString()));
+        const QString field = entry.value(QStringLiteral("field")).toString();
+        const QJsonValue value = entry.value(QStringLiteral("value"));
+        const qint64 trackId = db.trackIdForSource(QStringLiteral("rekordbox"), id);
+        if (trackId <= 0 ||
+                !db.setTrackField(
+                        trackId, field, value.toVariant(), QStringLiteral("flxxx3"))) {
+            keep.append(entry); // the next time
+            continue;
+        }
+        changes.append(QJsonObject{{QStringLiteral("op"), QStringLiteral("field")},
+                {QStringLiteral("track"), id},
+                {QStringLiteral("field"), field},
+                {QStringLiteral("value"), value}});
+    }
+    m_pendingFields = keep;
+    saveChanges();
+    for (const QJsonObject& change : std::as_const(changes)) {
+        addChange(change);
+    }
+    kLogger.warning() << changes.size()
+                      << "stars / texts of tracks that are in rekordbox now: handed over";
+#endif
+}
+
+bool QmlPcSyncProxy::setOwnTrackField(
+        const QString& id, const QString& field, const QVariant& value) {
+#ifdef FLXXX3_REKORDBOX_DB
+    const TrackPointer pTrack = ownTrackOfId(id);
+    if (!pTrack) {
+        return false;
+    }
+    const QString text = value.toString();
+    if (field == QLatin1String("rating")) {
+        pTrack->setRating(std::clamp(value.toInt(), 0, 5));
+    } else if (field == QLatin1String("comment")) {
+        pTrack->setComment(text);
+    } else if (field == QLatin1String("title")) {
+        pTrack->setTitle(text);
+    } else if (field == QLatin1String("artist")) {
+        pTrack->setArtist(text);
+    } else if (field == QLatin1String("album")) {
+        pTrack->setAlbum(text);
+    } else if (field == QLatin1String("genre")) {
+        pTrack->updateGenre(text);
+    } else {
+        return false;
+    }
+    // At once (the list is read from the database; the track may stay loaded for long).
+    QmlLibraryProxy::get()->trackCollectionManager()->saveTrack(pTrack);
+    applyToLibrary(QJsonObject{{QStringLiteral("op"), QStringLiteral("field")},
+            {QStringLiteral("track"), id},
+            {QStringLiteral("field"), field},
+            {QStringLiteral("value"), QJsonValue::fromVariant(value)}});
+    const QString path = pTrack->getLocation();
+    const QString key = RekordboxFeature::localKey(path);
+    for (int i = static_cast<int>(m_pendingFields.size()) - 1; i >= 0; --i) {
+        const QJsonObject entry = m_pendingFields.at(i).toObject();
+        if (entry.value(QStringLiteral("field")).toString() == field &&
+                RekordboxFeature::localKey(entry.value(QStringLiteral("path")).toString()) == key) {
+            m_pendingFields.removeAt(i);
+        }
+    }
+    m_pendingFields.append(QJsonObject{{QStringLiteral("path"), path},
+            {QStringLiteral("field"), field},
+            {QStringLiteral("value"), QJsonValue::fromVariant(value)}});
+    saveChanges();
+    return true;
+#else
+    Q_UNUSED(id);
+    Q_UNUSED(field);
+    Q_UNUSED(value);
+    return false;
+#endif
+}
+
 // Computer: the waiting changes into master.db (only while rekordbox is closed).
 void QmlPcSyncProxy::writeChanges() {
 #ifdef FLXXX3_REKORDBOX_DB
@@ -4702,6 +4993,7 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
             QStringLiteral("genre")};
     int taken = 0;
     int conflicts = 0;
+    bool ownChanged = false;
     for (const QJsonValue& value : notes) {
         const QJsonObject note = value.toObject();
         QJsonObject result;
@@ -4731,14 +5023,18 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
                 break; // the phone keeps them
             }
         }
-        if (!track) {
-            // A track that is not in rekordbox: only its cues.
-            if (accepted.isEmpty() && open.isEmpty()) {
-                result.insert(QStringLiteral("unknown"), true);
-            } else {
-                result.insert(QStringLiteral("accepted"), accepted);
-                result.insert(QStringLiteral("conflicts"), open);
+        // A track that is not in rekordbox: the values of the library of FLXXX3.
+        QJsonObject ownTrack;
+        if (!track && id.startsWith(QLatin1String("fx:"))) {
+            for (const QJsonValue& entry : m_library.value(QStringLiteral("tracks")).toArray()) {
+                if (entry.toObject().value(QStringLiteral("id")).toString() == id) {
+                    ownTrack = entry.toObject();
+                    break;
+                }
             }
+        }
+        if (!track && ownTrack.isEmpty()) {
+            result.insert(QStringLiteral("unknown"), true);
             results.append(result);
             continue;
         }
@@ -4750,7 +5046,9 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
             const QJsonValue wanted = it.value().toObject().value(QStringLiteral("value"));
             const QJsonValue base = it.value().toObject().value(QStringLiteral("base"));
             QJsonValue current;
-            if (field == QLatin1String("rating")) {
+            if (!track) {
+                current = ownTrack.value(field);
+            } else if (field == QLatin1String("rating")) {
                 current = track->rating;
             } else if (field == QLatin1String("comment")) {
                 current = track->comment;
@@ -4787,6 +5085,14 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
             }
             const QVariant newValue = isRating ? QVariant(std::clamp(wanted.toInt(), 0, 5))
                                                : QVariant(wanted.toString());
+            if (!track) {
+                if (setOwnTrackField(id, field, newValue)) {
+                    accepted.append(field);
+                    ownChanged = true;
+                    ++taken;
+                }
+                continue;
+            }
             if (!db.setTrackField(trackId, field, newValue, QStringLiteral("phone"))) {
                 kLogger.warning() << "note not taken:" << db.lastError();
                 continue;
@@ -4804,6 +5110,11 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
         }
         results.append(result);
     }
+    if (ownChanged) {
+        emit libraryChanged();
+    }
+    // A note of the player of this computer follows the new values.
+    takePcValuesIntoNotes();
     kLogger.warning() << "notes from the phone:" << notes.size() << "tracks," << taken
                       << "values taken," << conflicts << "conflicts";
 #else
@@ -4814,18 +5125,23 @@ QJsonObject QmlPcSyncProxy::receiveNotes(const QJsonArray& notes) {
 
 #ifdef FLXXX3_REKORDBOX_DB
 namespace {
-// The rekordbox id of a file of the computer's collection (empty: none).
-QString rekordboxIdOfFile(const QJsonObject& library, const QString& location) {
+// The id of a file of the computer's collection (empty: none; "fx:12": not in rekordbox).
+QString idOfFile(const QJsonObject& library, const QString& location) {
     const QString key = RekordboxFeature::localKey(location);
     for (const QJsonValue& value : library.value(QStringLiteral("tracks")).toArray()) {
         const QJsonObject track = value.toObject();
         const QString path = track.value(QStringLiteral("path")).toString();
         if (!path.isEmpty() && RekordboxFeature::localKey(path) == key) {
-            const QString id = track.value(QStringLiteral("id")).toString();
-            return id.startsWith(QLatin1String("fx:")) ? QString() : id;
+            return track.value(QStringLiteral("id")).toString();
         }
     }
     return QString();
+}
+
+// Only tracks rekordbox knows.
+QString rekordboxIdOfFile(const QJsonObject& library, const QString& location) {
+    const QString id = idOfFile(library, location);
+    return id.startsWith(QLatin1String("fx:")) ? QString() : id;
 }
 } // namespace
 #endif
@@ -5017,7 +5333,12 @@ QmlPcSyncProxy::CuesResult QmlPcSyncProxy::takePhoneCues(
     // (Not yet in the library of FLXXX3: its first load takes the cues from flxxx3.db.)
     if (pTrack) {
         RekordboxFeature::setTrackCues(pTrack, std::nullopt, wanted);
+        if (own) {
+            // At once: the list reads them from the database.
+            QmlLibraryProxy::get()->trackCollectionManager()->saveTrack(pTrack);
+        }
     }
+    emit listCuesChanged(QUrl::fromLocalFile(path).toString());
     kLogger.warning() << "cues from the phone:" << path << wanted.size() << "cues";
     return CuesResult::Taken;
 #else
@@ -5265,15 +5586,17 @@ void QmlPcSyncProxy::takePlayerNotes() {
         return;
     }
     int taken = 0;
+    bool ownChanged = false;
     for (const QVariant& value : pending) {
         const QVariantMap note = value.toMap();
         const QString key = note.value(QStringLiteral("key")).toString();
-        const QString id = rekordboxIdOfFile(m_library, key);
-        const qint64 trackId = id.isEmpty()
+        const QString id = idOfFile(m_library, key);
+        const bool own = id.startsWith(QLatin1String("fx:"));
+        const qint64 trackId = id.isEmpty() || own
                 ? 0
                 : db.trackIdForSource(QStringLiteral("rekordbox"), id);
-        if (trackId <= 0 || !tracks.contains(id)) {
-            continue; // not a track of rekordbox: stays a note of FLXXX3
+        if ((trackId <= 0 && !own) || !tracks.contains(id)) {
+            continue; // not in the library: stays a note of FLXXX3
         }
         const QJsonObject track = tracks.value(id);
         QStringList accepted;
@@ -5288,6 +5611,14 @@ void QmlPcSyncProxy::takePlayerNotes() {
             if (isRating ? current.toInt() == newValue.toInt()
                          : current.toString() == newValue.toString()) {
                 accepted.append(field);
+                continue;
+            }
+            if (own) {
+                if (setOwnTrackField(id, field, newValue)) {
+                    accepted.append(field);
+                    ownChanged = true;
+                    ++taken;
+                }
                 continue;
             }
             if (!db.setTrackField(trackId, field, newValue, QStringLiteral("flxxx3"))) {
@@ -5308,8 +5639,11 @@ void QmlPcSyncProxy::takePlayerNotes() {
                     QVariantMap());
         }
     }
+    if (ownChanged) {
+        emit libraryChanged();
+    }
     if (taken > 0) {
-        kLogger.warning() << "player notes for rekordbox:" << taken << "values";
+        kLogger.warning() << "player notes taken:" << taken << "values";
     }
 #endif
 }

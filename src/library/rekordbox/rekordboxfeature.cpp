@@ -4285,6 +4285,22 @@ TrackPointer RekordboxFeature::folderPreviewTrack(const QString& location) {
     return s_previewCache.value(location);
 }
 
+void RekordboxFeature::forgetOwnPreviews() {
+    QSet<QString> fromRekordbox;
+    {
+        QMutexLocker locker(&s_localMutex);
+        for (auto it = s_localTracks.cbegin(); it != s_localTracks.cend(); ++it) {
+            if (!it->anlzPath.isEmpty()) {
+                fromRekordbox.insert(it.key());
+            }
+        }
+    }
+    QMutexLocker locker(&s_trackCacheMutex);
+    s_previewCache.removeIf([&fromRekordbox](const auto& entry) {
+        return !entry.value() || !fromRekordbox.contains(localKey(entry.key()));
+    });
+}
+
 void RekordboxFeature::readAnalysisForImport(
         const TrackPointer& pTrack, const QString& anlzPath) {
     if (!pTrack || anlzPath.isEmpty() || !QFileInfo::exists(anlzPath)) {
@@ -4328,8 +4344,15 @@ bool RekordboxFeature::prefetchFolderPreview(const QString& location,
         }
     }
     const QString ownDb = hasLocal ? ownDbPath() : QString();
+    // Phone: the waveform that came from the computer with the sync.
+    std::function<QString(const QString&)> lookup;
+    {
+        QMutexLocker locker(&s_localMutex);
+        lookup = s_syncedWaveformLookup;
+    }
+    const QString synced = lookup ? lookup(location) : QString();
     QtConcurrent::run(prefetchPool(),
-            [location, trackId, durationSeconds, pConfig, pDbConnectionPool, local, hasLocal, ownDb, done]() {
+            [location, trackId, durationSeconds, pConfig, pDbConnectionPool, local, hasLocal, ownDb, synced, done]() {
                 TrackPointer track;
                 if (durationSeconds > 0.0) {
                     track = Track::newTemporary(location);
@@ -4367,6 +4390,19 @@ bool RekordboxFeature::prefetchFolderPreview(const QString& location,
                         applyRekordboxTrackData(
                                 track, location, local.anlzPath, local.keyText, local.color);
                         t_summaryOnly = false;
+                    }
+                    if (!synced.isEmpty() && QFileInfo::exists(synced + QStringLiteral(".EXT"))) {
+                        QMutexLocker applyLocker(&s_applyMutex);
+                        t_summaryOnly = true;
+                        t_waveformOnly = true;
+                        if (!applyOwnSyncedWaveform(track, synced + QStringLiteral(".EXT"), 0.0)) {
+                            readAnalyzeFiles(track,
+                                    track->getSampleRate(),
+                                    0.0,
+                                    synced + QStringLiteral(".NDT"));
+                        }
+                        t_summaryOnly = false;
+                        t_waveformOnly = false;
                     }
                     if (!track->getWaveformSummary() && trackId.isValid() && pConfig &&
                             pDbConnectionPool) {

@@ -202,6 +202,9 @@ Rectangle {
     }
     Connections {
         function onTrackLoaded() {
+            // Loaded from somewhere else (PREPARATION): the next press loads its track again.
+            if (!root.previewPending)
+                root.previewUrl = "";
             root.previewStart();
         }
 

@@ -16,6 +16,7 @@
 #include <optional>
 
 #include "preferences/usersettings.h"
+#include "qml/qmltrackproxy.h"
 #include "track/track_decl.h"
 
 class QNetworkAccessManager;
@@ -345,7 +346,17 @@ class QmlPcSyncProxy : public QObject {
     /// (local file, empty if not found), match ("name", "tags", "ambiguous", "missing") }.
     Q_INVOKABLE QVariantList playlistTracks(const QString& path) const;
 
+    /// Small waveforms in the list of the computer (column "Waveform"): true when the one of
+    /// this file is ready (or there is none); otherwise it is read in the background and
+    /// listWaveReady() follows.
+    Q_INVOKABLE bool prepareListWave(const QString& url, double duration);
+    /// The track that holds it, with the hot cues and memory cues as they are now (null: not
+    /// analysed). listCuesChanged(): they were changed on a deck or by the phone.
+    Q_INVOKABLE mixxx::qml::QmlTrackProxy* listWave(const QString& url);
+
   signals:
+    void listWaveReady(const QString& url);
+    void listCuesChanged(const QString& url);
     void serverChanged();
     void clientChanged();
     void libraryChanged();
@@ -464,6 +475,12 @@ class QmlPcSyncProxy : public QObject {
     std::optional<QString> appliedCues(const QString& id) const;
     void setAppliedCues(const QString& id, const QString& text);
     void takePlayerNotes();
+    bool m_listCuesWatched = false;
+    void watchListCues(const TrackPointer& pTrack);
+    // Computer: stars / comment / a text of a track that is not in rekordbox ("fx:12"): onto
+    // the track in the library of FLXXX3, and kept for rekordbox in case it gets the track.
+    bool setOwnTrackField(const QString& id, const QString& field, const QVariant& value);
+    void resolvePendingFields();
     bool m_playerNotesConnected = false;
     bool usesMasterDb() const;
     /// Reads the library (flxxx3.db, synced with master.db) in the background; its end calls
@@ -532,6 +549,8 @@ class QmlPcSyncProxy : public QObject {
     // Computer: tracks only FLXXX3 knows, put into rekordbox playlists ({ playlist, path }).
     // Shown in the playlist at once; written into it once rekordbox knows the file.
     QJsonArray m_pendingTracks;
+    // Stars and texts of tracks rekordbox does not know yet: {path, field, value}.
+    QJsonArray m_pendingFields;
     QHash<QString, QString> m_newIds;     // temporary playlist id -> rekordbox id
     QString m_changesState;
     QTimer* m_pWriteTimer = nullptr;      // computer: writes a little after the last change

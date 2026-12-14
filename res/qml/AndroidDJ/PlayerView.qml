@@ -56,6 +56,7 @@ Rectangle {
     // The columns of the track table for a row `w` wide: widths and x of each.
     // Computer: the columns of the table (a right click on the column names chooses them).
     readonly property var tableColumnChoices: [
+        { id: "waveform", t: "Waveform" },
         { id: "artist", t: "Artist" }, { id: "album", t: "Album" }, { id: "genre", t: "Genre" },
         { id: "year", t: "Year" }, { id: "bpm", t: "BPM" }, { id: "key", t: "Key" },
         { id: "time", t: "Time" }, { id: "rating", t: "Rating" }, { id: "added", t: "Date added" },
@@ -104,6 +105,8 @@ Rectangle {
             root.setSort("");
             return;
         }
+        if (id === "waveform")
+            return;
         const first = ["added", "created", "rating", "year"].indexOf(id) >= 0 ? "desc" : "asc";
         const second = first === "asc" ? "desc" : "asc";
         if (root.sortColumn !== id)
@@ -172,8 +175,14 @@ Rectangle {
     // Every column has its own width (in row units, the user drags it in the header); the last
     // column shown takes the rest of the row. Too narrow a window: all get narrower alike.
     // The order is the user's (drag a column name); columns hidden now keep their place.
-    readonly property var columnStandard: ["title", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "added", "created", "comment"]
-    property var columnOrder: fullOrder(listSetting("player_col_order", ""), columnStandard)
+    readonly property var columnStandard: ["title", "waveform", "artist", "album", "genre", "year", "bpm", "key", "time", "rating", "added", "created", "comment"]
+    property var columnOrder: {
+        const stored = root.listSetting("player_col_order", "");
+        // New since: behind the title, not at the end.
+        if (stored.length > 1 && stored.indexOf("waveform") < 0)
+            stored.splice(stored.indexOf("title") + 1, 0, "waveform");
+        return root.fullOrder(stored, root.columnStandard);
+    }
     // A stored order: without unknown and double names, what is missing goes to the end.
     function fullOrder(stored, all) {
         const known = stored.filter((k, i) => all.indexOf(k) >= 0 && stored.indexOf(k) === i);
@@ -192,7 +201,7 @@ Rectangle {
         order.splice(i < 0 ? order.length : i, 0, id);
         root.setColumnOrder(order);
     }
-    readonly property var columnDefaults: ({ title: 16, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
+    readonly property var columnDefaults: ({ title: 16, waveform: 14, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 3.8, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
     property var colWidths: {
         const o = {};
         String(Mixxx.Config.androidSetting("player_col_widths", "")).split(";").forEach(p => {
@@ -205,15 +214,45 @@ Rectangle {
     function columnUnits(k) {
         return root.colWidths[k] || root.columnDefaults[k];
     }
-    function setColumnWidth(k, units, save) {
-        const o = Object.assign({}, root.colWidths);
-        o[k] = Math.max(2.2, Math.min(60, units));
-        root.colWidths = o;
-        if (save)
-            Mixxx.Config.setAndroidSetting("player_col_widths", Object.keys(o).map(x => x + "=" + o[x].toFixed(2)).join(";"));
+    function saveColumnWidths() {
+        const o = root.colWidths;
+        Mixxx.Config.setAndroidSetting("player_col_widths", Object.keys(o).map(x => x + "=" + o[x].toFixed(3)).join(";"));
     }
+    // The right edge of the column `k` moved by `dx`, from the columns `start` (as they were
+    // shown when the drag began). Everything left of the edge stays. To the right the columns
+    // keep their width and the last one gives or takes the room; has it none left, the next
+    // columns with more than their standard width do. Then the edge stops.
+    function dragColumn(start, k, dx) {
+        const u = root.lu;
+        const vis = root.shownColumns();
+        const at = vis.indexOf(k);
+        const last = vis.length - 1;
+        if (at < 0 || at === last)
+            return;
+        const px = {};
+        vis.forEach(x => px[x] = start[x]);
+        let need = Math.max(Math.round(u * 2.2), Math.round(start[k] + dx)) - start[k];
+        px[k] += need;
+        if (need > 0) {
+            need -= Math.min(need, Math.max(0, Math.floor(start[vis[last]] - u * root.lastColumnMin) - 1));
+            for (let i = at + 1; i < last && need > 0; ++i) {
+                const spare = Math.min(need, Math.max(0, start[vis[i]] - Math.round(u * root.columnDefaults[vis[i]])));
+                px[vis[i]] -= spare;
+                need -= spare;
+            }
+            px[k] -= need;
+        }
+        // As shown: also when all were narrower than set (a small window).
+        const o = Object.assign({}, root.colWidths);
+        for (let i = 0; i < last; ++i)
+            o[vis[i]] = px[vis[i]] / u;
+        root.colWidths = o;
+    }
+    // The last column keeps at least this much.
+    readonly property real lastColumnMin: 4
+    // (The waveform only in PREPARATION.)
     function shownColumns() {
-        return root.columnOrder.filter(k => k === "title" || root.tableCols.indexOf(k) >= 0);
+        return root.columnOrder.filter(k => k === "title" || (root.tableCols.indexOf(k) >= 0 && (k !== "waveform" || root.prep)));
     }
     function columns(w) {
         const u = root.lu;
@@ -225,8 +264,8 @@ Rectangle {
             if (k !== last)
                 others += u * root.columnUnits(k);
         }
-        // The last column keeps at least this much; otherwise all others get narrower alike.
-        const minLast = u * 4;
+        // Too little room for the last column: all others get narrower alike.
+        const minLast = u * root.lastColumnMin;
         const room = w - c.num - minLast;
         const scale = others > room && others > 0 ? Math.max(0.2, room / others) : 1;
         let used = c.num;
@@ -1336,6 +1375,7 @@ Rectangle {
     readonly property int queueStart: queueDone ? queue.length : Math.max(0, queueIndex)
     property bool nowPlayingOpen: false
     onPrepChanged: {
+        root.stopPreview();
         root.clearSelection();
         if (root.prep) {
             root.nowPlayingOpen = false;
@@ -1897,7 +1937,31 @@ Rectangle {
         if (to !== root.reorderFrom && to !== root.reorderFrom + 1)
             root.dropIndex = to;
     }
-    readonly property real tableRowHeight: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+    // Phone, PREPARATION: the strip with the waveform below the title (button above the list,
+    // settings; not while tracks are moved).
+    property bool showWaves: Mixxx.Config.androidSetting("player_show_waves", "1") === "1"
+    readonly property bool wavesOn: !root.desktop && root.prep && root.showWaves
+    readonly property bool waveStrip: root.wavesOn && !root.reorderMode
+    function toggleWaves() {
+        root.showWaves = !root.showWaves;
+        root.saveSettings();
+    }
+    // The rows get another height: the first one on the screen stays there.
+    onWavesOnChanged: {
+        if (root.desktop || root.reorderMode)
+            return;
+        const view = root.pcSource || root.historyTab ? pcTrackView : trackView;
+        const before = Math.round(root.lu * 3.4) + (root.wavesOn ? 0 : Math.round(root.lu * 1.65));
+        const top = Math.round((view.contentY - view.originY) / before);
+        if (top <= 0)
+            return;
+        Qt.callLater(() => {
+            view.forceLayout();
+            view.positionViewAtIndex(Math.min(top, view.count - 1), ListView.Beginning);
+        });
+    }
+    readonly property real waveRoom: root.waveStrip ? Math.round(root.lu * 1.65) : 0
+    readonly property real tableRowHeight: Math.round(root.lu * (root.desktop ? 2.4 : 3.4)) + root.waveRoom
     // The last place a track can go to: before the tracks rekordbox does not know yet (they
     // stay at the end).
     function reorderEnd() {
@@ -1931,12 +1995,14 @@ Rectangle {
         if (!root.canReorder || root.sortState !== "")
             return;
         root.clearSelection();
-        const y = pcTrackView.contentY;
+        // (In rows: they are lower without the waveforms.)
+        const top = (pcTrackView.contentY - pcTrackView.originY) / root.tableRowHeight;
         root.reorderList = root.pcTracks.slice();
         root.reorderMoves = [];
         root.reorderMode = true;
         pcTrackView.forceLayout();
-        pcTrackView.contentY = y;
+        pcTrackView.contentY = pcTrackView.originY + top * root.tableRowHeight;
+        pcTrackView.returnToBounds();
     }
     function endReorder() {
         if (!root.reorderMode)
@@ -1949,13 +2015,14 @@ Rectangle {
     function finishReorder() {
         const id = root.pcPlaylist.slice(3);
         const moves = root.reorderMoves;
-        const y = pcTrackView.contentY;
+        const top = (pcTrackView.contentY - pcTrackView.originY) / root.tableRowHeight;
         root.endReorder();
         if (moves.length > 0)
             Mixxx.PcSync.moveTracksInPlaylist(id, moves);
         Qt.callLater(() => {
             pcTrackView.forceLayout();
-            pcTrackView.contentY = y;
+            pcTrackView.contentY = pcTrackView.originY + top * root.tableRowHeight;
+            pcTrackView.returnToBounds();
         });
     }
     function handleBegin(index, label) {
@@ -2239,6 +2306,94 @@ Rectangle {
         const max = Math.max(min, view.originY + view.contentHeight - view.height + view.bottomMargin);
         view.contentY = Math.max(min, Math.min(max, view.contentY - dy));
     }
+    // ---- PREPARATION on the computer: hold the small waveform of a row to listen into the
+    // track from there (preview deck, as in the DJ mode). With a mixer it is heard in the
+    // headphones and the decks go on; without one on the normal output, and a deck that plays
+    // waits until the mouse button is released.
+    property string previewUrl: ""
+    property real previewFrac: 0
+    property bool previewActive: false
+    property bool previewPending: false
+    property bool previewWait1: false
+    property bool previewWait2: false
+    readonly property var previewPlayer: root.desktop ? Mixxx.PlayerManager.getPlayer("[PreviewDeck1]") : null
+    readonly property real previewPosition: previewPos.value
+    Mixxx.ControlProxy { id: previewPlay; group: "[PreviewDeck1]"; key: "play" }
+    Mixxx.ControlProxy { id: previewPos; group: "[PreviewDeck1]"; key: "playposition" }
+    Mixxx.ControlProxy { id: previewMain; group: "[PreviewDeck1]"; key: "main_mix" }
+    Mixxx.ControlProxy { id: previewVolume; group: "[PreviewDeck1]"; key: "volume" }
+    Mixxx.ControlProxy { id: previewHeadphones; group: "[Master]"; key: "headEnabled" }
+    Mixxx.ControlProxy { id: previewDeck1; group: "[Channel1]"; key: "play" }
+    Mixxx.ControlProxy { id: previewDeck2; group: "[Channel2]"; key: "play" }
+    Mixxx.ControlProxy { id: previewDeckVolume; group: root.activeGroup; key: "volume" }
+    function previewRow(url, frac) {
+        if (!url || !root.prep || !root.previewPlayer)
+            return;
+        root.previewFrac = Math.max(0, Math.min(0.999, frac));
+        root.previewActive = true;
+        if (!(previewHeadphones.value > 0)) {
+            previewVolume.value = previewDeckVolume.value;
+            previewMain.value = 1;
+            root.previewWait1 = previewDeck1.value > 0;
+            root.previewWait2 = previewDeck2.value > 0;
+            if (root.previewWait1)
+                previewDeck1.value = 0;
+            if (root.previewWait2)
+                previewDeck2.value = 0;
+        }
+        if (url === root.previewUrl && !root.previewPending) {
+            previewPos.value = root.previewFrac;
+            previewPlay.value = 1;
+            return;
+        }
+        previewPlay.value = 0;
+        root.previewUrl = url;
+        root.previewPending = true;
+        root.previewPlayer.loadTrackFromLocationUrl(url, false);
+        previewSeek.restart();
+    }
+    // Loaded: first to the place, then play (the start of the track is never heard).
+    function previewStart() {
+        if (!root.previewPending)
+            return;
+        root.previewPending = false;
+        previewSeek.stop();
+        previewPos.value = root.previewFrac;
+        if (root.previewActive)
+            previewPlay.value = 1;
+    }
+    function stopPreview() {
+        if (!root.previewActive)
+            return;
+        root.previewActive = false;
+        previewPlay.value = 0;
+        if (previewMain.value > 0) {
+            previewMain.value = 0;
+            previewVolume.value = 1;
+        }
+        if (root.previewWait1)
+            previewDeck1.value = 1;
+        if (root.previewWait2)
+            previewDeck2.value = 1;
+        root.previewWait1 = root.previewWait2 = false;
+    }
+    Timer {
+        id: previewSeek
+
+        // The loaded signal does not come when the deck has the track already.
+        interval: 800
+        onTriggered: root.previewStart()
+    }
+    Connections {
+        function onTrackLoaded() {
+            if (!root.previewPending)
+                root.previewUrl = ""; // loaded by the list of the DJ mode
+            root.previewStart();
+        }
+
+        target: root.previewPlayer
+    }
+
     // A click on the stars of a row.
     function setRatingFor(info, stars) {
         if (!info || !info.url)
@@ -2328,6 +2483,7 @@ Rectangle {
         Mixxx.Config.setAndroidSetting("player_quick", root.quickFields.join(","));
         Mixxx.Config.setAndroidSetting("player_show_favs", root.showFavs ? "1" : "0");
         Mixxx.Config.setAndroidSetting("player_keys", root.showKeys ? "1" : "0");
+        Mixxx.Config.setAndroidSetting("player_show_waves", root.showWaves ? "1" : "0");
     }
 
     // A text of a track as changed in FLXXX3 (title, artist, album, genre, comment).
@@ -3033,7 +3189,7 @@ Rectangle {
             }
         }
         // Drag the edge between two column names to change the width (the line follows the
-        // mouse; the columns to the right move along, the last one takes the rest).
+        // mouse; nothing to the left of it moves, see dragColumn()).
         Repeater {
             model: root.columnOrder
 
@@ -3042,7 +3198,8 @@ Rectangle {
 
                 required property string modelData
                 property real startX: 0
-                property real startUnits: 0
+                property var startCols: null
+                property bool moved: false
 
                 height: parent.height
                 visible: tableHeader.cols[modelData] > 0 && tableHeader.cols.last !== modelData
@@ -3068,14 +3225,25 @@ Rectangle {
                     onPositionChanged: mouse => {
                         if (!pressed)
                             return;
-                        const x = mapToItem(tableHeader, mouse.x, 0).x;
-                        root.setColumnWidth(grip.modelData, grip.startUnits + (x - grip.startX) / (root.lu * tableHeader.cols.scale), false);
+                        const dx = mapToItem(tableHeader, mouse.x, 0).x - grip.startX;
+                        if (!grip.moved && Math.abs(dx) < 2)
+                            return;
+                        grip.moved = true;
+                        root.dragColumn(grip.startCols, grip.modelData, dx);
                     }
                     onPressed: mouse => {
                         grip.startX = mapToItem(tableHeader, mouse.x, 0).x;
-                        grip.startUnits = tableHeader.cols[grip.modelData] / (root.lu * tableHeader.cols.scale);
+                        grip.startCols = tableHeader.cols;
+                        grip.moved = false;
                     }
-                    onReleased: root.setColumnWidth(grip.modelData, root.columnUnits(grip.modelData), true)
+                    onCanceled: {
+                        if (grip.moved)
+                            root.saveColumnWidths();
+                    }
+                    onReleased: {
+                        if (grip.moved)
+                            root.saveColumnWidths();
+                    }
                 }
             }
         }
@@ -3110,7 +3278,7 @@ Rectangle {
                     topPadding: Math.round(root.u * 0.3)
                 }
                 Repeater {
-                    model: root.tableColumnChoices
+                    model: root.tableColumnChoices.filter(c => c.id !== "waveform" || root.prep)
 
                     Rectangle {
                         required property var modelData
@@ -3503,7 +3671,10 @@ Rectangle {
 
             color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index, selected)
                                 : selected ? "#3a2a20" : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
-            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            height: root.tableRowHeight
+            // Phone: the texts are above the waveform.
+            readonly property bool strip: root.waveStrip
+            readonly property real textUp: strip ? -root.waveRoom / 2 : 0
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
 
             HoverHandler {
@@ -3517,20 +3688,21 @@ Rectangle {
             Text {
                 id: cover
 
-                color: trackRow.isCurrent ? root.accent : "#9a9aa4"
-                font.pixelSize: Math.round(root.lf * 0.95)
+                color: trackRow.isCurrent ? root.accent : "#7e7e88"
+                font.pixelSize: Math.round(root.lf * 0.74)
                 font.weight: Font.Medium
                 fontSizeMode: Text.HorizontalFit
-                horizontalAlignment: Text.AlignRight
+                horizontalAlignment: Text.AlignLeft
                 text: String(trackRow.index + 1)
                 visible: !root.desktop
                 opacity: root.selecting ? 0 : 1
-                width: Math.round(root.lu * 2.5)
+                width: Math.round(root.lu * 1.9)
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.lu * 0.5)
+                    leftMargin: Math.round(root.u * 1.0)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: trackRow.textUp
                 }
             }
             // Phone, choosing several: a tick in place of the number.
@@ -3559,10 +3731,11 @@ Rectangle {
 
                 anchors {
                     left: cover.right
-                    leftMargin: Math.round(root.lu * 0.8)
+                    leftMargin: Math.round(root.lu * 0.5)
                     right: stars.left
                     rightMargin: Math.round(root.lu * 0.6)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: trackRow.textUp
                 }
 
                 Text {
@@ -3600,6 +3773,7 @@ Rectangle {
                     right: parent.right
                     rightMargin: Math.round(root.lu * 0.8)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: trackRow.textUp
                 }
                 Text {
                     id: keyBadgeText
@@ -3626,6 +3800,25 @@ Rectangle {
                     right: keyBadge.visible ? keyBadge.left : parent.right
                     rightMargin: keyBadge.visible ? Math.round(root.lu * 0.5) : Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: trackRow.textUp
+                }
+            }
+            Loader {
+                active: trackRow.strip
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.round(root.lu * 0.3)
+                anchors.left: cover.right
+                anchors.leftMargin: Math.round(root.lu * 0.5)
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(root.lu * 0.8)
+                height: Math.round(root.lu * 1.3)
+
+                sourceComponent: DJ.PlayerWave {
+                    cueSize: 0.5
+                    info: trackRow.info
+                    player: root
+                    rowNumber: trackRow.index
+                    view: trackRow.ListView.view
                 }
             }
             DJ.PlayerTableRow {
@@ -3805,6 +3998,46 @@ Rectangle {
                 onTapped: root.startReorder()
             }
         }
+        // The small waveforms of the rows on / off (also in the settings).
+        Rectangle {
+            id: waveToggle
+
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            border.color: root.showWaves ? root.accent : "transparent"
+            border.width: Math.max(1, Math.round(root.u * 0.08))
+            color: waveToggleArea.pressed ? "#33333d" : root.showWaves ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.2) : "#26262d"
+            height: Math.round(root.u * 2.3)
+            radius: height / 2
+            visible: root.prep && !root.reorderMode
+            width: Math.round(root.u * 3.8)
+
+            Row {
+                anchors.centerIn: parent
+                spacing: Math.max(1, Math.round(root.u * 0.14))
+
+                Repeater {
+                    model: [0.35, 0.7, 1, 0.55, 0.85, 0.4]
+
+                    Rectangle {
+                        required property real modelData
+
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        color: root.showWaves ? root.accent : "#9a9aa4"
+                        height: Math.round(root.u * 1.15 * modelData)
+                        radius: width / 2
+                        width: Math.max(2, Math.round(root.u * 0.17))
+                    }
+                }
+            }
+            MouseArea {
+                id: waveToggleArea
+
+                anchors.fill: parent
+                anchors.margins: -Math.round(root.u * 0.25)
+                onClicked: root.toggleWaves()
+            }
+        }
         ListBarButton {
             anchors.left: parent.left
             label: "Cancel"
@@ -3929,7 +4162,10 @@ Rectangle {
 
             color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index, selected)
                                 : pcHandleArea.pressed ? "#34343e" : selected ? "#3a2a20" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
-            height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4))
+            height: root.tableRowHeight
+            // Phone: the texts are above the waveform.
+            readonly property bool strip: root.waveStrip && pcRow.here
+            readonly property real textUp: strip ? -root.waveRoom / 2 : 0
             radius: root.desktop ? Math.round(root.lu * 0.3) : 0
 
             HoverHandler {
@@ -3944,20 +4180,21 @@ Rectangle {
             Text {
                 id: pcCover
 
-                color: pcRow.isCurrent ? root.accent : "#9a9aa4"
-                font.pixelSize: Math.round(root.lf * 0.95)
+                color: pcRow.isCurrent ? root.accent : "#7e7e88"
+                font.pixelSize: Math.round(root.lf * 0.74)
                 font.weight: Font.Medium
                 fontSizeMode: Text.HorizontalFit
-                horizontalAlignment: Text.AlignRight
+                horizontalAlignment: Text.AlignLeft
                 text: String(pcRow.number)
                 visible: !root.desktop
                 opacity: root.selecting && pcRow.here ? 0 : 1
-                width: Math.round(root.lu * 2.5)
+                width: Math.round(root.lu * 1.9)
 
                 anchors {
                     left: parent.left
-                    leftMargin: Math.round(root.lu * 0.5)
+                    leftMargin: Math.round(root.u * 1.0)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: pcRow.textUp
                 }
             }
             // Phone, choosing several: a tick in place of the number.
@@ -3986,10 +4223,11 @@ Rectangle {
 
                 anchors {
                     left: pcCover.right
-                    leftMargin: Math.round(root.lu * 0.8)
+                    leftMargin: Math.round(root.lu * 0.5)
                     right: root.reorderMode ? pcHandle.left : pcStars.left
                     rightMargin: Math.round(root.lu * 0.6)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: pcRow.textUp
                 }
 
                 Text {
@@ -4027,6 +4265,7 @@ Rectangle {
                     right: parent.right
                     rightMargin: Math.round(root.lu * 0.8)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: pcRow.textUp
                 }
                 Text {
                     id: pcKeyBadgeText
@@ -4053,6 +4292,25 @@ Rectangle {
                     right: pcKeyBadge.visible ? pcKeyBadge.left : parent.right
                     rightMargin: pcKeyBadge.visible ? Math.round(root.lu * 0.5) : Math.round(root.lu * 1.0)
                     verticalCenter: parent.verticalCenter
+                    verticalCenterOffset: pcRow.textUp
+                }
+            }
+            Loader {
+                active: pcRow.strip
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.round(root.lu * 0.3)
+                anchors.left: pcCover.right
+                anchors.leftMargin: Math.round(root.lu * 0.5)
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(root.lu * 0.8)
+                height: Math.round(root.lu * 1.3)
+
+                sourceComponent: DJ.PlayerWave {
+                    cueSize: 0.5
+                    info: pcRow.modelData
+                    player: root
+                    rowNumber: pcRow.index
+                    view: pcRow.ListView.view
                 }
             }
             DJ.PlayerTableRow {
@@ -4322,16 +4580,28 @@ Rectangle {
                     id: queueNumber
 
                     anchors.left: parent.left
+                    // Phone: like the numbers of the library.
+                    anchors.leftMargin: root.desktop ? 0 : Math.round(root.u * 1.0)
                     anchors.verticalCenter: parent.verticalCenter
                     color: queueRow.isCurrent ? root.accent : "#6e6e78"
-                    font.pixelSize: Math.round(root.lf * 0.78)
-                    horizontalAlignment: Text.AlignRight
-                    text: queueRow.isCurrent ? (root.playing ? "▶" : "❚❚") : String(queueRow.index)
-                    width: Math.round(root.lu * 3.2)
+                    font.pixelSize: Math.round(root.lf * (root.desktop ? 0.78 : 0.74))
+                    horizontalAlignment: root.desktop ? Text.AlignRight : Text.AlignLeft
+                    text: queueRow.isCurrent ? "" : String(queueRow.index)
+                    width: Math.round(root.lu * (root.desktop ? 3.2 : 1.9))
+                }
+                DJ.PlayerIcon {
+                    anchors.left: root.desktop ? undefined : queueNumber.left
+                    anchors.right: root.desktop ? queueNumber.right : undefined
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.accent
+                    height: Math.round(root.lf * 0.85)
+                    name: root.playing ? "play" : "pause"
+                    visible: queueRow.isCurrent
+                    width: height
                 }
                 Text {
                     anchors.left: queueNumber.right
-                    anchors.leftMargin: Math.round(root.lu * 0.8)
+                    anchors.leftMargin: Math.round(root.lu * (root.desktop ? 0.8 : 0.5))
                     anchors.right: root.desktop ? queueRemove.left : parent.right
                     anchors.rightMargin: Math.round(root.lu * 0.5)
                     anchors.verticalCenter: parent.verticalCenter

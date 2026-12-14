@@ -1,9 +1,10 @@
 import Mixxx 1.0 as Mixxx
 import QtQuick
+import "." as DJ
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
-// PLAYER mode on the computer: one track as a row of the table (#, title, artist, album,
+// PLAYER mode on the computer: one track as a row of the table (#, title, waveform, artist, album,
 // year, BPM, key, time, rating, dates, comment; chosen by a right click on the column names). The
 // columns come from PlayerView.columns(width), the same
 // for the header and every row. `header`: the row of column names.
@@ -65,9 +66,39 @@ Item {
         font.pixelSize: row.textSize
         horizontalAlignment: Text.AlignRight
         rightPadding: Math.round(row.player.u * 0.2)
-        text: row.header ? (row.sortedBy("") ? "# ▲" : "#") : (row.isCurrent ? (row.player.playing ? "▶" : "❚❚") : String(row.number))
+        text: row.header ? (row.sortedBy("") ? "# ▲" : "#") : String(row.number)
+        visible: row.header || !row.isCurrent
         width: row.cols.num
         x: row.cols.numX
+    }
+    // Drawn, so that play and pause have the same size (the characters do not).
+    DJ.PlayerIcon {
+        anchors.verticalCenter: parent.verticalCenter
+        color: row.player.accent
+        height: Math.round(row.f * 0.85)
+        name: row.player.playing ? "play" : "pause"
+        visible: !row.header && row.isCurrent
+        width: height
+        x: row.cols.numX + row.cols.num - width - Math.round(row.player.u * 0.1)
+    }
+    // The whole track as a small waveform with its hot cues and memory cues.
+    Cell {
+        column: "waveform"
+        text: row.header ? "WAVEFORM" : ""
+    }
+    Loader {
+        active: !row.header && row.visible && row.here && row.cols.waveform > 0
+        height: Math.round(row.height * 0.84)
+        width: Math.max(0, row.cols.waveform - row.padL - row.padR)
+        x: row.cols.waveformX + row.padL
+        y: Math.round((row.height - height) / 2)
+
+        sourceComponent: DJ.PlayerWave {
+            info: row.info
+            player: row.player
+            rowNumber: row.number
+            view: row.parent ? row.parent.ListView.view : null
+        }
     }
     // Not analysed yet (PREPARATION mode: "Analyse").
     Rectangle {
