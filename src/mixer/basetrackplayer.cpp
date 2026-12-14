@@ -328,6 +328,7 @@ BaseTrackPlayerImpl::BaseTrackPlayerImpl(
     m_pEndOfTrack = std::make_unique<ControlObject>(ConfigKey(getGroup(), "end_of_track"));
 
     m_pReplayGain = make_parented<ControlProxy>(getGroup(), "replaygain", this);
+    m_pReplayGainPeak = make_parented<ControlProxy>(getGroup(), "replaygain_peak", this);
     m_pPlay = make_parented<ControlProxy>(getGroup(), "play", this);
     m_pPlay->connectValueChanged(this, &BaseTrackPlayerImpl::slotPlayToggled);
 
@@ -1081,6 +1082,10 @@ void BaseTrackPlayerImpl::slotUpdateReplayGainFromPregain(double pressed) {
 }
 
 void BaseTrackPlayerImpl::setReplayGain(double value) {
+    if (m_pLoadedTrack) {
+        const mixxx::ReplayGain replayGain = m_pLoadedTrack->getReplayGain();
+        m_pReplayGainPeak->set(replayGain.hasPeak() ? replayGain.getPeak() : 0.0);
+    }
     m_pReplayGain->set(value);
     m_replaygainPending = false;
 }

@@ -132,7 +132,8 @@ Item {
 
             anchors.fill: parent
             visible: statusProxy.value > 0 && positionProxy.value >= 0
-            z: 1
+            // Always over the memory cues.
+            z: 2
 
             Rectangle {
                 x: root.clampedX(hotcueMarker.markerX, width)

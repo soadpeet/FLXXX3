@@ -187,6 +187,7 @@ EngineBuffer::EngineBuffer(const QString& group,
     m_pKeylock->setButtonMode(mixxx::control::ButtonMode::Toggle);
 
     m_pReplayGain = new ControlProxy(m_group, QStringLiteral("replaygain"), this);
+    m_pReplayGainPeak = new ControlProxy(m_group, QStringLiteral("replaygain_peak"), this);
 
     m_pTrackLoaded = new ControlObject(ConfigKey(m_group, "track_loaded"), false);
     m_pTrackLoaded->setReadOnly();
@@ -341,6 +342,7 @@ EngineBuffer::~EngineBuffer() {
 
     delete m_pKeylock;
     delete m_pReplayGain;
+    delete m_pReplayGainPeak;
 
     SampleUtil::free(m_pCrossfadeBuffer);
 }
@@ -606,6 +608,7 @@ void EngineBuffer::slotTrackLoaded(TrackPointer pTrack,
     m_dSlipRate = 0;
     m_slipModeState = SlipModeState::Disabled;
 
+    m_pReplayGainPeak->set(pTrack->getReplayGain().hasPeak() ? pTrack->getReplayGain().getPeak() : 0.0);
     m_pReplayGain->set(ReplayGainSettings::deckRatio(pTrack->getReplayGain()));
 
     m_queuedSeek.setValue(kNoQueuedSeek);

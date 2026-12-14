@@ -274,6 +274,13 @@ BpmControl::BpmControl(const QString& group,
             &BpmControl::slotToggleBpmLock,
             Qt::DirectConnection);
 
+    m_pBeatsSetBpm = std::make_unique<ControlObject>(
+            ConfigKey(group, "beats_set_bpm"), false);
+    connect(m_pBeatsSetBpm.get(),
+            &ControlObject::valueChanged,
+            this,
+            &BpmControl::slotBeatsSetBpm,
+            Qt::DirectConnection);
     m_pBeatsUndo = std::make_unique<ControlPushButton>(
             ConfigKey(group, "beats_undo_adjustment"));
     connect(m_pBeatsUndo.get(),
@@ -325,6 +332,32 @@ void BpmControl::adjustBeatsBpm(double deltaBpm) {
         return;
     }
     setEditedBeats(pTrack, *newBeats);
+}
+
+// The whole grid gets this BPM, its first beat stays. A track without a grid gets one, from the
+// cue point on.
+void BpmControl::slotBeatsSetBpm(double value) {
+    const TrackPointer pTrack = getEngineBuffer()->getLoadedTrack();
+    if (!pTrack || !(value >= kBpmAdjustMin)) {
+        return;
+    }
+    const auto bpm = mixxx::Bpm(value);
+    const mixxx::BeatsPointer pBeats = pTrack->getBeats();
+    if (pBeats) {
+        const auto newBeats = pBeats->trySetBpm(bpm);
+        if (newBeats) {
+            setEditedBeats(pTrack, *newBeats);
+        }
+        return;
+    }
+    if (!pTrack->getSampleRate().isValid()) {
+        return;
+    }
+    mixxx::audio::FramePos start = pTrack->getMainCuePosition();
+    if (!start.isValid()) {
+        start = mixxx::audio::kStartFramePos;
+    }
+    setEditedBeats(pTrack, mixxx::Beats::fromConstTempo(pTrack->getSampleRate(), start, bpm));
 }
 
 void BpmControl::slotAdjustBeatsFaster(double v) {

@@ -445,6 +445,7 @@ class EngineBuffer : public EngineObject {
     ControlProxy* m_pKeylockEngine;
     ControlPushButton* m_pKeylock;
     ControlProxy* m_pReplayGain;
+    ControlProxy* m_pReplayGainPeak;
 
     // This ControlProxys is created as parent to this and deleted by
     // the Qt object tree. This helps that they are deleted by the creating

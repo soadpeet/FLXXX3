@@ -238,6 +238,7 @@ class BaseTrackPlayerImpl : public BaseTrackPlayer {
     std::unique_ptr<ControlObject> m_pUpdateReplayGainFromPregain;
 
     parented_ptr<ControlProxy> m_pReplayGain;
+    parented_ptr<ControlProxy> m_pReplayGainPeak;
     parented_ptr<ControlProxy> m_pPlay;
     parented_ptr<ControlProxy> m_pLowFilter;
     parented_ptr<ControlProxy> m_pMidFilter;

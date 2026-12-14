@@ -1438,6 +1438,7 @@ Rectangle {
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened
+        || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
     // Computer: ESC closes the song screen.

@@ -52,9 +52,10 @@ Item {
     signal deckRequested
     // Phone with the list open: the deck is folded to one bar.
     property bool collapsed: false
-    readonly property bool popupOpened: colorPopup.opened
+    readonly property bool popupOpened: colorPopup.opened || bpmPopup.opened
     function closePopup() {
         colorPopup.close();
+        bpmPopup.close();
     }
     // Height of a moving waveform when the deck fills the screen.
     readonly property real fillLaneHeight: phone
@@ -84,7 +85,7 @@ Item {
     readonly property bool loaded: trackLoaded.value > 0
     // Keys work while nothing else (a menu, a dialog) is open.
     property bool keysEnabled: true
-    readonly property bool keysFree: keysEnabled && !colorPopup.opened
+    readonly property bool keysFree: keysEnabled && !deck.popupOpened
 
     function timeText(s) {
         if (!(s >= 0))
@@ -124,6 +125,7 @@ Item {
     Mixxx.ControlProxy { id: gridEarlier; group: deck.group; key: "beats_translate_earlier" }
     Mixxx.ControlProxy { id: gridLater; group: deck.group; key: "beats_translate_later" }
     Mixxx.ControlProxy { id: gridHere; group: deck.group; key: "beats_translate_curpos" }
+    Mixxx.ControlProxy { id: bpmSet; group: deck.group; key: "beats_set_bpm" }
     Mixxx.ControlProxy { id: bpmHalve; group: deck.group; key: "beats_set_halve" }
     Mixxx.ControlProxy { id: bpmDouble; group: deck.group; key: "beats_set_double" }
     Mixxx.ControlProxy { id: gridUndo; group: deck.group; key: "beats_undo_adjustment" }
@@ -727,6 +729,14 @@ Item {
                 color: "#a6a6b0"
                 font.pixelSize: Math.round(deck.f * 0.75)
                 text: deck.loaded && bpmControl.value > 0 ? bpmControl.value.toFixed(2) + " BPM" : ""
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(deck.u * 0.2)
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: parent.text !== ""
+                    onClicked: bpmPopup.openFor(parent)
+                }
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -1245,6 +1255,16 @@ Item {
                     onPressed: deck.tap(gridHere)
                 }
                 DeckButton {
+                    id: bpmButton
+
+                    text: "SET BPM"
+                    tip: "Type in the BPM; the first beat stays where it is"
+                    onReleased: {
+                        if (deck.loaded)
+                            bpmPopup.openFor(bpmButton);
+                    }
+                }
+                DeckButton {
                     text: "BPM ½"
                     onPressed: deck.tap(bpmHalve)
                 }
@@ -1490,6 +1510,23 @@ Item {
                         font.weight: Font.DemiBold
                         text: deck.loaded && bpmControl.value > 0 ? bpmControl.value.toFixed(2) : "–"
                     }
+                    // A tap: type the BPM in.
+                    DJ.PlayerIcon {
+                        anchors.right: parent.right
+                        anchors.rightMargin: Math.round(deck.u * 0.2)
+                        anchors.top: parent.top
+                        anchors.topMargin: Math.round(deck.u * 0.2)
+                        color: deck.player.accent
+                        height: Math.round(deck.u * 0.65)
+                        name: "edit"
+                        visible: deck.loaded
+                        width: height
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: deck.loaded
+                        onClicked: bpmPopup.openFor(parent)
+                    }
                 }
                 DeckButton {
                     height: deck.rowH
@@ -1678,6 +1715,100 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     onClicked: deck.phonePage = pageTab.modelData.id
+                }
+            }
+        }
+    }
+
+    // ---- the BPM of the beat grid, typed in ----
+    Popup {
+        id: bpmPopup
+
+        readonly property real pf: deck.phone ? 1.5 : 1
+        readonly property real entered: Number(bpmField.text.trim().replace(",", "."))
+        readonly property bool valid: bpmField.text.trim() !== "" && entered >= 30 && entered <= 300
+
+        function openFor(item) {
+            bpmField.text = bpmControl.value > 0 ? bpmControl.value.toFixed(2) : "";
+            const point = item.mapToItem(deck, 0, item.height);
+            bpmPopup.x = deck.phone ? Math.round((deck.width - bpmPopup.implicitWidth) / 2)
+                                    : Math.max(0, Math.min(point.x, deck.width - bpmPopup.implicitWidth));
+            // Phone: high enough for the keyboard below it.
+            bpmPopup.y = deck.phone ? Math.round(deck.height * 0.12) : point.y + Math.round(deck.u * 0.2);
+            bpmPopup.open();
+            bpmField.forceActiveFocus();
+            bpmField.selectAll();
+        }
+        function accept() {
+            if (!bpmPopup.valid)
+                return;
+            if (Math.abs(bpmPopup.entered - bpmControl.value) >= 0.005) {
+                bpmSet.value = bpmPopup.entered;
+                bpmSet.value = 0;
+            }
+            bpmPopup.close();
+        }
+
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        dim: false
+        focus: true
+        modal: true
+        padding: Math.round(deck.u * (deck.phone ? 0.8 : 0.5))
+
+        background: Rectangle {
+            border.color: "#3a3a44"
+            border.width: 1
+            color: "#1c1c22"
+            radius: Math.round(deck.u * 0.3)
+        }
+
+        Column {
+            spacing: Math.round(deck.u * 0.4 * bpmPopup.pf)
+
+            Text {
+                color: "#8a8a96"
+                font.letterSpacing: 1
+                font.pixelSize: Math.round(deck.f * 0.5 * bpmPopup.pf)
+                text: "BPM  (30 – 300)"
+            }
+            TextField {
+                id: bpmField
+
+                color: bpmPopup.valid || text.trim() === "" ? "#ffffff" : "#ff8a94"
+                font.pixelSize: Math.round(deck.f * 0.9 * bpmPopup.pf)
+                horizontalAlignment: TextInput.AlignHCenter
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                maximumLength: 7
+                selectByMouse: true
+                width: Math.round(deck.u * 7.5 * bpmPopup.pf)
+
+                background: Rectangle {
+                    border.color: bpmField.activeFocus ? deck.player.accent : "#3a3a44"
+                    border.width: 1
+                    color: "#0d0d10"
+                    radius: Math.round(deck.u * 0.25)
+                }
+                validator: RegularExpressionValidator {
+                    regularExpression: /[0-9]{0,3}([.,][0-9]{0,3})?/
+                }
+
+                onAccepted: bpmPopup.accept()
+            }
+            Row {
+                spacing: Math.round(deck.u * 0.25 * bpmPopup.pf)
+
+                DeckButton {
+                    always: true
+                    text: "CANCEL"
+                    width: Math.round((bpmField.width - parent.spacing) / 2)
+                    onReleased: bpmPopup.close()
+                }
+                DeckButton {
+                    always: true
+                    lit: bpmPopup.valid
+                    text: "SET"
+                    width: Math.round((bpmField.width - parent.spacing) / 2)
+                    onReleased: bpmPopup.accept()
                 }
             }
         }

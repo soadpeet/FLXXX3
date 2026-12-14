@@ -311,6 +311,13 @@ Item {
     Mixxx.ControlProxy { id: masterLoaded4; group: "[Channel4]"; key: "track_loaded"; onValueChanged: value => value > 0 ? root.masterTrackLoaded(4) : root.masterTrackEjected(4) }
     // The output level that reaches the controller is fixed at 0 dB (master gain 1).
     Mixxx.ControlProxy { id: masterGainProxy; group: "[Master]"; key: "gain" }
+    // Phone as a music player without a mixer: as loud as other players (EnginePregain).
+    Mixxx.ControlProxy { id: playerLevelProxy; group: "[ReplayGain]"; key: "PlayerLevel" }
+    Binding {
+        property: "value"
+        target: playerLevelProxy
+        value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected ? 1 : 0
+    }
     Mixxx.ControlProxy { id: colorFxStart; group: "[AndroidDJ]"; key: "color_fx" }
     Mixxx.ControlProxy { id: colorFxOnStart; group: "[AndroidDJ]"; key: "color_fx_on" }
     Mixxx.ControlProxy { id: eqModeProxy; group: "[AndroidDJ]"; key: "eq_mode" }

@@ -21,6 +21,7 @@ const CSAMPLE_GAIN kSpeedOneDiv = std::log10((1 * kSpeedGainMultiplier) + 1);
 ControlPotmeter* EnginePregain::s_pReplayGainBoost = nullptr;
 ControlPotmeter* EnginePregain::s_pDefaultBoost = nullptr;
 ControlObject* EnginePregain::s_pEnableReplayGain = nullptr;
+ControlObject* EnginePregain::s_pPlayerLevel = nullptr;
 
 EnginePregain::EnginePregain(const QString& group)
         : m_dSpeed(0.0),
@@ -28,10 +29,13 @@ EnginePregain::EnginePregain(const QString& group)
           m_dNonScratchSpeed(1.0),
           m_scratching(false),
           m_fPrevGain(1.0),
+          m_prevLevelGain(1.0),
           m_bSmoothFade(false) {
     m_pPotmeterPregain = new ControlAudioTaperPot(ConfigKey(group, "pregain"), -12, 12, 0.5);
     //Replay Gain things
     m_pCOReplayGain = new ControlObject(ConfigKey(group, "replaygain"));
+    // The loudest sample of the track (0: not known).
+    m_pCOReplayGainPeak = new ControlObject(ConfigKey(group, "replaygain_peak"));
     m_pTotalGain = new ControlObject(ConfigKey(group, "total_gain"));
     m_pPassthroughEnabled = ControlObject::getControl(ConfigKey(group, "passthrough"));
 
@@ -39,16 +43,20 @@ EnginePregain::EnginePregain(const QString& group)
         s_pReplayGainBoost = new ControlAudioTaperPot(ConfigKey("[ReplayGain]", "ReplayGainBoost"), -12, 12, 0.5);
         s_pDefaultBoost = new ControlAudioTaperPot(ConfigKey("[ReplayGain]", "DefaultBoost"), -12, 12, 0.5);
         s_pEnableReplayGain = new ControlObject(ConfigKey("[ReplayGain]", "ReplayGainEnabled"));
+        s_pPlayerLevel = new ControlObject(ConfigKey("[ReplayGain]", "PlayerLevel"));
     }
 }
 
 EnginePregain::~EnginePregain() {
     delete m_pPotmeterPregain;
     delete m_pCOReplayGain;
+    delete m_pCOReplayGainPeak;
     delete m_pTotalGain;
 
     delete s_pEnableReplayGain;
     s_pEnableReplayGain = nullptr;
+    delete s_pPlayerLevel;
+    s_pPlayerLevel = nullptr;
     delete s_pReplayGainBoost;
     s_pReplayGainBoost = nullptr;
     delete s_pDefaultBoost;
@@ -120,7 +128,7 @@ void EnginePregain::process(CSAMPLE* pInOut, const std::size_t bufferSize) {
             if (seconds < kFadeSeconds && m_dSpeed != 0.0 && m_dOldSpeed != 0.0) {
                 // Fade smoothly if not stopped, stopping or starting
                 const float fadeFrac = seconds / kFadeSeconds;
-                fReplayGainCorrection = m_fPrevGain * (1.0f - fadeFrac) +
+                fReplayGainCorrection = m_fPrevGain / m_prevLevelGain * (1.0f - fadeFrac) +
                         fadeFrac * fullReplayGainBoost;
             } else {
                 m_bSmoothFade = false;
@@ -139,6 +147,23 @@ void EnginePregain::process(CSAMPLE* pInOut, const std::size_t bufferSize) {
             math_clamp(fReplayGainCorrection, 0.0f, 10.0f);
 
     m_pTotalGain->set(totalGain);
+
+    // Without a mixer (music player on the phone) nobody needs the 6 dB of room that the trims
+    // and faders of the DJ view have: the track plays at the level of other music players.
+    // With AUTO GAIN: about -5 LUFS (a loud club track), a quieter track up to its loudest
+    // sample (no clipping).
+    CSAMPLE_GAIN levelGain = 1;
+    if (s_pPlayerLevel->toBool() && !m_pPassthroughEnabled->toBool()) {
+        levelGain = 1.0f / kReferenceGain;
+        if (s_pEnableReplayGain->toBool() && fReplayGain > 0) {
+            const auto peak = static_cast<CSAMPLE_GAIN>(m_pCOReplayGainPeak->get());
+            const CSAMPLE_GAIN loudest = fReplayGain * (peak > 0.01f ? peak : 1.0f);
+            levelGain = math_clamp(
+                    1.0f / loudest, 1.0f, static_cast<CSAMPLE_GAIN>(db2ratio(9.0)));
+        }
+    }
+    m_prevLevelGain = levelGain;
+    totalGain *= levelGain;
 
     // Vinylsoundemu:
     // Apply Gain change depending on the speed.

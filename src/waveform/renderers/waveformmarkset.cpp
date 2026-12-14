@@ -1,6 +1,7 @@
 #include "waveformmarkset.h"
 
 #include <QtDebug>
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <set>
@@ -168,6 +169,15 @@ void WaveformMarkSet::update() {
         }
         pMark->setLevel(levels[pMark->m_align]++);
     }
+#ifdef FLXXX3
+    // Drawn in this order: the hot cues (slots 0 to 15) always over the memory cues (16 and up)
+    // and all other marks, also where they are only almost at the same place.
+    std::stable_partition(m_marksToRender.begin(),
+            m_marksToRender.end(),
+            [](const WaveformMarkPointer& pMark) {
+                return pMark->getHotCue() < 0 || pMark->getHotCue() >= 16;
+            });
+#endif
 }
 
 WaveformMarkPointer WaveformMarkSet::findHoveredMark(

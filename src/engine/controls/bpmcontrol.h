@@ -103,6 +103,7 @@ class BpmControl : public EngineControl {
 
   private slots:
     void slotAdjustBeatsFaster(double);
+    void slotBeatsSetBpm(double bpm);
     void slotAdjustBeatsSlower(double);
     void slotTranslateBeatsEarlier(double);
     void slotTranslateBeatsLater(double);
@@ -157,6 +158,8 @@ class BpmControl : public EngineControl {
     std::unique_ptr<ControlPushButton> m_pTranslateBeatsHalf;
     std::unique_ptr<ControlEncoder> m_pTranslateBeatsMove;
     std::unique_ptr<ControlPushButton> m_pBeatsUndo;
+    // FLXXX3: the BPM of the beat grid, typed in by hand.
+    std::unique_ptr<ControlObject> m_pBeatsSetBpm;
     std::unique_ptr<ControlObject> m_pBeatsUndoPossible;
 
     std::unique_ptr<ControlPushButton> m_pBeatsHalve;

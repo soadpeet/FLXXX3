@@ -40,6 +40,10 @@ class EnginePregain : public EngineObject {
     static ControlPotmeter* s_pReplayGainBoost;
     static ControlPotmeter* s_pDefaultBoost;
     static ControlObject* s_pEnableReplayGain;
+    // FLXXX3: the phone as a music player without a mixer (see process()).
+    static ControlObject* s_pPlayerLevel;
+    ControlObject* m_pCOReplayGainPeak;
+    CSAMPLE_GAIN m_prevLevelGain;
     bool m_bSmoothFade;
     PerformanceTimer m_timer;
 };
