@@ -8,6 +8,7 @@
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 #include "preferences/usersettings.h"
 
@@ -73,11 +74,24 @@ class QmlTrackNotesProxy : public QObject {
     /// `fields` (with the value before the first change in `baseFields`); the value it had
     /// before removes the change again.
     Q_INVOKABLE void setField(const QVariantMap& track, const QString& name, const QString& value);
+    /// Sync: the hot cues and memory cues of a track were changed on this phone (`value`, as
+    /// RekordboxFeature::cuesToText()); `base`: those it had from the computer.
+    void setCues(const QVariantMap& track, const QString& value, const QString& base);
+    /// Called after resolveConflict() for "cues" with the two values.
+    static void setCueConflictHandler(std::function<void(const QString& key,
+                    bool keepPhone,
+                    const QString& phone,
+                    const QString& pc)> handler) {
+        s_cueConflictHandler = std::move(handler);
+    }
+    /// They are not on the computer yet (also: a conflict is open).
+    bool cuesPending(const QString& url) const;
     /// All notes that were not synchronised yet (for the synchronisation with the computer).
     Q_INVOKABLE QVariantList pendingNotes() const;
 
     // ---- Synchronisation with the computer (QmlPcSyncProxy) ----
-    // The values of a note by name: "rating", "comment", "title", "artist", "album", "genre".
+    // The values of a note by name: "rating", "comment", "title", "artist", "album", "genre",
+    // "cues".
     /// What the note changed: field -> {value, base} (only fields that differ from the base).
     static QVariantMap changedFields(const QVariantMap& note);
     /// The PC answered a sent note (`modified`: the time of the note when it was sent; a note
@@ -133,6 +147,8 @@ class QmlTrackNotesProxy : public QObject {
 
     static inline UserSettingsPointer s_pConfig;
     static inline QmlTrackNotesProxy* s_pInstance = nullptr;
+    static inline std::function<void(const QString&, bool, const QString&, const QString&)>
+            s_cueConflictHandler;
     QHash<QString, QVariantMap> m_notes;
     int m_revision = 0;
     bool m_loaded = false;

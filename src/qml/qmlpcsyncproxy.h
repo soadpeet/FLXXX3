@@ -13,8 +13,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <memory>
+#include <optional>
 
 #include "preferences/usersettings.h"
+#include "track/track_decl.h"
 
 class QNetworkAccessManager;
 class QTcpServer;
@@ -438,6 +440,29 @@ class QmlPcSyncProxy : public QObject {
     // Computer: cues changed on a deck (rekordbox kinds) and stars / comments given in the
     // player of the computer: into flxxx3.db and onto the change list for rekordbox.
     void deckCuesChanged(const QString& location, const QJsonArray& cues);
+    // Computer: the cues of every track, into the library a phone gets.
+    void addCuesForPhone(QJsonObject* pLibrary);
+    // Computer: new cues of a rekordbox track into flxxx3.db and (waiting) for rekordbox.
+    bool keepCues(const QString& id, const QJsonArray& cues, const QString& origin);
+    // Computer: cues from a phone. Accepted, "busy" (the track plays), or the cues of the
+    // computer in `pConflict` (changed there since).
+    enum class CuesResult { Taken, Same, Conflict, Busy, Unknown };
+    CuesResult takePhoneCues(
+            const QString& id, const QJsonObject& field, QString* pConflict);
+    // Phone: the cues of the computer (by file) and what is on the tracks of this phone.
+    struct SyncedCues {
+        QString id;
+        QString text; // RekordboxFeature::cuesToText()
+        double leadMs = 0.0;
+    };
+    void installCueLookup();
+    void trackLoadedOnPhone(const TrackPointer& pTrack);
+    void compareCues(const TrackPointer& pTrack);
+    void comparePlayerCues();
+    void compareStoredCues();
+    void noteCueEdits();
+    std::optional<QString> appliedCues(const QString& id) const;
+    void setAppliedCues(const QString& id, const QString& text);
     void takePlayerNotes();
     bool m_playerNotesConnected = false;
     bool usesMasterDb() const;
@@ -521,6 +546,11 @@ class QmlPcSyncProxy : public QObject {
     bool m_syncAfterSend = false;         // phone: sync() waits for the changes to go out
     bool m_notesSent = false;             // phone: the notes of this sync went out already
     bool m_gridsSent = false;             // phone: the beat grids too
+    QHash<QString, SyncedCues> m_cueLookup;        // phone: file key -> cues of the computer
+    QHash<QString, QPair<QString, QString>> m_cueEdits; // phone: file -> cues, cues before
+    QTimer* m_pCueTimer = nullptr;
+    bool m_puttingCues = false;                    // phone: not a change by the user
+    bool m_cueNotesSent = false;                   // phone: the stored cues of this sync too
     bool m_gridsSending = false;          // phone
     qint64 m_gridRetryAt = 0;             // phone: the computer could not take one: not at once again
     bool m_syncAfterGrids = false;        // phone: sync() waits for the beat grids to go out

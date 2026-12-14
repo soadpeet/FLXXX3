@@ -67,10 +67,10 @@ Item {
     // Phone: the buttons in two pages (cues and loops / beat grid).
     property string phonePage: "cues"
     // Half of the free room goes to the waveform, the other half makes the buttons bigger and
-    // spreads them (19.5 u: height of the cues page at scale 1).
+    // spreads them (17 u: height of the cues page at scale 1).
     readonly property real phoneFree: height - header.height - overviewRow.height - phoneTime.height
-            - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6) - u * 19.5
-    readonly property real pscale: phone ? Math.max(1, Math.min(1.9, 1 + phoneFree * 0.5 / (u * 19.5))) : 1
+            - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6) - u * 17
+    readonly property real pscale: phone ? Math.max(1, Math.min(1.9, 1 + phoneFree * 0.5 / (u * 17))) : 1
     readonly property real rowH: Math.round(u * 2.4 * pscale)
     property string phoneTab: "TRANSPORT"
     function groupShown(name) {
@@ -166,7 +166,7 @@ Item {
             return "";
         if (!deck.twoDecks)
             return deck.group;
-        return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : (y < cueBand.y ? "[Channel2]" : "");
+        return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : (y < lanes.y + lanes.height ? "[Channel2]" : "");
     }
 
     implicitHeight: buttonRow.y + buttonRow.height + Math.round(u * 0.3)
@@ -408,7 +408,7 @@ Item {
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: cue.isSet ? cue.color : "transparent"
-                height: Math.round(cell.height * 0.5)
+                height: Math.round(Math.min(cell.height * 0.5, cell.width * 0.65))
                 radius: Math.round(deck.u * 0.15)
                 width: Math.round(height * 1.15)
 
@@ -426,8 +426,8 @@ Item {
                 elide: Text.ElideRight
                 font.pixelSize: Math.round(deck.f * 0.45)
                 horizontalAlignment: Text.AlignHCenter
+                // (Also without a name: the letters stay in one line.)
                 text: cell.name
-                visible: cell.name !== ""
                 width: cell.width - Math.round(deck.u * 0.4)
             }
         }
@@ -496,7 +496,7 @@ Item {
                 }
             }
         }
-        // Colour and name of the hot cue.
+        // Colour and name of the hot cue (phone: a long press on the pad).
         Rectangle {
             anchors.margins: Math.round(deck.u * 0.2)
             anchors.right: parent.right
@@ -506,7 +506,7 @@ Item {
             color: cue.color
             height: width
             radius: Math.round(width * 0.25)
-            visible: cue.isSet
+            visible: cue.isSet && !deck.phone
             width: Math.round(Math.min(cell.height * 0.45, deck.u * 0.7))
 
             MouseArea {
@@ -805,17 +805,16 @@ Item {
 
         visible: !deck.collapsed && !deck.phone
 
-        // Phone: below the small waveform; computer: right below the moving waveform.
+        // Below the small waveform (phone: in phonePanel).
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: lanes.bottom
+        anchors.top: overviewRow.bottom
         anchors.topMargin: 2
 
-        // Phone: two rows of four, big enough for a finger.
-        readonly property int columns: deck.phone ? 4 : 8
-        readonly property real cellHeight: Math.round(deck.u * (deck.phone ? 3.0 : 1.25))
+        readonly property int columns: 8
+        readonly property real cellHeight: Math.round(deck.u * 1.25)
 
-        height: deck.phone ? cellHeight * 2 + 2 : cellHeight
+        height: cellHeight
         spacing: 2
 
         Repeater {
@@ -865,7 +864,7 @@ Item {
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: deck.phone ? header.bottom : cueBand.bottom
+        anchors.top: deck.phone ? header.bottom : lanes.bottom
         anchors.topMargin: 2
         height: Math.round(deck.u * (deck.twoDecks ? 1.5 : (deck.phone ? 2.6 : 1.9)))
         spacing: 2
@@ -1019,7 +1018,7 @@ Item {
             leftMargin: Math.round(deck.u * 0.8)
             right: parent.right
             rightMargin: Math.round(deck.u * 0.8)
-            top: overviewRow.bottom
+            top: cueBand.bottom
             topMargin: Math.round(deck.u * 0.3)
         }
 
@@ -1357,17 +1356,20 @@ Item {
             PhoneLabel {
                 text: "HOT CUES"
             }
-            Grid {
-                columns: 4
-                spacing: Math.round(deck.u * 0.25)
+            // All eight next to each other.
+            Row {
+                id: phoneCues
+
+                spacing: Math.round(deck.u * 0.15)
+                width: parent.width
 
                 Repeater {
                     model: 8
 
                     CueCell {
                         cellGroup: deck.group
-                        height: Math.round(deck.u * 2.5 * deck.pscale)
-                        width: phonePanel.bw
+                        height: Math.round(deck.u * 2.8 * deck.pscale)
+                        width: (phoneCues.width - phoneCues.spacing * 7) / 8
                     }
                 }
             }

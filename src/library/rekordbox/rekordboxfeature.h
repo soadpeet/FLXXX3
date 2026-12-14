@@ -156,6 +156,32 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
             const QSqlDatabase& database,
             const UserSettingsPointer& pConfig,
             QString* pStamp);
+    // ---- FLXXX3 sync: hot cues and memory cues (times as rekordbox on the computer has them) ----
+    /// The cues as one text (sorted, no cues: empty) and back. Equal: a few ms do not count.
+    static QString cuesToText(QList<LocalCue> cues);
+    static QList<LocalCue> cuesFromText(const QString& text);
+    static bool sameCues(const QList<LocalCue>& a, const QList<LocalCue>& b);
+    /// More memory cues than FLXXX3 shows: they are never sent back (would drop the rest).
+    static bool tooManyMemoryCues(const QList<LocalCue>& cues);
+    /// Computer: how much later its times for this file are than the music (ms).
+    static double cueLeadMs(const QString& location);
+    /// Computer: the cues of a track of rekordbox (by its id there) as FLXXX3 has them now;
+    /// nothing: not such a track. And new ones for it (from the phone).
+    static std::optional<QList<LocalCue>> localCues(const QString& contentId);
+    static QHash<QString, LocalTrack> localTracks();
+    static void setLocalCues(const QString& contentId, const QList<LocalCue>& cues);
+    /// The cues on a track. `leadMs`: from cueLeadMs() of the computer (phone), nothing: this
+    /// is the computer. `known`: cues that were put on the track before, their exact times are
+    /// given back for those that did not move.
+    static QList<LocalCue> trackCues(const TrackPointer& pTrack,
+            std::optional<double> leadMs,
+            const QList<LocalCue>& known = {});
+    /// Replaces all hot cues and memory cues of a track. False: not possible (sample rate).
+    static bool setTrackCues(const TrackPointer& pTrack,
+            std::optional<double> leadMs,
+            const QList<LocalCue>& cues);
+    /// Phone: called with every track that is loaded into a player (before it is loaded).
+    static void setTrackLoadHandler(std::function<void(const TrackPointer&)> handler);
     /// FLXXX3 sync, phone: file location -> where the waveforms of rekordbox taken over from
     /// the computer lie (path without extension; empty: none).
     static void setSyncedWaveformLookup(std::function<QString(const QString&)> lookup);

@@ -257,11 +257,53 @@ void QmlTrackNotesProxy::setField(
     storeNote(track, note);
 }
 
+void QmlTrackNotesProxy::setCues(
+        const QVariantMap& track, const QString& value, const QString& base) {
+    const QString name = QStringLiteral("cues");
+    const QString key = keyOf(track.value(QStringLiteral("url")).toString());
+    if (key.isEmpty() || (value == base && !m_notes.contains(key))) {
+        return;
+    }
+    QVariantMap note = startNote(track);
+    QVariantMap fields = note.value(QStringLiteral("fields")).toMap();
+    QVariantMap baseFields = note.value(QStringLiteral("baseFields")).toMap();
+    if (fields.contains(name) ? fields.value(name).toString() == value &&
+                        baseFields.value(name).toString() == base
+                              : value == base) {
+        return; // nothing new
+    }
+    if (value == base) {
+        fields.remove(name);
+        baseFields.remove(name);
+        QVariantMap open = note.value(QStringLiteral("conflicts")).toMap();
+        open.remove(name);
+        if (open.isEmpty()) {
+            note.remove(QStringLiteral("conflicts"));
+        } else {
+            note.insert(QStringLiteral("conflicts"), open);
+        }
+    } else {
+        fields.insert(name, value);
+        baseFields.insert(name, base);
+    }
+    note.insert(QStringLiteral("fields"), fields);
+    note.insert(QStringLiteral("baseFields"), baseFields);
+    storeNote(track, note);
+}
+
+bool QmlTrackNotesProxy::cuesPending(const QString& url) const {
+    const QString name = QStringLiteral("cues");
+    const QVariantMap note = m_notes.value(keyOf(url));
+    return note.value(QStringLiteral("conflicts")).toMap().contains(name) ||
+            changedFields(note).contains(name);
+}
+
 namespace {
 const QStringList kTextFields = {QStringLiteral("title"),
         QStringLiteral("artist"),
         QStringLiteral("album"),
-        QStringLiteral("genre")};
+        QStringLiteral("genre"),
+        QStringLiteral("cues")};
 
 QVariant valueOf(const QVariantMap& note, const QString& field, bool base) {
     if (field == QLatin1String("rating")) {
@@ -426,6 +468,7 @@ void QmlTrackNotesProxy::resolveConflict(const QString& key, const QString& fiel
         return;
     }
     const QVariant pc = open.take(field);
+    const QVariant phone = valueOf(note, field, false);
     if (keepPhone) {
         // The PC value is the new starting point: the phone's value replaces it (also when it
         // empties the value: confirmed).
@@ -446,6 +489,9 @@ void QmlTrackNotesProxy::resolveConflict(const QString& key, const QString& fiel
     save();
     ++m_revision;
     emit changed();
+    if (field == QLatin1String("cues") && s_cueConflictHandler) {
+        s_cueConflictHandler(key, keepPhone, phone.toString(), pc.toString());
+    }
 }
 
 QVariantList QmlTrackNotesProxy::pendingNotes() const {

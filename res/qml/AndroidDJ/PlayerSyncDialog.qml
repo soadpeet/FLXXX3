@@ -45,6 +45,7 @@ Popup {
 
         property bool main: false
         property bool active: true
+        property int lines: 1
         property alias text: wideText.text
         signal clicked
 
@@ -59,8 +60,13 @@ Popup {
 
             anchors.centerIn: parent
             color: wide.main ? "#111111" : "#ffffff"
+            elide: Text.ElideRight
             font.pixelSize: Math.round(dialog.f * 0.95)
             font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            maximumLineCount: wide.lines
+            width: Math.min(implicitWidth, wide.width - Math.round(dialog.u * 1.2))
+            wrapMode: wide.lines > 1 ? Text.Wrap : Text.NoWrap
         }
         MouseArea {
             id: wideArea
@@ -425,7 +431,28 @@ Popup {
 
                 readonly property var items: Mixxx.TrackNotes.revision >= 0 ? Mixxx.TrackNotes.conflicts() : []
 
-                function shown(field, value) {
+                // Cues ([[kind, in, out, comment, colour], ...]): the pads, with the time where
+                // the other side has none or another one there.
+                function cuesShown(value, other) {
+                    const mine = value ? JSON.parse(value) : [];
+                    const theirs = other ? JSON.parse(other) : [];
+                    const pads = mine.filter(c => c[0] > 0).map(c => {
+                        const s = c[1] / 1000;
+                        const same = theirs.some(o => o[0] === c[0] && Math.abs(o[1] - c[1]) <= 2);
+                        const time = Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60).toFixed(1);
+                        return "ABC DEFGHIJ".charAt(c[0] - 1) + (same ? "" : " " + time);
+                    });
+                    const memory = mine.filter(c => c[0] === 0).length;
+                    const parts = [];
+                    if (pads.length > 0)
+                        parts.push("hot cue " + pads.join(", "));
+                    if (memory > 0)
+                        parts.push(memory + " memory");
+                    return parts.length > 0 ? parts.join(" + ") : "no cues";
+                }
+                function shown(field, value, other) {
+                    if (field === "cues")
+                        return cuesShown(value, other);
                     if (field === "rating")
                         return value > 0 ? value + " ★" : "no stars";
                     const text = String(value === undefined || value === null ? "" : value);
@@ -478,14 +505,16 @@ Popup {
                                 width: parent.width
 
                                 WideButton {
-                                    height: Math.round(dialog.u * 2.4)
-                                    text: "Phone: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.phone)
+                                    height: Math.round(dialog.u * (lines > 1 ? 4.4 : 2.4))
+                                    lines: conflictRow.modelData.field === "cues" ? 3 : 1
+                                    text: "Phone: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.phone, conflictRow.modelData.pc)
                                     width: (parent.width - parent.spacing) / 2
                                     onClicked: Mixxx.TrackNotes.resolveConflict(conflictRow.modelData.key, conflictRow.modelData.field, true)
                                 }
                                 WideButton {
-                                    height: Math.round(dialog.u * 2.4)
-                                    text: "PC: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.pc)
+                                    height: Math.round(dialog.u * (lines > 1 ? 4.4 : 2.4))
+                                    lines: conflictRow.modelData.field === "cues" ? 3 : 1
+                                    text: "PC: " + conflictBox.shown(conflictRow.modelData.field, conflictRow.modelData.pc, conflictRow.modelData.phone)
                                     width: (parent.width - parent.spacing) / 2
                                     onClicked: Mixxx.TrackNotes.resolveConflict(conflictRow.modelData.key, conflictRow.modelData.field, false)
                                 }
@@ -503,7 +532,7 @@ Popup {
             }
             // Phone: changes not yet on the PC.
             Hint {
-                text: Mixxx.TrackNotes.pendingCount === 1 ? "1 track with stars / comments to send" : Mixxx.TrackNotes.pendingCount + " tracks with stars / comments to send"
+                text: Mixxx.TrackNotes.pendingCount === 1 ? "1 track with stars / comments / cues to send" : Mixxx.TrackNotes.pendingCount + " tracks with stars / comments / cues to send"
                 visible: !dialog.isServer && dialog.phase === "connected" && Mixxx.TrackNotes.pendingCount > 0
             }
             // Computer: what the phone gets.
