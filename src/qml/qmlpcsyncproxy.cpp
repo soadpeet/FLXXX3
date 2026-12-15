@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -309,6 +310,15 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
                 setConnectState(QStringLiteral("failed"));
             }
         });
+        // To the background (Android may end the app there): note what was just set.
+        connect(qGuiApp,
+                &QGuiApplication::applicationStateChanged,
+                this,
+                [this](Qt::ApplicationState state) {
+                    if (state != Qt::ApplicationActive) {
+                        noteCueEdits();
+                    }
+                });
         // Files may have been added or moved since the last sync: find the tracks again
         // once the library is up.
         QTimer::singleShot(15000, this, &QmlPcSyncProxy::rematch);
@@ -1723,6 +1733,8 @@ void QmlPcSyncProxy::sync() {
 }
 
 namespace {
+QHash<QString, TrackPointer> tracksInPlayers(bool playing); // below
+
 // The files of a track in waveformDir() (ids of tracks that are not in rekordbox: "fx:12").
 QString waveformName(const QString& id) {
     return QString(id).replace(QLatin1Char(':'), QLatin1Char('_'));
@@ -1742,6 +1754,26 @@ void QmlPcSyncProxy::loadWaveformStamps() {
         return;
     }
     m_waveformStampsLoaded = true;
+    const QDir dir(waveformDir());
+    // Once: grids of rekordbox that were taken over but got lost again before the track was
+    // saved (until 0.1.3) are read anew at the next load.
+    const QString renewed = dir.filePath(QStringLiteral("grids.renewed"));
+    if (!serverAvailable() && !QFileInfo::exists(renewed)) {
+        const QStringList grids = dir.entryList({QStringLiteral("*.DAT")}, QDir::Files);
+        for (const QString& grid : grids) {
+            const QString base = dir.filePath(QFileInfo(grid).completeBaseName());
+            if (!QFileInfo::exists(base + QStringLiteral(".OWN"))) {
+                QFile marker(base + QStringLiteral(".rbnew"));
+                if (!marker.open(QIODevice::WriteOnly)) {
+                    kLogger.warning() << "beat grid not marked:" << marker.errorString();
+                }
+            }
+        }
+        QFile marker(renewed);
+        if (!marker.open(QIODevice::WriteOnly)) {
+            kLogger.warning() << "not marked:" << marker.errorString();
+        }
+    }
     const QJsonObject stamps = readJsonFile(waveformDir() + QStringLiteral("/stamps.json"));
     for (auto it = stamps.constBegin(); it != stamps.constEnd(); ++it) {
         m_waveformStamps.insert(it.key(), it.value().toString());
@@ -1777,6 +1809,13 @@ void QmlPcSyncProxy::installWaveformLookup() {
     RekordboxFeature::setSyncedWaveformLookup([byPath](const QString& location) {
         return byPath.value(RekordboxFeature::localKey(location));
     });
+    // Loaded before its analysis came: not only at the next load.
+    const QHash<QString, TrackPointer> loaded = tracksInPlayers(false);
+    for (const TrackPointer& pTrack : loaded) {
+        if (!pTrack->getBeats() || !pTrack->getWaveform()) {
+            RekordboxFeature::importDataForTrack(pTrack);
+        }
+    }
     // The small waveforms in the list: with the new ones.
     RekordboxFeature::forgetOwnPreviews();
     QTimer::singleShot(0, this, [this]() { emit listCuesChanged(QString()); });
@@ -1902,6 +1941,16 @@ void QmlPcSyncProxy::fetchWaveforms() {
                 }
             } else {
                 QFile::remove(base + QStringLiteral(".rbnew"));
+                QFile oldOwn(base + QStringLiteral(".OWN"));
+                const QByteArray before =
+                        oldOwn.open(QIODevice::ReadOnly) ? oldOwn.readAll() : QByteArray();
+                oldOwn.close();
+                QByteArray head;
+                QDataStream headStream(&head, QIODevice::WriteOnly);
+                headStream << ownVersion << ownGrid;
+                if (!before.startsWith(head)) {
+                    QFile::remove(base + QStringLiteral(".MOVED")); // a new one
+                }
                 QSaveFile own(base + QStringLiteral(".OWN"));
                 if (own.open(QIODevice::WriteOnly)) {
                     QDataStream out(&own);
@@ -2514,8 +2563,48 @@ QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
     const QString key = RekordboxFeature::localKey(location);
     const auto local = RekordboxFeature::localTracks();
     const auto known = local.constFind(key);
+    const QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    const bool noted = pNotes && pNotes->cuesPending(url);
+    // The library of FLXXX3 (samples, two per frame).
+    auto addStored = [&]() {
+        Library* pLibrary = QmlLibraryProxy::get();
+        if (!pLibrary || !pLibrary->trackCollectionManager()) {
+            return;
+        }
+        QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
+        query.prepare(QStringLiteral(
+                "SELECT cues.hotcue, cues.position, cues.length, cues.color, library.samplerate "
+                "FROM cues JOIN library ON cues.track_id = library.id "
+                "JOIN track_locations ON library.location = track_locations.id "
+                "WHERE track_locations.location = :l AND cues.type IN (1, 4) "
+                "AND cues.hotcue >= 0 AND cues.position >= 0"));
+        query.bindValue(QStringLiteral(":l"), location);
+        if (!query.exec()) {
+            return;
+        }
+        while (query.next()) {
+            const double rate = query.value(4).toDouble() * 2;
+            if (rate > 0) {
+                const double from = query.value(1).toDouble() / rate;
+                add(query.value(0).toInt(),
+                        from,
+                        from + query.value(2).toDouble() / rate,
+                        mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
+                                query.value(3).toLongLong() & 0xffffff)));
+            }
+        }
+    };
+    if (known == local.constEnd() && !noted && m_cueLookup.contains(key)) {
+        // Phone: the track already has the cues of the computer, so what is stored here counts
+        // (also cues set here that were not noted, because the app was ended right after).
+        const SyncedCues& synced = m_cueLookup[key];
+        if (appliedCues(synced.id).value_or(QString()) == synced.text) {
+            addStored();
+        }
+    }
     if (const TrackPointer pLoaded = tracksInPlayers(false).value(key)) {
         // On a deck: as they are there.
+        cues.clear();
         const double rate = pLoaded->getSampleRate();
         const QList<CuePointer> loaded = pLoaded->getCuePoints();
         for (const CuePointer& pCue : loaded) {
@@ -2530,6 +2619,8 @@ QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
                     from + pCue->getLengthFrames() / rate,
                     pCue->getColor());
         }
+    } else if (!cues.isEmpty()) {
+        // (stored ones, above)
     } else if (known != local.constEnd() || m_cueLookup.contains(key)) {
         QList<RekordboxFeature::LocalCue> list;
         if (known != local.constEnd()) {
@@ -2537,8 +2628,7 @@ QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
         } else {
             // Phone: those of the computer, or changed here and not on the computer yet.
             QString text = m_cueLookup.value(key).text;
-            const QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
-            if (pNotes && pNotes->cuesPending(url)) {
+            if (noted) {
                 text = pNotes->note(url)
                                .value(QStringLiteral("fields"))
                                .toMap()
@@ -2557,30 +2647,9 @@ QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
                     mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
                             cue.kind != 0 && color.isValid() ? color.toInt() : 0xff8c00)));
         }
-    } else if (Library* pLibrary = QmlLibraryProxy::get()) {
+    } else {
         // Not in rekordbox: the library of FLXXX3.
-        QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
-        query.prepare(QStringLiteral(
-                "SELECT cues.hotcue, cues.position, cues.length, cues.color, library.samplerate "
-                "FROM cues JOIN library ON cues.track_id = library.id "
-                "JOIN track_locations ON library.location = track_locations.id "
-                "WHERE track_locations.location = :l AND cues.type IN (1, 4) "
-                "AND cues.hotcue >= 0 AND cues.position >= 0"));
-        query.bindValue(QStringLiteral(":l"), location);
-        if (query.exec()) {
-            while (query.next()) {
-                // Positions are stored in samples (two per frame).
-                const double rate = query.value(4).toDouble() * 2;
-                if (rate > 0) {
-                    const double from = query.value(1).toDouble() / rate;
-                    add(query.value(0).toInt(),
-                            from,
-                            from + query.value(2).toDouble() / rate,
-                            mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
-                                    query.value(3).toLongLong() & 0xffffff)));
-                }
-            }
-        }
+        addStored();
     }
     pTrack->setCuePoints(cues);
     return make_qml_owned<QmlTrackProxy>(pTrack);
@@ -5409,7 +5478,14 @@ void QmlPcSyncProxy::trackLoadedOnPhone(const TrackPointer& pTrack) {
     connect(p, &Track::cuesUpdated, this, [this, weak, key]() {
         const TrackPointer track = weak.lock();
         const auto it = m_cueLookup.constFind(key);
-        if (m_puttingCues || !track || it == m_cueLookup.constEnd()) {
+        if (m_puttingCues || !track || it == m_cueLookup.constEnd() ||
+                !track->getSampleRate().isValid()) {
+            return;
+        }
+        // Not compared at loading (the length of the file was not known yet): first that, or
+        // the empty track would count as "all cues deleted".
+        if (!track->property("flxxx3CuesCompared").toBool()) {
+            compareCues(track);
             return;
         }
         const QString before = appliedCues(it->id).value_or(QString());
@@ -5473,8 +5549,11 @@ void QmlPcSyncProxy::compareCues(const TrackPointer& pTrack) {
         return;
     }
     const SyncedCues synced = it.value();
+    pTrack->setProperty("flxxx3CuesCompared", true);
     if (pNotes->cuesPending(pTrack->getLocation())) {
-        return; // changed here and not on the computer yet
+        // Changed here and not on the computer yet.
+        restoreNotedCues(pTrack, synced);
+        return;
     }
     const auto pc = RekordboxFeature::cuesFromText(synced.text);
     const std::optional<QString> applied = appliedCues(synced.id);
@@ -5507,6 +5586,44 @@ void QmlPcSyncProxy::compareCues(const TrackPointer& pTrack) {
         setAppliedCues(synced.id, synced.text);
         kLogger.info() << "cues of the computer:" << pTrack->getLocation() << pc.size();
     }
+}
+
+// Phone: cues changed here are noted for the computer, but the track may have lost them (the
+// app was ended before it was saved): they are put on it again. If the track has others than
+// before the change, it was changed once more: that is noted.
+void QmlPcSyncProxy::restoreNotedCues(const TrackPointer& pTrack, const SyncedCues& synced) {
+    const QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    const QVariantMap change =
+            QmlTrackNotesProxy::changedFields(pNotes->note(pTrack->getLocation()))
+                    .value(QStringLiteral("cues"))
+                    .toMap();
+    if (change.isEmpty()) {
+        return; // (only the question which ones to keep is open)
+    }
+    const QString baseText = change.value(QStringLiteral("base")).toString();
+    const auto noted = RekordboxFeature::cuesFromText(
+            change.value(QStringLiteral("value")).toString());
+    const auto base = RekordboxFeature::cuesFromText(baseText);
+    if (RekordboxFeature::tooManyMemoryCues(noted) || RekordboxFeature::tooManyMemoryCues(base)) {
+        return;
+    }
+    const auto now = RekordboxFeature::trackCues(pTrack, synced.leadMs, noted);
+    if (RekordboxFeature::sameCues(now, noted)) {
+        return;
+    }
+    if (!now.isEmpty() &&
+            !RekordboxFeature::sameCues(
+                    RekordboxFeature::trackCues(pTrack, synced.leadMs, base), base)) {
+        m_cueEdits.insert(RekordboxFeature::localKey(pTrack->getLocation()),
+                {RekordboxFeature::cuesToText(now), baseText});
+        noteCueEdits();
+        return;
+    }
+    m_puttingCues = true;
+    RekordboxFeature::setTrackCues(pTrack, synced.leadMs, noted);
+    m_puttingCues = false;
+    kLogger.warning() << "cues set on this phone put back:" << pTrack->getLocation()
+                      << noted.size();
 }
 
 // After a sync: the tracks that are loaded and do not play get new cues at once.
@@ -5714,6 +5831,15 @@ void QmlPcSyncProxy::gridEdited(const QString& location,
         int sampleRate,
         const QString& modified) {
     const QString id = trackIdForUrl(QUrl::fromLocalFile(location).toString());
+    if (id.startsWith(QLatin1String("fx:")) && !id.contains(QLatin1Char('/'))) {
+        // Not in rekordbox: it does not go to the computer, but stays here until the
+        // computer sends another one.
+        QFile marker(waveformDir() + QLatin1Char('/') + waveformName(id) + QStringLiteral(".MOVED"));
+        if (!marker.open(QIODevice::WriteOnly)) {
+            kLogger.warning() << "beat grid not marked:" << marker.errorString();
+        }
+        return;
+    }
     // Only tracks of rekordbox on the computer ("fx:", "ph:": not in rekordbox).
     if (id.isEmpty() || id.contains(QLatin1Char(':')) || id.contains(QLatin1Char('/'))) {
         return;

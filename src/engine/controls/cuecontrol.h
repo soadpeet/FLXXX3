@@ -229,6 +229,9 @@ class CueControl : public EngineControl {
     void slotCueModeChanged(double v);
 
     void trackAnalyzed();
+#ifdef FLXXX3
+    void followFirstBeat();
+#endif
     void trackCuesUpdated();
     void hotcueSet(HotcueControl* pControl, double v, HotcueSetMode mode);
     void hotcueGoto(HotcueControl* pControl, double v);
@@ -325,6 +328,10 @@ class CueControl : public EngineControl {
     parented_ptr<ControlProxy> m_pBeatLoopSize;
     bool m_bypassCueSetByPlay;
     ControlValueAtomic<mixxx::audio::FramePos> m_usedSeekOnLoadPosition;
+#ifdef FLXXX3
+    /// Where the CUE point was put when the track was loaded (invalid: with AUTO CUE).
+    ControlValueAtomic<mixxx::audio::FramePos> m_firstBeatOnLoad;
+#endif
 
     QList<HotcueControl*> m_hotcueControls;
 

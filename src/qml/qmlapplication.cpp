@@ -25,6 +25,7 @@
 #include "moc_qmlapplication.cpp"
 #include "preferences/configobject.h"
 #include "qml/asyncimageprovider.h"
+#include "qml/decktracksaver.h"
 #include "qml/qmlapplicationproxy.h"
 #include "qml/qmlconfigproxy.h"
 #include "qml/qmlcoreservices.h"
@@ -224,6 +225,8 @@ QmlApplication::QmlApplication(
 
     m_pCoreServices->initialize();
     flxStartMark("CoreServices initialized");
+    m_pDeckTrackSaver = std::make_unique<DeckTrackSaver>(
+            m_pCoreServices->getTrackCollectionManager().get(), nullptr);
     app->installEventFilter(m_pCoreServices->getKeyboardEventFilter().get());
     registerImageProvider();
 
@@ -500,6 +503,7 @@ QmlApplication::~QmlApplication() {
 #ifdef MIXXX_USE_QML
     WaveformWidgetFactory::setQmlMode(false);
 #endif
+    m_pDeckTrackSaver.reset();
     m_visualsManager.reset();
     QmlApplicationProxy::registerVinylControlManager(nullptr);
     m_pCoreServices.reset();

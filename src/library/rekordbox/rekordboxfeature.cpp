@@ -3434,6 +3434,32 @@ void watchEditedGrid(const TrackPointer& pTrack) {
                 } }, Qt::DirectConnection);
 }
 
+// Whether two grids have their beats and bars at the same places (checked at three places of
+// the track; the first bar line decides where the bars start).
+bool sameGrid(const mixxx::BeatsPointer& pOne, const mixxx::BeatsPointer& pTwo) {
+    const double rate = pOne->getSampleRate().toDouble();
+    if (pOne->getSampleRate() != pTwo->getSampleRate()) {
+        return false;
+    }
+    for (const double seconds : {1.0, 60.0, 180.0}) {
+        const mixxx::audio::FramePos position(seconds * rate);
+        auto one = pOne->iteratorFrom(position);
+        auto two = pTwo->iteratorFrom(position);
+        // (A beat right at the place may count as before it in one of them.)
+        const double tolerance = 0.002 * rate;
+        if (*one - *two > tolerance) {
+            ++two;
+        } else if (*two - *one > tolerance) {
+            ++one;
+        }
+        if (std::abs(*one - *two) > tolerance ||
+                ((one - pOne->cbegin()) - (two - pTwo->cbegin())) % 4 != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Phone: the waveform and beat grid of rekordbox from the computer instead of an own analysis.
 void applySyncedWaveform(const TrackPointer& pTrack) {
     const QString location = pTrack->getLocation();
@@ -3457,12 +3483,16 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
     // The beat grid of rekordbox, unless the track has it already (also when it was moved on
     // the phone since: that stays).
     const auto pBeats = pTrack->getBeats();
-    if (QFileInfo::exists(base + QStringLiteral(".PHONE"))) {
+    // A track without any grid takes it again in every case (it was lost: the app was ended
+    // before the track was saved).
+    if (pBeats && QFileInfo::exists(base + QStringLiteral(".PHONE"))) {
         // Moved on this phone and not on the computer yet: stays.
     } else if (QFileInfo::exists(base + QStringLiteral(".OWN"))) {
-        // The grid moved in FLXXX3 on the computer: once after it came (moved on the phone
-        // since: that stays).
-        if (QFileInfo::exists(base + QStringLiteral(".ownnew"))) {
+        // The grid of FLXXX3 on the computer counts, unless it was moved on the phone since it
+        // came (.MOVED). Compared at every load: the track may have an older one again (the app
+        // was ended before the track was saved).
+        if (!pBeats || QFileInfo::exists(base + QStringLiteral(".ownnew")) ||
+                !QFileInfo::exists(base + QStringLiteral(".MOVED"))) {
             QFile file(base + QStringLiteral(".OWN"));
             QString version;
             QByteArray data;
@@ -3481,7 +3511,10 @@ void applySyncedWaveform(const TrackPointer& pTrack) {
                     pTrack->getSampleRate(),
                     pcOffsetMs - offsetMs);
             if (pOwn) {
-                pTrack->trySetBeats(pOwn);
+                if (!pBeats || !sameGrid(pBeats, pOwn)) {
+                    const bool done = pTrack->trySetBeats(pOwn);
+                    qInfo() << "beat grid of the computer:" << location << done;
+                }
                 QFile::remove(base + QStringLiteral(".ownnew"));
             }
         }

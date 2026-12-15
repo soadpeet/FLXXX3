@@ -22,6 +22,8 @@ class APerformanceHintSession;
 namespace mixxx {
 namespace qml {
 
+class DeckTrackSaver;
+
 class QmlApplication : public QObject {
     Q_OBJECT
   public:
@@ -51,6 +53,7 @@ class QmlApplication : public QObject {
     std::unique_ptr<::VisualsManager> m_visualsManager;
     std::unique_ptr<GuiTick> m_pGuiTick;
     QTimer m_guiTickTimer;
+    std::unique_ptr<DeckTrackSaver> m_pDeckTrackSaver;
 
     parented_ptr<ControlProxy> m_pShowSpinny;
     parented_ptr<ControlProxy> m_pShowCover;

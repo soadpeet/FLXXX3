@@ -749,6 +749,11 @@ void PlayerManager::slotLoadTrackToPlayer(
                 (pPlayer == m_decks.at(0) || pPlayer == m_decks.at(1));
 #endif
 
+#ifdef FLXXX3
+        // Only the same track twice clones the other deck. Two different ones in half a second
+        // (NEXT pressed quickly) are just loaded, else nothing happened.
+        cloneOnDoubleTap = cloneOnDoubleTap && pTrack && pTrack == pPlayer->getLoadedTrack();
+#endif
         if (cloneOnDoubleTap && m_lastLoadedPlayer == group &&
                 elapsed < mixxx::Duration::fromSeconds(0.5) &&
                 !autoDjSkipClone) {

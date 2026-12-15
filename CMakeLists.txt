@@ -1655,6 +1655,7 @@ add_library(
   src/track/taglib/trackmetadata_mp4.cpp
   src/track/taglib/trackmetadata_riff.cpp
   src/track/taglib/trackmetadata_xiph.cpp
+  src/track/flxfirstbeat.cpp
   src/track/track.cpp
   src/track/trackinfo.cpp
   src/track/trackmetadata.cpp
@@ -4180,6 +4181,7 @@ if(QML)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmltracknotesproxy.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlpcsyncproxy.cpp)
   # FLXXX3 PREPARATION mode: the analysis of one or many tracks.
+  target_sources(mixxx-qml-lib PRIVATE src/qml/decktracksaver.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlanalysisproxy.cpp)
   # FLXXX3's own library database (flxxx3.db), next to master.db and the Mixxx library.
   target_sources(mixxx-lib PRIVATE src/library/flxxx3/flxxx3db.cpp)

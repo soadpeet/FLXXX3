@@ -8,6 +8,7 @@
 #include "moc_cuecontrol.cpp"
 #include "preferences/colorpalettesettings.h"
 #include "track/cueinfo.h"
+#include "track/flxfirstbeat.h"
 #include "track/track.h"
 #include "util/assert.h"
 #include "util/color/predefinedcolorpalettes.h"
@@ -600,6 +601,9 @@ void CueControl::trackLoaded(TrackPointer pNewTrack) {
         setHotcueFocusIndex(Cue::kNoHotCue);
         m_pLoadedTrack.reset();
         m_usedSeekOnLoadPosition.setValue(mixxx::audio::kStartFramePos);
+#ifdef FLXXX3
+        m_firstBeatOnLoad.setValue(mixxx::audio::kInvalidFramePos);
+#endif
     }
 
     if (!pNewTrack) {
@@ -642,15 +646,9 @@ void CueControl::trackLoaded(TrackPointer pNewTrack) {
     // at the first sound.
     if (!(m_pAutoCue && m_pAutoCue->toBool())) {
         mixxx::audio::FramePos firstBeat = mixxx::audio::kStartFramePos;
-        const mixxx::BeatsPointer pBeats = pNewTrack->getBeats();
-        if (pBeats) {
-            // A first beat a few ms before the start of the track counts as the
-            // start (Rekordbox grid).
-            const mixxx::audio::FramePos beat =
-                    pBeats->findNextBeat(mixxx::audio::FramePos(-3000.0));
-            if (beat.isValid()) {
-                firstBeat = std::max(beat, mixxx::audio::kStartFramePos);
-            }
+        const mixxx::audio::FramePos beat = mixxx::flxFirstBeat(*pNewTrack);
+        if (beat.isValid()) {
+            firstBeat = std::max(beat, mixxx::audio::kStartFramePos);
         }
         // The cue point (CUE marker) is where the track waits. Like on CDJs, a CUE point
         // set in an earlier session is not kept (memory cues are). It is written into the
@@ -659,6 +657,21 @@ void CueControl::trackLoaded(TrackPointer pNewTrack) {
         // not jump back to an older point then.
         pNewTrack->setMainCuePosition(firstBeat);
         seekOnLoad(firstBeat);
+        // A silent beat in front of the music can only be told from the waveform, and that
+        // often comes after the track (stored analysis, read in the background).
+        m_firstBeatOnLoad.setValue(firstBeat);
+        connect(pNewTrack.get(),
+                &Track::waveformUpdated,
+                this,
+                &CueControl::followFirstBeat,
+                Qt::QueuedConnection);
+        connect(pNewTrack.get(),
+                &Track::analyzed,
+                this,
+                &CueControl::followFirstBeat,
+                Qt::QueuedConnection);
+        // (It may have come in between.)
+        QMetaObject::invokeMethod(this, &CueControl::followFirstBeat, Qt::QueuedConnection);
         return;
     }
 #endif
@@ -890,10 +903,45 @@ void CueControl::loadCuesFromTrack() {
     m_pCuePoint->set(quantizedMainCuePosition.toEngineSamplePosMaybeInvalid());
 }
 
+#ifdef FLXXX3
+// The waveform (or the analysis) is there now: the start may be another beat than at loading.
+// Only as long as the CUE point was not set by hand; the track itself is only moved if it still
+// waits there.
+void CueControl::followFirstBeat() {
+    auto lock = QMutexLocker(&m_trackMutex);
+    const TrackPointer pTrack = m_pLoadedTrack;
+    lock.unlock();
+    const mixxx::audio::FramePos before = m_firstBeatOnLoad.getValue();
+    if (!pTrack || !before.isValid()) {
+        return;
+    }
+    const auto isAt = [](mixxx::audio::FramePos a, mixxx::audio::FramePos b) {
+        return a.isValid() && b.isValid() && std::abs(a - b) < 2.0;
+    };
+    if (!isAt(pTrack->getMainCuePosition(), before)) {
+        m_firstBeatOnLoad.setValue(mixxx::audio::kInvalidFramePos);
+        return;
+    }
+    mixxx::audio::FramePos firstBeat = mixxx::flxFirstBeat(*pTrack);
+    if (!firstBeat.isValid()) {
+        return;
+    }
+    firstBeat = std::max(firstBeat, mixxx::audio::kStartFramePos);
+    if (isAt(firstBeat, before)) {
+        return;
+    }
+    const bool waiting = !m_pPlay->toBool() && isAt(frameInfo().currentPosition, before);
+    m_firstBeatOnLoad.setValue(firstBeat);
+    pTrack->setMainCuePosition(firstBeat);
+    if (waiting) {
+        seekOnLoad(firstBeat);
+    }
+}
+#endif
+
 void CueControl::trackAnalyzed() {
 #ifdef FLXXX3
-    // The track waits on the first beat of its grid; a finished analysis must
-    // not move it.
+    // See followFirstBeat().
     return;
 #endif
     if (frameInfo().currentPosition != m_usedSeekOnLoadPosition.getValue()) {
@@ -2443,13 +2491,9 @@ CueControl::TrackAt CueControl::getTrackAt() const {
 mixxx::audio::FramePos CueControl::getQuantizedCurrentPosition() {
     const mixxx::audio::FramePos position = getQuantizedCurrentPositionRaw();
     if (position.isValid() && m_pLoadedTrack) {
-        const mixxx::BeatsPointer pBeats = m_pLoadedTrack->getBeats();
-        if (pBeats) {
-            const mixxx::audio::FramePos firstBeat =
-                    pBeats->findNextBeat(mixxx::audio::FramePos(-3000.0));
-            if (firstBeat.isValid() && position < firstBeat) {
-                return std::max(firstBeat, mixxx::audio::kStartFramePos);
-            }
+        const mixxx::audio::FramePos firstBeat = mixxx::flxFirstBeat(*m_pLoadedTrack);
+        if (firstBeat.isValid() && position < firstBeat) {
+            return std::max(firstBeat, mixxx::audio::kStartFramePos);
         }
     }
     return position;

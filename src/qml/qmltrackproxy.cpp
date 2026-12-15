@@ -6,6 +6,7 @@
 #include "moc_qmltrackproxy.cpp"
 #include "qml/asyncimageprovider.h"
 #include "track/cue.h"
+#include "track/flxfirstbeat.h"
 #include "track/track.h"
 
 #include <algorithm>
@@ -208,23 +209,15 @@ double QmlTrackProxy::firstBeatSeconds() const {
     if (!m_pTrack) {
         return -1;
     }
-    const mixxx::BeatsPointer pBeats = m_pTrack->getBeats();
     const double sampleRate = m_pTrack->getSampleRate().toDouble();
-    if (!pBeats || sampleRate <= 0) {
+    if (sampleRate <= 0) {
         return -1;
     }
-    auto it = pBeats->iteratorFrom(mixxx::audio::FramePos(0));
-    if (it == pBeats->cend() || !(*it).isValid()) {
+    const mixxx::audio::FramePos firstBeat = mixxx::flxFirstBeat(*m_pTrack);
+    if (!firstBeat.isValid()) {
         return -1;
     }
-    // A beat a hair before the start of the track (the grid of rekordbox is rounded to
-    // milliseconds) is shown as the first one: it counts.
-    auto previous = it;
-    --previous;
-    if ((*previous).isValid() && (*previous).value() > -0.1 * sampleRate) {
-        it = previous;
-    }
-    return std::max(0.0, (*it).value()) / sampleRate;
+    return std::max(0.0, firstBeat.value()) / sampleRate;
 }
 
 void QmlTrackProxy::setCueLabel(int index, const QString& label) {

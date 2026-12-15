@@ -1575,15 +1575,18 @@ Rectangle {
     }
     function previous() {
         // Like other players: more than 3 s in, back to the start of the track.
+        // PREPARATION: to the first beat, where the track also waits after loading.
+        const first = root.prep && durationProxy.value > 0 && root.deck.currentTrack ? root.deck.currentTrack.firstBeatSeconds() : 0;
+        const start = first > 0 ? first / durationProxy.value : 0;
         if (positionProxy.value * durationProxy.value > 3) {
-            positionProxy.value = 0;
+            positionProxy.value = start;
             return;
         }
         if (root.queueIndex > 0) {
             root.queuedAhead = 0;
             root.playIndex(root.queueIndex - 1);
         } else
-            positionProxy.value = 0;
+            positionProxy.value = start;
     }
     // Computer (Windows): music folders from the folder picker of Windows (several at once).
     function pickMusicFolders() {
@@ -8195,10 +8198,25 @@ Rectangle {
         border.width: 1
         height: changesLabel.implicitHeight + Math.round(root.u * 0.9)
         radius: height / 2
-        visible: root.changesText !== "" && !root.libraryCovered && !root.nowPlayingOpen
+        // Phone: changes wait for the next sync all the time; that is told in the sync window,
+        // here only (and shortly) what went wrong. It lay over the songs of the list.
+        visible: root.changesText !== "" && !root.libraryCovered && !root.nowPlayingOpen && (Mixxx.PcSync.serverAvailable || changesProblem.running)
         width: Math.min(parent.width - 2 * root.u, changesLabel.implicitWidth + Math.round(root.u * 2))
         z: 20
 
+        Timer {
+            id: changesProblem
+
+            readonly property string state: Mixxx.PcSync.changesState
+
+            interval: 6000
+            onStateChanged: {
+                if (state !== "" && state !== "waiting" && state !== "sending")
+                    restart();
+                else
+                    stop();
+            }
+        }
         Text {
             id: changesLabel
 

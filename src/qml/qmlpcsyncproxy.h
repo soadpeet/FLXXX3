@@ -469,6 +469,7 @@ class QmlPcSyncProxy : public QObject {
     void installCueLookup();
     void trackLoadedOnPhone(const TrackPointer& pTrack);
     void compareCues(const TrackPointer& pTrack);
+    void restoreNotedCues(const TrackPointer& pTrack, const SyncedCues& synced);
     void comparePlayerCues();
     void compareStoredCues();
     void noteCueEdits();

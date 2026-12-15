@@ -420,14 +420,27 @@ Item {
             group: cell.cellGroup
             hotcueNumber: cell.index + 1
         }
-        // Phone: the letter in the middle on its colour, the name below.
-        Column {
-            anchors.centerIn: parent
-            spacing: Math.round(deck.u * 0.1)
+        // Phone: a cue was just set here: its colour can be chosen at once.
+        property bool askColour: false
+
+        Connections {
+            function onIsSetChanged() {
+                if (!cell.askColour)
+                    return;
+                cell.askColour = false;
+                if (cue.isSet)
+                    Qt.callLater(() => colorPopup.openFor(cell, cell.index));
+            }
+
+            target: cue
+        }
+        // Phone: the letter in the middle of the pad on its colour, the name below.
+        Item {
+            anchors.fill: parent
             visible: deck.phone
 
             Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.centerIn: parent
                 color: cue.isSet ? cue.color : "transparent"
                 height: Math.round(Math.min(cell.height * 0.5, cell.width * 0.65))
                 radius: Math.round(deck.u * 0.15)
@@ -442,12 +455,13 @@ Item {
                 }
             }
             Text {
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.round(deck.u * 0.08)
                 anchors.horizontalCenter: parent.horizontalCenter
                 color: "#c8c8d0"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * 0.45)
+                font.pixelSize: Math.min(Math.round(deck.f * 0.45), Math.round(cell.height * 0.19))
                 horizontalAlignment: Text.AlignHCenter
-                // (Also without a name: the letters stay in one line.)
                 text: cell.name
                 width: cell.width - Math.round(deck.u * 0.4)
             }
@@ -490,6 +504,7 @@ Item {
                 if (!deck.phone)
                     return;
                 deck.chooseDeck(cell.cellGroup);
+                cell.askColour = !cue.isSet;
                 cue.activate = 1;
                 cue.activate = 0;
             }
@@ -1918,9 +1933,13 @@ Item {
         readonly property var colors: [0xDE44CF, 0xB432FF, 0xAA72FF, 0x6473FF, 0x305AFF, 0x50B4FF, 0x00E0FF, 0x1FA392, 0x10B176, 0x28E214, 0xA5E116, 0xB4BE04, 0xC3AF04, 0xE0641B, 0xE62828, 0xFF127B]
         // The colour FLXXX3 gives a hot cue without one (rekordbox: no colour).
         readonly property int noColor: 0xFF8000
-        // Phone: big enough for a finger (the grid takes most of the width).
-        readonly property int cell: deck.phone ? Math.round((deck.width * 0.86 - deck.u * 0.3 * 3 - deck.u * 1.6) / 4) : Math.round(deck.u * 1.5)
-        readonly property real pf: deck.phone ? 1.5 : 1
+        readonly property int perRow: 4
+        readonly property int gap: Math.round(deck.u * 0.3)
+        // Phone: big enough for a finger, about half of the width.
+        readonly property int cell: deck.phone ? Math.round(Math.min(deck.width * 0.125, deck.height * 0.085)) : Math.round(deck.u * 1.5)
+        readonly property real pf: deck.phone ? 1.3 : 1
+        // Below what was clicked (computer).
+        property point below: Qt.point(0, 0)
 
         function hex(value) {
             return "#" + value.toString(16).padStart(6, "0");
@@ -1929,11 +1948,7 @@ Item {
             colorPopup.cueIndex = index;
             const c = deck.cueOf(index);
             nameField.text = c ? c.label : "";
-            const point = item.mapToItem(deck, 0, item.height);
-            colorPopup.x = deck.phone ? Math.round((deck.width - colorPopup.implicitWidth) / 2)
-                                      : Math.max(0, Math.min(point.x, deck.width - colorPopup.implicitWidth));
-            colorPopup.y = deck.phone ? Math.max(0, Math.round((deck.height - colorPopup.implicitHeight) / 2))
-                                      : point.y + Math.round(deck.u * 0.2);
+            colorPopup.below = item.mapToItem(deck, 0, item.height);
             colorPopup.open();
             if (!deck.phone) {
                 nameField.forceActiveFocus();
@@ -1945,6 +1960,12 @@ Item {
             if (deck.track && c && c.label !== nameField.text.trim())
                 deck.track.setCueLabel(colorPopup.cueIndex, nameField.text);
         }
+
+        // (Bound, not set at opening: its size is only known once it was shown.)
+        x: deck.phone ? Math.round((deck.width - width) / 2)
+                      : Math.max(0, Math.min(below.x, deck.width - width))
+        y: deck.phone ? Math.max(0, Math.round((deck.height - height) / 2))
+                      : below.y + Math.round(deck.u * 0.2)
 
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         dim: false
@@ -1990,7 +2011,7 @@ Item {
                 maximumLength: 60
                 placeholderText: "Name"
                 placeholderTextColor: "#5a5a64"
-                width: colorPopup.cell * 4 + Math.round(deck.u * 0.3) * 3
+                width: colorPopup.cell * colorPopup.perRow + colorPopup.gap * (colorPopup.perRow - 1)
 
                 background: Rectangle {
                     border.color: nameField.activeFocus ? deck.player.accent : "#3a3a44"
@@ -2002,9 +2023,9 @@ Item {
                 onAccepted: colorPopup.close()
             }
             Grid {
-                columns: 4
+                columns: colorPopup.perRow
                 visible: colorPopup.hotCue
-                spacing: Math.round(deck.u * 0.3)
+                spacing: colorPopup.gap
 
                 Repeater {
                     model: colorPopup.colors
@@ -2030,38 +2051,42 @@ Item {
                 }
             }
             // Phone: no right click, the cue is deleted here.
-            Text {
-                visible: deck.phone
-                color: "#ff6a5a"
-                font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
-                font.weight: Font.DemiBold
-                text: "DELETE"
+            Row {
+                spacing: Math.round(deck.u * 1.5)
 
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -Math.round(deck.u * 0.3)
-                    onClicked: {
-                        popupClear.value = 1;
-                        popupClear.value = 0;
-                        colorPopup.close();
+                Text {
+                    color: resetArea.containsMouse ? "#d4d4dc" : deck.phone ? "#a8a8b4" : "#6e6e78"
+                    font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
+                    text: "Reset"
+                    visible: colorPopup.hotCue
+
+                    MouseArea {
+                        id: resetArea
+
+                        anchors.fill: parent
+                        anchors.margins: -Math.round(deck.u * (deck.phone ? 0.5 : 0.2))
+                        hoverEnabled: true
+                        onClicked: {
+                            popupColor.value = colorPopup.noColor;
+                            colorPopup.close();
+                        }
                     }
                 }
-            }
-            Text {
-                visible: colorPopup.hotCue
-                color: resetArea.containsMouse ? "#d4d4dc" : "#6e6e78"
-                font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
-                text: "Reset"
+                Text {
+                    color: "#ff6a5a"
+                    font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
+                    font.weight: Font.DemiBold
+                    text: "DELETE"
+                    visible: deck.phone
 
-                MouseArea {
-                    id: resetArea
-
-                    anchors.fill: parent
-                    anchors.margins: -Math.round(deck.u * 0.2)
-                    hoverEnabled: true
-                    onClicked: {
-                        popupColor.value = colorPopup.noColor;
-                        colorPopup.close();
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -Math.round(deck.u * 0.5)
+                        onClicked: {
+                            popupClear.value = 1;
+                            popupClear.value = 0;
+                            colorPopup.close();
+                        }
                     }
                 }
             }

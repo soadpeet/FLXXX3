@@ -388,6 +388,12 @@ Popup {
                 visible: text !== ""
             }
 
+            // Phone: playlist changes that are not on the PC yet.
+            Hint {
+                text: dialog.player.changesText
+                visible: !dialog.isServer && text !== ""
+            }
+
             // Phone: what came with the last sync.
             Rectangle {
                 color: "#1c1c22"

@@ -567,9 +567,12 @@ QImage WaveformMark::performImageGeneration(float devicePixelRatio,
                 painter.setFont(font);
                 painter.setPen(QColor(0, 0, 0));
                 const int hot = getHotCue();
-                painter.drawText(square,
-                        Qt::AlignCenter,
-                        hot < 8 ? QString(QChar('A' + hot)) : QString::number(hot + 1));
+                const QString letter =
+                        hot < 8 ? QString(QChar('A' + hot)) : QString::number(hot + 1);
+                // The letter itself in the middle (Qt::AlignCenter centres its line, with
+                // the room for descenders below: it sat too low).
+                const QRectF glyph = QFontMetricsF(font).tightBoundingRect(letter);
+                painter.drawText(square.center() - glyph.center(), letter);
             }
             painter.end();
             labelMark->setAreaRect(QRectF(cx - half, top, size, size));
