@@ -97,7 +97,7 @@ Rectangle {
         if (!root.loaded || !root.track)
             return "";
         const location = decodeURIComponent(String(root.track.trackLocationUrl)).replace("file://", "");
-        for (let slot = 1; slot <= 2; ++slot) {
+        for (let slot = 1; slot <= Mixxx.DeviceStatus.slotIds.length; ++slot) {
             const info = Mixxx.DeviceStatus.stickInfo(slot);
             if (info.present && info.id) {
                 // Android: the file path contains /<uuid>/ (/storage or /mnt/media_rw);

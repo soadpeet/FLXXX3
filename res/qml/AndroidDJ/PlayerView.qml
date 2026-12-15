@@ -5025,12 +5025,9 @@ Rectangle {
                     }
                 }
                 // The whole path when it does not fit.
-                ToolTip {
-                    enabled: root.desktop
-                    delay: 600
-                    text: (checkRow.modelData.path || "") + (checkRow.other !== "" ? "\nrekordbox: " + checkRow.other : "")
-                    visible: root.desktop && checkHover.hovered && !checkRow.isGroup && !root.popupOpen && (pathText.truncated || checkRow.other !== "")
-                }
+                readonly property string pathHint: (checkRow.modelData.path || "") + (checkRow.other !== "" ? "\nrekordbox: " + checkRow.other : "")
+                readonly property bool pathHintWanted: root.desktop && checkHover.hovered && !checkRow.isGroup && !root.popupOpen && (pathText.truncated || checkRow.other !== "")
+                onPathHintWantedChanged: pathHintWanted ? root.hint.showFor(checkRow, pathHint) : root.hint.hideFor(checkRow)
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
                     onDoubleTapped: {
@@ -6517,6 +6514,12 @@ Rectangle {
         }
     }
 
+    // Explanations of buttons under the mouse (computer).
+    readonly property alias hint: hintBox
+    DJ.HintBox {
+        id: hintBox
+    }
+
     // ================= menus =================
     // What the rows of the settings page do (library, sync, app).
     function menuAction(a) {
@@ -6652,6 +6655,35 @@ Rectangle {
                             }
                             Qt.callLater(() => root.selectTab(root.tab));
                         }
+                    }
+                }
+            }
+            Rectangle {
+                color: Qt.rgba(1, 1, 1, 0.12)
+                height: 1
+                width: sourceMenu.availableWidth
+            }
+            // New, changed and moved files of the music folders.
+            Rectangle {
+                color: rescanTap.pressed ? "#33333d" : "transparent"
+                height: Math.round(root.u * 2.6)
+                radius: Math.round(root.u * 0.4)
+                width: sourceMenu.availableWidth
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: root.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Mixxx.Library.libraryScanActive ? root.textDim : root.textMain
+                    font.pixelSize: Math.round(root.f * 0.95)
+                    text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan music folders"
+                }
+                TapHandler {
+                    id: rescanTap
+
+                    onTapped: {
+                        sourceMenu.close();
+                        root.menuAction("rescan");
                     }
                 }
             }
@@ -8564,7 +8596,8 @@ Rectangle {
         parent: Overlay.overlay
         width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 30)
         x: parent ? Math.round((parent.width - width) / 2) : 0
-        y: parent ? Math.round(parent.height * 0.12) : 0
+        // Small window: further up, so that the buttons at the bottom stay in it.
+        y: parent ? Math.round(Math.max(root.u * 0.5, Math.min(parent.height * 0.12, parent.height - height - root.u * 0.5))) : 0
 
         background: Rectangle {
             color: "#22222a"
@@ -8581,6 +8614,19 @@ Rectangle {
         }
 
         contentItem: Column {
+            id: folderColumn
+
+            // Everything except the list of the folders, which gets the rest of the window.
+            readonly property real othersHeight: {
+                let sum = 0;
+                for (const item of folderColumn.children) {
+                    if (item !== folderList && item.visible && item.height > 0)
+                        sum += item.height + folderColumn.spacing;
+                }
+                return sum;
+            }
+            readonly property real listSpace: folderDialog.parent ? folderDialog.parent.height - root.u - 2 * folderDialog.padding - folderColumn.othersHeight : 0
+
             spacing: Math.round(root.u * 0.6)
 
             // title line (browse: UP and the folder name)
@@ -8630,11 +8676,14 @@ Rectangle {
             }
             // Computer with rekordbox: what is not in both.
             Text {
+                // Fewer lines in a small window.
+                readonly property int lines: folderDialog.parent && folderDialog.parent.height < root.u * 50 ? 2 : 6
+
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.72)
                 text: Mixxx.PcSync.outsideCount + " rekordbox tracks are not in these folders (they show only in playlists):\n"
-                    + Mixxx.PcSync.outsideFolders.slice(0, 6).join("\n")
-                    + (Mixxx.PcSync.outsideFolders.length > 6 ? "\n… and " + (Mixxx.PcSync.outsideFolders.length - 6) + " more folders" : "")
+                    + Mixxx.PcSync.outsideFolders.slice(0, lines).join("\n")
+                    + (Mixxx.PcSync.outsideFolders.length > lines ? "\n… and " + (Mixxx.PcSync.outsideFolders.length - lines) + " more folders" : "")
                     + (Mixxx.PcSync.ownCount > 0 ? "\n" + Mixxx.PcSync.ownCount + " tracks of these folders are not in rekordbox (FLXXX3 analyses them itself)." : "")
                 visible: root.oneLibrary && folderDialog.page === "list" && (Mixxx.PcSync.outsideCount > 0 || Mixxx.PcSync.ownCount > 0)
                 width: parent.width
@@ -8692,8 +8741,10 @@ Rectangle {
                 }
             }
             ListView {
+                id: folderList
+
                 clip: true
-                height: Math.min(contentHeight, Math.round(root.u * 16))
+                height: Math.round(Math.min(contentHeight, root.u * 16, Math.max(root.u * 2.8, folderColumn.listSpace)))
                 model: folderDialog.page === "list" ? folderDialog.folders : folderDialog.subFolders
                 width: parent.width
 
@@ -8869,8 +8920,11 @@ Rectangle {
                            ? (folderDialog.selected.length > 0
                               ? [{ t: folderDialog.removeArmed ? "Really remove" : "Remove " + folderDialog.selected.length, a: "remove" }, { t: "Deselect", a: "none" }]
                               : (root.desktop && Qt.platform.os === "windows"
-                                 ? [{ t: "Add folders …", a: "explorer" }, { t: "Browse here", a: "add" }, { t: "Close", a: "close" }]
-                                 : [{ t: "Add folder", a: "add" }, { t: "Close", a: "close" }]))
+                                 ? [{ t: "Add folders …", a: "explorer" }, { t: "Browse here", a: "add" }]
+                                 : [{ t: "Add folder", a: "add" }])
+                                // New, changed and moved files of the folders (not without a folder).
+                                .concat(folderDialog.folders.length > 0 ? [{ t: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan", a: "rescan" }] : [])
+                                .concat([{ t: "Close", a: "close" }]))
                            : [{ t: folderDialog.selected.length > 0 ? "Add " + folderDialog.selected.length : "Use this folder", a: "take" }, { t: "Cancel", a: "list" }]
 
                     Rectangle {
@@ -8900,6 +8954,9 @@ Rectangle {
                                 const a = parent.modelData.a;
                                 if (a === "close")
                                     folderDialog.close();
+                                else if (a === "rescan")
+                                    // Later, from the page: the text of the button changes.
+                                    Qt.callLater(() => root.menuAction("rescan"));
                                 else if (a === "explorer")
                                     // Later, from the page: choosing rebuilds these buttons.
                                     Qt.callLater(root.pickMusicFolders);

@@ -65,6 +65,10 @@ class RekordboxPlaylistModel : public BaseExternalPlaylistModel {
     TrackPointer previewTrack(const QModelIndex& index) const;
     /// True if the preview of the row was made before (no file is read to find out).
     bool hasPreview(const QModelIndex& index) const;
+    /// True for a track of a music folder (no Rekordbox data; its own library entry counts).
+    bool isFolderTrack(const QModelIndex& index) const;
+    /// Its id in the library (without loading the track).
+    TrackId folderTrackId(const QModelIndex& index) const;
 #endif
     bool isColumnHiddenByDefault(int column) override;
     bool isColumnInternal(int column) override;
@@ -216,6 +220,9 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// True if the folder holds a Rekordbox export (PIONEER/rekordbox/export.pdb).
     /// Such library folders are read like a stick.
     static bool hasRekordboxExport(const QString& folderPath);
+    /// The sources of the combined list. limited = false: all sticks (PLAYER mode).
+    /// true (DJ mode): the sticks whose id is not in `off`, and the music folders if `folders`.
+    static void chooseSources(bool limited, const QStringList& off, bool folders);
 
     /// Waveform previews of the list rows for files of the computer (not a stick): from the
     /// analysis file of rekordbox on this computer, else from the own stored analysis.
@@ -294,6 +301,15 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     // The playlist the user opened (empty: all tracks); kept across rescans.
     QString m_userPlaylist;
     void showCurrentList();
+    void refreshSources();
+    bool isSourceActive(const QString& devicePath) const;
+    bool rebuildFolderTracks();
+    void onLibraryTracksChanged(const QSet<TrackId>& trackIds);
+    // Music folders without a Rekordbox export.
+    QStringList m_plainFolders;
+    // What the rows of the music folders were made from (empty: not made yet).
+    QString m_folderStamp;
+    QTimer m_folderTimer;
     // Library folders at the last check: those with a Rekordbox export are read like a stick.
     QStringList m_libraryFolders;
 #endif

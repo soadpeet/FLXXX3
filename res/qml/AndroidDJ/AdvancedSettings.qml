@@ -701,11 +701,11 @@ Rectangle {
         lines.push("CONTROLLER: " + (st.controllerConnected ? st.controllerName : "not connected"));
         lines.push("BATTERY: " + (st.batteryPercent >= 0 ? st.batteryPercent + " %" + (st.batteryCharging ? " (charging)" : "") : "not available"));
         lines.push("TRACK CACHE: " + st.cacheCopies + " copies");
-        for (let slot = 1; slot <= 2; ++slot) {
+        for (let slot = 1; slot <= st.slotIds.length; ++slot) {
             const info = st.stickInfo(slot);
             if (info.present) {
-                lines.push("USB " + slot + ": " + (info.label || "-") + "   " + root.gigabytes(info.free) + " free of " + root.gigabytes(info.total) + (slot === 1 ? (st.stick1Busy ? "   (busy)" : "") : (st.stick2Busy ? "   (busy)" : "")));
-            } else {
+                lines.push("USB " + slot + ": " + (info.label || "-") + "   " + root.gigabytes(info.free) + " free of " + root.gigabytes(info.total) + (st.slotsBusy[slot - 1] ? "   (busy)" : ""));
+            } else if (slot <= 2) {
                 lines.push("USB " + slot + ": -");
             }
         }

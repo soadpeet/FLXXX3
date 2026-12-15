@@ -93,6 +93,16 @@ Item {
             browserIdle.stop();
             root.browserOpen = false;
         }
+        // Each mode has its own sources.
+        root.refreshSources();
+        if (!root.playerMode)
+            root.showSources(true);
+        else if (root.chosenSource !== "" && browser.item && browser.item.library) {
+            root.activeSourceRow = -1;
+            root.applySource();
+            browser.item.library.sourceTitle = root.chosenTitle;
+            browser.item.library.resetBrowse();
+        }
     }
     // Utility ("SHORTCUT") screen open.
     property bool utilityOpen: false
@@ -336,6 +346,7 @@ Item {
         target: brightnessProxy
     }
     Component.onCompleted: {
+        root.refreshSources();
         // Start mode: the controller is already there.
         if (Mixxx.DeviceStatus.controllerConnected)
             root.applyStartMode(true);
@@ -398,31 +409,143 @@ Item {
     // The library activates row 1 (the sticks) itself when it is created.
     property int activeSourceRow: 1
 
-    // Source chosen with OPEN on the SOURCE screen: "" (none yet), "USB1", "USB2" or "TABLET".
-    // BROWSE, PLAYLIST and SEARCH show only this source; without one they open SOURCE.
-    property string chosenSource: ""
+    // ---- the sources of the DJ mode (SOURCE screen): every stick and the music folders can be
+    // switched on and off; BROWSE, PLAYLIST and SEARCH show those that are on together. ----
+    // Sticks that were switched off (their keys, also while they are not plugged in). A stick
+    // that was never seen is on.
+    property var sourcesOff: {
+        try {
+            const keys = JSON.parse(Mixxx.Config.androidSetting("sources_off", "[]"));
+            return Array.isArray(keys) ? keys : [];
+        } catch (e) {
+            return [];
+        }
+    }
+    property bool sourceFoldersOn: Mixxx.Config.androidSetting("source_folders", "0") === "1"
+    // The sticks that are plugged in: { slot, id, key, title, path, on }.
+    property var sourceSticks: []
+    property var sourceFolders: []
+    // The sources that are on, for the library (Library.sourceGroups).
+    property var sourceGroups: []
 
-    // Sets the library to the chosen source: the sticks list (row 1) limited to the files of
-    // that stick, or the tablet folders (row 0) limited to the ACTIVE folders.
+    function toggleStick(key) {
+        const off = root.sourcesOff.filter(k => k !== key);
+        if (off.length === root.sourcesOff.length)
+            off.push(key);
+        root.sourcesOff = off;
+        Mixxx.Config.setAndroidSetting("sources_off", JSON.stringify(off));
+        root.refreshSources();
+    }
+    function toggleSourceFolders() {
+        root.sourceFoldersOn = !root.sourceFoldersOn;
+        Mixxx.Config.setAndroidSetting("source_folders", root.sourceFoldersOn ? "1" : "0");
+        root.refreshSources();
+    }
+    // Reads the sticks and folders again and hands the active ones to the library.
+    function refreshSources() {
+        const sticks = [];
+        Mixxx.DeviceStatus.slotIds.forEach((id, i) => {
+            if (id === "")
+                return;
+            const info = Mixxx.DeviceStatus.stickInfo(i + 1);
+            const path = String(info.path || "");
+            sticks.push({
+                slot: i + 1,
+                id: id,
+                key: String(info.key || id),
+                title: info.label || "USB " + (i + 1),
+                // Part of the path of its files: /<uuid>/ on Android (below /storage or
+                // /mnt/media_rw), the drive (E:/) on Windows.
+                path: path.startsWith("/") ? "/" + id + "/" : path,
+                on: root.sourcesOff.indexOf(String(info.key || id)) < 0
+            });
+        });
+        root.sourceSticks = sticks;
+        const folders = Mixxx.Library.libraryDirectories();
+        root.sourceFolders = folders;
+
+        const groups = sticks.filter(s => s.on).map(s => ({ kind: "stick", id: s.id, title: s.title, tag: "USB " + s.slot, path: s.path }));
+        if (root.sourceFoldersOn && folders.length > 0) {
+            const name = path => path.substring(path.lastIndexOf("/") + 1) || path;
+            groups.push({
+                kind: "folders",
+                title: "FOLDERS",
+                tag: "FOLDER",
+                path: "",
+                folders: folders.map(f => {
+                    const path = String(f.path);
+                    // Two folders of the same name: with the folder above.
+                    const twice = folders.filter(o => name(String(o.path)) === name(path)).length > 1;
+                    return { path: path, title: twice ? path.split("/").slice(-2).join("/") : name(path) };
+                })
+            });
+        }
+        const changed = JSON.stringify(groups) !== JSON.stringify(root.sourceGroups);
+        if (changed)
+            root.sourceGroups = groups;
+        Mixxx.Library.chooseSources(!root.playerMode, sticks.filter(s => !s.on).map(s => s.id), root.sourceFoldersOn);
+        if (changed && !root.playerMode)
+            root.showSources(false);
+    }
+    // all: also an open playlist is left.
+    function showSources(all) {
+        const lib = browser.item ? browser.item.library : null;
+        if (!lib)
+            return;
+        const opened = lib.browse ? lib.browse.openedList : null;
+        const gone = !!opened && !(opened.path && root.sourceGroups.some(g =>
+            g.kind === "stick" ? g.id === opened.path[0] : g.folders.some(f => f.path === opened.path[0])));
+        if (all || gone)
+            root.activeSourceRow = -1;
+        root.applySource();
+        const title = root.sourceGroups.length === 1 ? root.sourceGroups[0].title
+            : root.sourceGroups.length > 1 ? root.sourceGroups.length + " SOURCES" : "";
+        if (all || gone || !opened) {
+            lib.sourceTitle = title;
+            lib.resetBrowse();
+        } else {
+            // The open playlist stays; ALL TRACKS goes back to this title.
+            lib.browse.openedList = Object.assign({}, opened, { sourceTitle: title });
+            if (lib.browse.allTracks)
+                lib.sourceTitle = title;
+        }
+        // Nothing left to show.
+        if (root.sourceGroups.length === 0 && root.browserOpen && ["BROWSE", "PLAYLIST", "SEARCH"].indexOf(root.browserMode) >= 0)
+            root.browserMode = "SOURCE";
+    }
+    readonly property var stickIds: Mixxx.DeviceStatus.slotIds
+    property string stickIdsSeen: ""
+    onStickIdsChanged: {
+        const ids = root.stickIds.join("|");
+        if (ids === root.stickIdsSeen)
+            return;
+        root.stickIdsSeen = ids;
+        root.refreshSources();
+    }
+    // ---- the source of the PLAYER mode: "" (none yet), "USB1", "USB2" or "TABLET" ----
+    property string chosenSource: ""
+    property string chosenTitle: ""
+
+    // Sets the library to the source. DJ mode: the list of all active sources (row 1). PLAYER
+    // mode: the sticks list limited to the files of one stick, or the own folders (row 0).
     function applySource() {
         const lib = browser.item ? browser.item.library : null;
-        if (!lib || root.chosenSource === "")
+        if (!lib)
+            return;
+        if (!root.playerMode) {
+            lib.folderFilter = [];
+            lib.stickFilter = "";
+            lib.sourceGroups = root.sourceGroups;
+            root.activateSource(1);
+            return;
+        }
+        lib.sourceGroups = null;
+        if (root.chosenSource === "")
             return;
         let folders = [];
         let stick = "TABLET";
         if (root.chosenSource === "TABLET") {
-            folders = Object.keys(sourceScreen.activeFolders);
-            // Folders with a Rekordbox export (e.g. a stick copied to the computer) are read like
-            // a stick: if all active folders have one, the stick list shows them (Rekordbox
-            // waveforms, BPM, cues, keys). Otherwise the own library as before.
-            const exportFolders = sourceScreen.folders.filter(f => f.rekordbox).map(f => String(f.path));
-            if (folders.length > 0 && folders.every(f => exportFolders.indexOf(f) >= 0)) {
-                root.activateSource(1);
-                // The device name of such a folder is its path.
-                stick = folders.length === 1 ? folders[0] : "";
-            } else {
-                root.activateSource(0);
-            }
+            root.activateSource(0);
         } else {
             const info = Mixxx.DeviceStatus.stickInfo(root.chosenSource === "USB1" ? 1 : 2);
             stick = info.present && info.id ? String(info.id) : "";
@@ -458,6 +581,7 @@ Item {
             return;
         }
         root.chosenSource = kind;
+        root.chosenTitle = title;
         root.browserMode = "BROWSE";
         const lib = browser.item ? browser.item.library : null;
         if (lib) {
@@ -477,8 +601,6 @@ Item {
             if ((root.chosenSource === "USB1" && !Mixxx.DeviceStatus.stick1Present)
                     || (root.chosenSource === "USB2" && !Mixxx.DeviceStatus.stick2Present)) {
                 root.chosenSource = "";
-                if (root.browserOpen && root.browserMode !== "SOURCE" && root.browserMode !== "TAG LIST")
-                    root.browserMode = "SOURCE";
             }
         }
 
@@ -486,7 +608,7 @@ Item {
     }
     // Screens that need a chosen source.
     function needsSource(name) {
-        return root.chosenSource === "" && (name === "BROWSE" || name === "PLAYLIST" || name === "SEARCH");
+        return root.sourceGroups.length === 0 && (name === "BROWSE" || name === "PLAYLIST" || name === "SEARCH");
     }
 
     function activateSource(row) {
@@ -750,12 +872,13 @@ Item {
         group: "[Library]"
         key: "MoveFocusForward"
 
-        // Pressing the knob toggles the library overlay; on SOURCE it opens the chosen source.
+        // Pressing the knob toggles the library overlay; on SOURCE it switches the chosen source
+        // on or off.
         onValueChanged: {
             if (value > 0) {
                 if (root.browserOpen && root.browserMode === "SOURCE") {
-                    browserIdle.stop();
-                    sourceScreen.openSelected();
+                    browserIdle.restart();
+                    sourceScreen.toggleSelected();
                 } else if (root.browserOpen) {
                     browserIdle.stop();
                     root.browserOpen = false;
@@ -775,7 +898,7 @@ Item {
         }
     }
     // FLX4: SHIFT + pressing the BROWSE knob opens SOURCE (again: closes it); turning the knob
-    // there chooses USB 1 / USB 2 / own storage, pressing it opens that source (like OPEN).
+    // there chooses a stick or the folders, pressing it switches them on or off.
     Mixxx.ControlProxy {
         group: "[Library]"
         key: "MoveFocusBackward"
@@ -812,10 +935,10 @@ Item {
     function loadPressed(deck) {
         if (!root.browserOpen && Date.now() - root.closedByLoadAt < 800)
             return;
-        // DDJ-FLX10: pressing a BROWSE knob is LOAD; on SOURCE it opens the chosen source.
+        // DDJ-FLX10: pressing a BROWSE knob is LOAD; on SOURCE it switches the source.
         if (root.loadOpensLibrary && root.browserOpen && root.browserMode === "SOURCE") {
-            browserIdle.stop();
-            sourceScreen.openSelected();
+            browserIdle.restart();
+            sourceScreen.toggleSelected();
             return;
         }
         if (root.browserOpen) {
@@ -1036,8 +1159,12 @@ Item {
             topMargin: root.topHeight
         }
 
-        chosenSource: root.chosenSource
-        onOpenRequested: (kind, title) => root.chooseSource(kind, title)
+        folders: root.sourceFolders
+        foldersOn: root.sourceFoldersOn
+        sticks: root.sourceSticks
+        onFoldersChangedByUser: root.refreshSources()
+        onFoldersToggled: root.toggleSourceFolders()
+        onStickToggled: key => root.toggleStick(key)
     }
     Loader {
         opacity: root.djCovered ? 0 : 1
@@ -1068,6 +1195,8 @@ Item {
                 const p = root.pendingSource;
                 root.pendingSource = null;
                 root.chooseSource(p.kind, p.title);
+            } else if (!root.playerMode) {
+                root.showSources(true);
             }
         }
         source: "BrowserPanel.qml"

@@ -224,6 +224,29 @@ void collectTracks(const QJsonObject& node, QStringList* pIds) {
     }
 }
 
+// The ids of the tracks the lists can show.
+QSet<QString> knownTrackIds(const QJsonObject& library) {
+    QSet<QString> ids;
+    const QJsonArray tracks = library.value(QStringLiteral("tracks")).toArray();
+    ids.reserve(tracks.size());
+    for (const QJsonValue& value : tracks) {
+        ids.insert(value.toObject().value(QStringLiteral("id")).toString());
+    }
+    return ids;
+}
+
+// Number of tracks of a playlist as its list shows them: a track whose file was moved to the
+// recycle bin is still in the playlist of rekordbox, but not shown.
+int shownTrackCount(const QJsonObject& playlist, const QSet<QString>& known) {
+    int count = 0;
+    for (const QJsonValue& value : playlist.value(QStringLiteral("tracks")).toArray()) {
+        if (known.contains(value.toString())) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 // Whether `id` is `node` or lies inside it.
 bool containsPlaylist(const QJsonObject& node, const QString& id) {
     if (node.value(QStringLiteral("id")).toString() == id) {
@@ -2248,7 +2271,8 @@ void QmlPcSyncProxy::match() {
         QSqlQuery rekordbox(database);
         rekordbox.setForwardOnly(true);
         if (rekordbox.exec(QStringLiteral(
-                    "SELECT artist, title, duration, location FROM rekordbox_library"))) {
+                    "SELECT artist, title, duration, location FROM rekordbox_library "
+                    "WHERE analyze_path IS NOT NULL"))) {
             QSet<QString> seen;
             while (rekordbox.next()) {
                 const QString path = rekordbox.value(3).toString();
@@ -2342,6 +2366,7 @@ void QmlPcSyncProxy::match() {
 }
 
 QVariantList QmlPcSyncProxy::playlistTree() const {
+    const QSet<QString> known = knownTrackIds(m_library);
     std::function<QVariantList(const QJsonArray&, const QString&)> walk =
             [&](const QJsonArray& nodes, const QString& prefix) {
                 QVariantList list;
@@ -2362,8 +2387,7 @@ QVariantList QmlPcSyncProxy::playlistTree() const {
                         node.insert(QStringLiteral("children"), children);
                         node.insert(QStringLiteral("count"), children.size());
                     } else {
-                        node.insert(QStringLiteral("count"),
-                                object.value(QStringLiteral("tracks")).toArray().size());
+                        node.insert(QStringLiteral("count"), shownTrackCount(object, known));
                     }
                     list.append(node);
                 }
@@ -3112,6 +3136,7 @@ bool QmlPcSyncProxy::playlistsEditable() const {
 
 QVariantList QmlPcSyncProxy::playlistList() const {
     QVariantList list;
+    const QSet<QString> known = knownTrackIds(m_library);
     std::function<void(const QJsonArray&, int)> walk = [&](const QJsonArray& nodes, int depth) {
         for (const QJsonValue& value : nodes) {
             const QJsonObject node = value.toObject();
@@ -3122,9 +3147,9 @@ QVariantList QmlPcSyncProxy::playlistList() const {
             entry.insert(QStringLiteral("folder"), folder);
             entry.insert(QStringLiteral("depth"), depth);
             entry.insert(QStringLiteral("count"),
-                    node.value(folder ? QStringLiteral("children") : QStringLiteral("tracks"))
-                            .toArray()
-                            .size());
+                    folder ? static_cast<int>(
+                                     node.value(QStringLiteral("children")).toArray().size())
+                           : shownTrackCount(node, known));
             list.append(entry);
             if (folder) {
                 walk(node.value(QStringLiteral("children")).toArray(), depth + 1);

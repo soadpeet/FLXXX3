@@ -4,6 +4,7 @@
 #include <QLocale>
 #include <QQmlEngine>
 #include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QStringList>
 #include <cmath>
 
@@ -577,14 +578,37 @@ QVariantList QmlLibraryProxy::libraryDirectories() const {
     for (const auto& directory : directories) {
         QVariantMap entry;
         entry.insert(QStringLiteral("path"), directory.path);
-        entry.insert(QStringLiteral("trackCount"), directory.trackCount);
 #ifdef FLXXX3
+        // With the sub-folders (the number of Mixxx is only of the folder itself).
+        QSqlQuery count(s_pLibrary->trackCollectionManager()->internalCollection()->database());
+        count.prepare(QStringLiteral(
+                "SELECT COUNT(*) FROM library JOIN track_locations "
+                "ON library.location = track_locations.id "
+                "WHERE library.mixxx_deleted = 0 AND track_locations.fs_deleted = 0 "
+                "AND substr(track_locations.location, 1, length(:path) + 1) = :pathAgain || '/'"));
+        count.bindValue(QStringLiteral(":path"), directory.path);
+        count.bindValue(QStringLiteral(":pathAgain"), directory.path);
+        entry.insert(QStringLiteral("trackCount"),
+                count.exec() && count.next() ? count.value(0).toInt()
+                                             : static_cast<int>(directory.trackCount));
         // Holds a Rekordbox export: read like a stick (Rekordbox waveforms, BPM, cues, keys).
         entry.insert(QStringLiteral("rekordbox"), RekordboxFeature::hasRekordboxExport(directory.path));
+#else
+        entry.insert(QStringLiteral("trackCount"), directory.trackCount);
 #endif
         result << entry;
     }
     return result;
+}
+
+void QmlLibraryProxy::chooseSources(bool limited, const QStringList& off, bool folders) const {
+#ifdef FLXXX3
+    RekordboxFeature::chooseSources(limited, off, folders);
+#else
+    Q_UNUSED(limited);
+    Q_UNUSED(off);
+    Q_UNUSED(folders);
+#endif
 }
 
 bool QmlLibraryProxy::removeLibraryDirectory(const QString& path) {

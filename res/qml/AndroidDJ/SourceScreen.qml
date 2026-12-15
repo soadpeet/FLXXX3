@@ -3,14 +3,13 @@ import Mixxx 1.0 as Mixxx
 import QtQuick 2.12
 import QtQuick.Controls 2.12
 
-// SOURCE screen (modelled on the XDJ-RX3): the devices on the left (USB 1,
-// USB 2, TABLET), INFO about the selected device on the right. The own music
-// folders of the tablet are managed here (ADD FOLDER / REMOVE). OPEN chooses the
-// device as the source of BROWSE, PLAYLIST and SEARCH.
+// SOURCE screen (modelled on the XDJ-RX3): on the left the sticks that are plugged in and
+// FOLDERS (the own music folders), each with a switch. Everything that is on is shown together
+// in BROWSE, PLAYLIST and SEARCH. On the right INFO about the chosen one; the music folders are
+// managed there (ADD FOLDER / REMOVE).
 Rectangle {
     id: root
 
-    // 0 = USB 1, 1 = USB 2, 2 = TABLET
     // Blocks touches for the main window below (BEAT FX etc.).
     MouseArea {
         acceptedButtons: Qt.AllButtons
@@ -18,14 +17,25 @@ Rectangle {
         preventStealing: true
         onWheel: wheel => wheel.accepted = true
     }
+    // Given by the main window: the sticks { slot, id, key, title, path, on }, the music folders
+    // { path, trackCount, rekordbox } and whether they are on.
+    property var sticks: []
+    property var folders: []
+    property bool foldersOn: false
+    // The chosen row: a stick, or FOLDERS (the last row).
     property int selected: 0
-    // Source that BROWSE shows (set by the main window): "", "USB1", "USB2" or "TABLET".
-    property string chosenSource: ""
+    readonly property int rows: root.sticks.length + 1
+    readonly property bool foldersSelected: root.selected >= root.sticks.length
+    readonly property var stick: root.foldersSelected ? null : root.sticks[root.selected]
+
+    signal stickToggled(string key)
+    signal foldersToggled
+    // A folder was added or removed.
+    signal foldersChangedByUser
     // The sizes below are made for the tablet (about 540 high): smaller screens (phones)
     // get the whole screen scaled down, so that nothing is cut off.
     readonly property real s: Math.max(0.5, Math.min(1.0, root.height / 540, root.width / 480))
     property var info: ({ present: false })
-    property var folders: []
     property string pickerPath: ""
     // Root of the device's own storage (Android: internal storage, Windows: the user folder)
     // and its name (TABLET / PC), from the platform layer.
@@ -33,30 +43,19 @@ Rectangle {
     property var pickerFolders: []
     property string pickerMessage: ""
     property string removePath: ""
-    // Folders switched on for this session (all off after every start: the
-    // sticks are the main source).
-    property var activeFolders: ({})
-    readonly property bool anyFolderActive: Object.keys(root.activeFolders).length > 0
-
-    function toggleFolder(path) {
-        const copy = Object.assign({}, root.activeFolders);
-        if (copy[path])
-            delete copy[path];
-        else
-            copy[path] = true;
-        root.activeFolders = copy;
-    }
-
-    // OPEN: kind is "USB1", "USB2" or "TABLET".
-    signal openRequested(string kind, string title)
-
     // FLX4: BROWSE knob turned / pressed while SOURCE is shown.
     function step(delta) {
-        root.selected = ((root.selected + delta) % 3 + 3) % 3;
+        root.selected = ((root.selected + delta) % root.rows + root.rows) % root.rows;
+        deviceList.positionViewAtIndex(root.selected, ListView.Contain);
     }
-    function openSelected() {
-        if (root.selected !== 2 || root.anyFolderActive)
-            root.openRequested(root.kindOf(root.selected), root.slotTitle(root.selected));
+    function toggleRow(row) {
+        if (row < root.sticks.length)
+            root.stickToggled(root.sticks[row].key);
+        else if (root.folders.length > 0)
+            root.foldersToggled();
+    }
+    function toggleSelected() {
+        root.toggleRow(root.selected);
     }
 
     // EJECT: the stick of the selected slot. Tracks of it that are loaded onto a stopped deck are
@@ -67,9 +66,9 @@ Rectangle {
         ejectMessageTimer.restart();
     }
     function ejectSelected() {
-        if (root.selected === 2)
+        if (!root.stick)
             return;
-        const slot = root.selected + 1;
+        const slot = root.stick.slot;
         const details = Mixxx.DeviceStatus.stickInfo(slot);
         if (!details.present)
             return;
@@ -118,10 +117,6 @@ Rectangle {
         onTriggered: root.ejectMessage = ""
     }
 
-    function kindOf(slot) {
-        return slot === 2 ? "TABLET" : "USB" + (slot + 1);
-    }
-
     function formatBytes(bytes) {
         if (!bytes || bytes <= 0)
             return "-";
@@ -129,33 +124,7 @@ Rectangle {
         return gb >= 100 ? Math.round(gb) + " GB" : gb.toFixed(1) + " GB";
     }
     function refresh() {
-        root.info = root.selected === 2
-                ? Mixxx.DeviceStatus.tabletInfo()
-                : Mixxx.DeviceStatus.stickInfo(root.selected + 1);
-        root.folders = Mixxx.Library.libraryDirectories();
-    }
-    function slotLabel(slot) {
-        if (slot === 2)
-            return root.ownStorage.name;
-        return "USB " + (slot + 1);
-    }
-    // Name of the device: the label of the stick (e.g. BIGGO 2), else USB 1 / 2.
-    function slotTitle(slot) {
-        if (slot === 2)
-            return root.ownStorage.name;
-        const present = slot === 0 ? Mixxx.DeviceStatus.stick1Present : Mixxx.DeviceStatus.stick2Present;
-        if (present) {
-            const details = Mixxx.DeviceStatus.stickInfo(slot + 1);
-            if (details.label)
-                return details.label;
-        }
-        return "USB " + (slot + 1);
-    }
-    function slotSubtitle(slot) {
-        if (slot === 2)
-            return root.ownStorage.name === "PC" ? "This computer" : "Internal storage";
-        const present = slot === 0 ? Mixxx.DeviceStatus.stick1Present : Mixxx.DeviceStatus.stick2Present;
-        return present ? "USB " + (slot + 1) : "NO DEVICE";
+        root.info = root.stick ? Mixxx.DeviceStatus.stickInfo(root.stick.slot) : root.ownStorage;
     }
     function enterPicker(name) {
         root.pickerPath = root.pickerPath + "/" + name;
@@ -184,7 +153,7 @@ Rectangle {
         if (result === 0) {
             Mixxx.Library.rescanLibrary();
             folderPicker.close();
-            root.refresh();
+            root.foldersChangedByUser();
         } else if (result === 1) {
             root.pickerMessage = "This folder is already in the library.";
         } else {
@@ -194,23 +163,14 @@ Rectangle {
 
     color: "#101010"
     onSelectedChanged: refresh()
-    onVisibleChanged: {
-        if (visible) {
-            // Show the device that is the source now.
-            const slot = ["USB1", "USB2", "TABLET"].indexOf(root.chosenSource);
-            if (slot >= 0)
-                root.selected = slot;
-            refresh();
-        }
+    onSticksChanged: {
+        if (root.selected > root.sticks.length)
+            root.selected = root.sticks.length;
+        refresh();
     }
-
-    Connections {
-        function onChanged() {
-            if (root.visible)
-                root.refresh();
-        }
-
-        target: Mixxx.DeviceStatus
+    onVisibleChanged: {
+        if (visible)
+            refresh();
     }
 
     // Everything except the popups, scaled down on small screens.
@@ -223,13 +183,14 @@ Rectangle {
         width: root.width / root.s
 
     // ---- Devices ----
-    Column {
+    Item {
         id: deviceColumn
 
-        spacing: 8
-        width: page.width * 0.38
+        width: page.width * 0.42
 
         anchors {
+            bottom: parent.bottom
+            bottomMargin: 14
             left: parent.left
             leftMargin: 14
             top: parent.top
@@ -237,100 +198,150 @@ Rectangle {
         }
 
         Text {
+            id: deviceTitle
+
             color: "#ffffff"
             font.bold: true
             font.pixelSize: 26
             text: "SOURCE"
         }
-        Repeater {
-            model: 3
+        Text {
+            id: noStick
 
-            Rectangle {
+            color: "#6a6a6a"
+            font.pixelSize: 17
+            text: "No USB stick"
+            visible: root.sticks.length === 0
+
+            anchors {
+                left: parent.left
+                top: deviceTitle.bottom
+                topMargin: 8
+            }
+        }
+        ListView {
+            id: deviceList
+
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            model: root.rows
+            spacing: 8
+
+            anchors {
+                bottom: parent.bottom
+                left: parent.left
+                right: parent.right
+                top: noStick.visible ? noStick.bottom : deviceTitle.bottom
+                topMargin: 8
+            }
+
+            delegate: Rectangle {
                 id: deviceRow
 
                 required property int index
-                readonly property bool present: index === 2 ||
-                        (index === 0 ? Mixxx.DeviceStatus.stick1Present : Mixxx.DeviceStatus.stick2Present)
+                readonly property bool isFolders: index >= root.sticks.length
+                readonly property var stick: isFolders ? null : root.sticks[index]
+                readonly property bool on: isFolders ? root.foldersOn && root.folders.length > 0 : stick.on
 
                 border.color: root.selected === index ? "#1fb0f0" : "#3a3a3a"
                 border.width: root.selected === index ? 3 : 1
                 color: root.selected === index ? "#10293f" : "#1a1a1a"
                 height: 92
-                width: parent.width
+                width: ListView.view.width - 2
+                // Scaled down the list would cut off the left border.
+                x: 1
 
                 // device icon: a small drive
                 Rectangle {
+                    id: deviceIcon
+
                     anchors {
                         left: parent.left
                         leftMargin: 16
                         verticalCenter: parent.verticalCenter
                     }
-                    border.color: deviceRow.present ? "#ffffff" : "#5a5a5a"
+                    border.color: deviceRow.on ? "#ffffff" : "#5a5a5a"
                     border.width: 2
-                    color: deviceRow.index === 2 ? "#1f6fe0" : (deviceRow.present ? "#27a8e0" : "transparent")
+                    color: !deviceRow.on ? "transparent" : (deviceRow.isFolders ? "#1f6fe0" : "#27a8e0")
                     height: 44
                     radius: 4
                     width: 60
 
                     Text {
                         anchors.centerIn: parent
-                        color: "#000000"
+                        color: deviceRow.on ? "#000000" : "#8a8a8a"
                         font.bold: true
                         font.pixelSize: 18
-                        text: deviceRow.index === 2 ? "T" : "USB"
-                    }
-                }
-                // The device that BROWSE shows now.
-                Rectangle {
-                    color: "#ff9a2e"
-                    height: 22
-                    visible: root.chosenSource === root.kindOf(deviceRow.index)
-                    width: inUseText.implicitWidth + 12
-
-                    anchors {
-                        right: parent.right
-                        rightMargin: 8
-                        top: parent.top
-                        topMargin: 8
-                    }
-
-                    Text {
-                        id: inUseText
-
-                        anchors.centerIn: parent
-                        color: "#000000"
-                        font.bold: true
-                        font.pixelSize: 13
-                        text: "SOURCE"
-                    }
-                }
-                Column {
-                    anchors {
-                        left: parent.left
-                        leftMargin: 98
-                        right: parent.right
-                        rightMargin: 10
-                        verticalCenter: parent.verticalCenter
-                    }
-
-                    Text {
-                        color: deviceRow.present ? "#ffffff" : "#6a6a6a"
-                        font.bold: true
-                        font.pixelSize: 24
-                        text: root.slotTitle(deviceRow.index)
-                    }
-                    Text {
-                        color: deviceRow.present ? "#9a9a9a" : "#6a6a6a"
-                        elide: Text.ElideRight
-                        font.pixelSize: 17
-                        text: root.slotSubtitle(deviceRow.index)
-                        width: parent.width
+                        text: deviceRow.isFolders ? "DIR" : "USB"
                     }
                 }
                 TapHandler {
                     gesturePolicy: TapHandler.WithinBounds
 
                     onTapped: root.selected = deviceRow.index
+                }
+                Column {
+                    anchors {
+                        left: deviceIcon.right
+                        leftMargin: 14
+                        right: deviceSwitch.left
+                        rightMargin: 10
+                        verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        color: deviceRow.on ? "#ffffff" : "#8a8a8a"
+                        elide: Text.ElideRight
+                        font.bold: true
+                        font.pixelSize: 24
+                        text: deviceRow.isFolders ? "FOLDERS" : deviceRow.stick.title
+                        width: parent.width
+                    }
+                    Text {
+                        color: "#9a9a9a"
+                        elide: Text.ElideRight
+                        font.pixelSize: 17
+                        text: !deviceRow.isFolders ? "USB " + deviceRow.stick.slot
+                            : root.folders.length === 0 ? "No folder added"
+                            : root.folders.length === 1 ? "1 music folder" : root.folders.length + " music folders"
+                        width: parent.width
+                    }
+                }
+                // ON / OFF
+                Rectangle {
+                    id: deviceSwitch
+
+                    border.color: deviceRow.on ? "#1fb0f0" : "#5a5a5a"
+                    border.width: 2
+                    color: deviceRow.on ? "#1f6fe0" : "#202020"
+                    height: 52
+                    opacity: deviceRow.isFolders && root.folders.length === 0 ? 0.4 : 1
+                    radius: 4
+                    width: 84
+
+                    anchors {
+                        right: parent.right
+                        rightMargin: 14
+                        verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: "#ffffff"
+                        font.bold: true
+                        font.pixelSize: 20
+                        text: deviceRow.on ? "ON" : "OFF"
+                    }
+                    TapHandler {
+                        // Only the switch, not the row below it.
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+
+                        onTapped: {
+                            const row = deviceRow.index;
+                            root.selected = row;
+                            root.toggleRow(row);
+                        }
+                    }
                 }
             }
         }
@@ -379,11 +390,13 @@ Rectangle {
             font.bold: true
             font.pixelSize: 30
             text: "NO DEVICE"
-            visible: !root.info.present
+            visible: !root.foldersSelected && !root.info.present
         }
         Column {
+            id: infoColumn
+
             spacing: 10
-            visible: root.info.present
+            visible: root.foldersSelected || root.info.present
 
             anchors {
                 left: parent.left
@@ -399,7 +412,7 @@ Rectangle {
                 elide: Text.ElideRight
                 font.bold: true
                 font.pixelSize: 26
-                text: root.info.label ? root.info.label : root.slotTitle(root.selected)
+                text: root.foldersSelected ? "MUSIC FOLDERS" : (root.info.label || (root.stick ? root.stick.title : ""))
                 width: parent.width
             }
             Text {
@@ -407,10 +420,12 @@ Rectangle {
                 elide: Text.ElideMiddle
                 font.pixelSize: 16
                 text: root.info.path ? root.info.path : ""
+                visible: !root.foldersSelected
                 width: parent.width
             }
             // Capacity
             Rectangle {
+                visible: !root.foldersSelected
                 border.color: "#4a4a4a"
                 color: "#101010"
                 height: 14
@@ -426,27 +441,40 @@ Rectangle {
                 color: "#cfcfcf"
                 font.pixelSize: 17
                 text: root.formatBytes(root.info.free) + " free of " + root.formatBytes(root.info.total)
+                visible: !root.foldersSelected
             }
             Text {
                 color: "#8a8a8a"
                 font.pixelSize: 16
-                text: "OPEN makes this stick the source: BROWSE, PLAYLIST and SEARCH show its tracks."
-                visible: root.selected !== 2
+                text: root.foldersSelected ? "ON shows all these folders together with the sticks that are on."
+                    : "Everything that is ON is shown together in BROWSE, PLAYLIST and SEARCH."
                 width: parent.width
                 wrapMode: Text.WordWrap
             }
-            // Own music folders of the tablet.
-            Text {
-                color: "#8a8a8a"
-                font.bold: true
-                font.pixelSize: 18
-                text: "MUSIC FOLDERS"
-                visible: root.selected === 2
-            }
-            Repeater {
-                model: root.selected === 2 ? root.folders : []
+        }
+        // Own music folders.
+        ListView {
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            model: root.folders
+            spacing: 8
+            visible: root.foldersSelected
 
-                Rectangle {
+            ScrollBar.vertical: ScrollBar {
+            }
+
+            anchors {
+                bottom: infoButtons.top
+                bottomMargin: 10
+                left: parent.left
+                leftMargin: 14
+                right: parent.right
+                rightMargin: 14
+                top: infoColumn.bottom
+                topMargin: 10
+            }
+
+            delegate: Rectangle {
                     id: folderRow
 
                     required property var modelData
@@ -454,47 +482,20 @@ Rectangle {
                     border.color: "#3a3a3a"
                     color: "#1a1a1a"
                     height: 46
-                    width: parent.width
+                    width: ListView.view.width
 
                     Text {
                         anchors {
                             left: parent.left
                             leftMargin: 10
-                            right: activeButton.left
-                            rightMargin: 8
-                            verticalCenter: parent.verticalCenter
-                        }
-                        color: root.activeFolders[folderRow.modelData.path] ? "#ffffff" : "#8a8a8a"
-                        elide: Text.ElideMiddle
-                        font.pixelSize: 16
-                        text: folderRow.modelData.path + "  (" + folderRow.modelData.trackCount + ")"
-                    }
-                    Rectangle {
-                        id: activeButton
-
-                        readonly property bool on: root.activeFolders[folderRow.modelData.path] === true
-
-                        border.color: on ? "#1fb0f0" : "#5a5a5a"
-                        color: on ? "#1f6fe0" : "#202020"
-                        height: 34
-                        width: 100
-
-                        anchors {
                             right: removeButton.left
                             rightMargin: 8
                             verticalCenter: parent.verticalCenter
                         }
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: "#ffffff"
-                            font.bold: true
-                            font.pixelSize: 15
-                            text: activeButton.on ? "ACTIVE" : "OFF"
-                        }
-                        TapHandler {
-                            onTapped: root.toggleFolder(folderRow.modelData.path)
-                        }
+                        color: root.foldersOn ? "#ffffff" : "#8a8a8a"
+                        elide: Text.ElideMiddle
+                        font.pixelSize: 16
+                        text: folderRow.modelData.path + "  (" + folderRow.modelData.trackCount + ")"
                     }
                     Rectangle {
                         id: removeButton
@@ -525,7 +526,6 @@ Rectangle {
                             }
                         }
                     }
-                }
             }
         }
         Text {
@@ -543,8 +543,10 @@ Rectangle {
         }
         // Buttons at the bottom of the INFO panel.
         Row {
+            id: infoButtons
+
             spacing: 12
-            visible: root.info.present
+            visible: root.foldersSelected || root.info.present
 
             anchors {
                 bottom: parent.bottom
@@ -557,7 +559,7 @@ Rectangle {
                 border.width: 2
                 color: addTap.pressed ? "#10293f" : "#141414"
                 height: 56
-                visible: root.selected === 2
+                visible: root.foldersSelected
                 width: infoPanel.buttonWidth
 
                 Text {
@@ -578,7 +580,7 @@ Rectangle {
                 border.width: 2
                 color: ejectTap.pressed ? "#3a2a10" : "#141414"
                 height: 56
-                visible: root.selected !== 2
+                visible: !root.foldersSelected
                 width: infoPanel.buttonWidth
 
                 Text {
@@ -592,28 +594,6 @@ Rectangle {
                     id: ejectTap
 
                     onTapped: root.ejectSelected()
-                }
-            }
-            Rectangle {
-                readonly property bool usable: root.selected !== 2 || root.anyFolderActive
-
-                border.color: "#5a5a5a"
-                color: usable ? (openTap.pressed ? "#1f8fe0" : "#1f6fe0") : "#202020"
-                height: 56
-                width: infoPanel.buttonWidth
-
-                Text {
-                    anchors.centerIn: parent
-                    color: "#ffffff"
-                    font.bold: true
-                    font.pixelSize: Math.min(20, Math.floor(infoPanel.buttonWidth / 8))
-                    text: "OPEN"
-                }
-                TapHandler {
-                    id: openTap
-
-                    enabled: parent.usable
-                    onTapped: root.openRequested(root.kindOf(root.selected), root.slotTitle(root.selected))
                 }
             }
         }
@@ -796,7 +776,7 @@ Rectangle {
             Text {
                 color: "#9a9a9a"
                 font.pixelSize: 15
-                text: "Its tracks disappear from the library. The files stay on the tablet."
+                text: "Its tracks disappear from the library. The files stay where they are."
                 width: parent.width
                 wrapMode: Text.WordWrap
             }
@@ -820,7 +800,7 @@ Rectangle {
                         onTapped: {
                             Mixxx.Library.removeLibraryDirectory(root.removePath);
                             confirmRemove.close();
-                            root.refresh();
+                            root.foldersChangedByUser();
                         }
                     }
                 }

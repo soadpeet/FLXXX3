@@ -10,7 +10,7 @@ import "." as DJ
 // - which infos of a track are shown, in the library and on the song screen (or the same in both)
 // - which texts can be changed right on the song screen (at most 3)
 // - the matching keys; on the computer the transparency of the window
-// - mode, start mode, music folders, rescan (the source: phone only, computer: sidebar).
+// - mode, start mode, music folders (the source: phone only, computer: sidebar).
 // Every change is saved at once (Mixxx.Config android settings).
 Popup {
     // ESC closes it (keyboard focus while open).
@@ -469,11 +469,6 @@ Popup {
                     action: "folders"
                     hint: "Add or remove folders"
                     text: "Music folders"
-                }
-                ActionRow {
-                    action: "rescan"
-                    hint: "New, changed and moved files"
-                    text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan"
                 }
                 ActionRow {
                     action: "foldersort"

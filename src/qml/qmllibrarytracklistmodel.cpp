@@ -3,6 +3,7 @@
 #include "library/rekordbox/rekordboxfeature.h"
 
 #include <QCollator>
+#include <QDir>
 #include <algorithm>
 
 #include <qnamespace.h>
@@ -233,7 +234,7 @@ QmlTrackProxy* QmlLibraryTrackListModel::getTrack(int row) const {
 bool QmlLibraryTrackListModel::prefetch(int row) {
 #ifdef FLXXX3
     auto* const pRekordbox = dynamic_cast<RekordboxPlaylistModel*>(sourceModel());
-    if (pRekordbox) {
+    if (pRekordbox && !pRekordbox->isFolderTrack(sourceModel()->index(row, 0))) {
         connect(pRekordbox,
                 &RekordboxPlaylistModel::trackPrefetched,
                 this,
@@ -245,7 +246,9 @@ bool QmlLibraryTrackListModel::prefetch(int row) {
     auto* const pTrackModel = dynamic_cast<TrackModel*>(sourceModel());
     if (pTrackModel && row >= 0 && row < sourceModel()->rowCount()) {
         const QString location = getUrl(row).toLocalFile();
-        const TrackId trackId = pTrackModel->getTrackId(sourceModel()->index(row, 0));
+        const QModelIndex rowIndex = sourceModel()->index(row, 0);
+        const TrackId trackId = pRekordbox ? pRekordbox->folderTrackId(rowIndex)
+                                           : pTrackModel->getTrackId(rowIndex);
         const double seconds = rowInfo(row).value(QStringLiteral("duration")).toDouble();
         Library* const pLibrary = QmlLibraryProxy::get();
         QPointer<QmlLibraryTrackListModel> pThis(this);
@@ -269,7 +272,7 @@ bool QmlLibraryTrackListModel::prefetch(int row) {
 bool QmlLibraryTrackListModel::hasPreview(int row) const {
 #ifdef FLXXX3
     auto* const pRekordbox = dynamic_cast<RekordboxPlaylistModel*>(sourceModel());
-    if (pRekordbox) {
+    if (pRekordbox && !pRekordbox->isFolderTrack(sourceModel()->index(row, 0))) {
         return pRekordbox->hasPreview(sourceModel()->index(row, 0));
     }
     if (row >= 0 && row < rowCount()) {
@@ -288,7 +291,7 @@ void QmlLibraryTrackListModel::slotTrackPrefetched() {
 QmlTrackProxy* QmlLibraryTrackListModel::getPreviewTrack(int row) const {
 #ifdef FLXXX3
     auto* const pRekordbox = dynamic_cast<RekordboxPlaylistModel*>(sourceModel());
-    if (pRekordbox) {
+    if (pRekordbox && !pRekordbox->isFolderTrack(sourceModel()->index(row, 0))) {
         const TrackPointer pTrack = pRekordbox->previewTrack(sourceModel()->index(row, 0));
         if (!pTrack) {
             return nullptr;
@@ -413,6 +416,8 @@ QVariantList QmlLibraryTrackListModel::distinctField(const QString& field) const
                                 .toString()
                                 .trimmed();
         if (field == QLatin1String("folder")) {
+            // Windows: the column shows the path with backslashes.
+            value = QDir::fromNativeSeparators(value);
             const int slash = value.lastIndexOf(QLatin1Char('/'));
             value = slash > 0 ? value.left(slash) : QString();
         } else if (field == QLatin1String("bpm")) {

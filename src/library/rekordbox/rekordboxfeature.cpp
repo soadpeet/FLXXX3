@@ -348,11 +348,12 @@ QList<TreeItem*> findRekordboxDevices(const QStringList& libraryFolders) {
     // Library folders that hold a Rekordbox export (e.g. a stick copied to the computer) are
     // read like a stick. The folder path is the name of the device: it is unique and the
     // BROWSE screen filters by it.
+    // The others are one playlist each (rebuildFolderTracks()).
     for (const QString& folder : libraryFolders) {
-        if (!findRekordboxPdbPath(folder).isEmpty()) {
-            foundDevices << new TreeItem(QString(folder),
-                    QVariant(QList<QString>{folder, IS_RECORDBOX_DEVICE}));
-        }
+        foundDevices << new TreeItem(QString(folder),
+                QVariant(QList<QString>{folder,
+                        findRekordboxPdbPath(folder).isEmpty() ? IS_NOT_RECORDBOX_DEVICE
+                                                               : IS_RECORDBOX_DEVICE}));
     }
 #else
     Q_UNUSED(libraryFolders);
@@ -888,66 +889,39 @@ void buildPlaylistTree(
 void clearDeviceTables(QSqlDatabase& database, TreeItem* child) {
     ScopedTransaction transaction(database);
 
-    int trackID = -1;
-    int playlistID = kInvalidPlaylistId;
-    QSqlQuery tracksQuery(database);
-    tracksQuery.prepare("select id from " + kRekordboxLibraryTable + " where device=:device");
-    tracksQuery.bindValue(":device", child->getLabel());
+    const QString device = child->getLabel();
+    const QString devicePath = child->getData().toList().value(0).toString();
+    const QString playlistPrefix = devicePath + kPLaylistPathDelimiter;
 
-    QSqlQuery deletePlaylistsQuery(database);
-    deletePlaylistsQuery.prepare("delete from " + kRekordboxPlaylistsTable + " where id=:id");
-
-    QSqlQuery deletePlaylistTracksQuery(database);
-    deletePlaylistTracksQuery.prepare("delete from " +
-            kRekordboxPlaylistTracksTable + " where playlist_id=:playlist_id");
-
-    if (!tracksQuery.exec()) {
-        LOG_FAILED_QUERY(tracksQuery)
-                << "device:" << child->getLabel();
+    // The playlists of the device by their names, also the empty ones: a playlist that stays
+    // behind makes reading the device again fail (the names are unique).
+    const QString devicePlaylists = QStringLiteral(
+            "(name = :path OR substr(name, 1, length(:prefix)) = :prefix)");
+    QSqlQuery playlistTracksQuery(database);
+    playlistTracksQuery.prepare("delete from " + kRekordboxPlaylistTracksTable +
+            " where playlist_id in (select id from " + kRekordboxPlaylistsTable + " where " +
+            devicePlaylists + ") or track_id in (select id from " + kRekordboxLibraryTable +
+            " where device = :device)");
+    playlistTracksQuery.bindValue(":path", devicePath);
+    playlistTracksQuery.bindValue(":prefix", playlistPrefix);
+    playlistTracksQuery.bindValue(":device", device);
+    if (!playlistTracksQuery.exec()) {
+        LOG_FAILED_QUERY(playlistTracksQuery) << "device:" << device;
     }
 
-    while (tracksQuery.next()) {
-        trackID = tracksQuery.value(tracksQuery.record().indexOf("id")).toInt();
-
-        QSqlQuery playlistTracksQuery(database);
-        playlistTracksQuery.prepare("select playlist_id from " +
-                kRekordboxPlaylistTracksTable + " where track_id=:track_id");
-        playlistTracksQuery.bindValue(":track_id", trackID);
-
-        if (!playlistTracksQuery.exec()) {
-            LOG_FAILED_QUERY(playlistTracksQuery)
-                    << "trackID:" << trackID;
-        }
-
-        while (playlistTracksQuery.next()) {
-            playlistID = playlistTracksQuery
-                                 .value(playlistTracksQuery.record().indexOf(
-                                         "playlist_id"))
-                                 .toInt();
-
-            deletePlaylistsQuery.bindValue(":id", playlistID);
-
-            if (!deletePlaylistsQuery.exec()) {
-                LOG_FAILED_QUERY(deletePlaylistsQuery)
-                        << "playlistID:" << playlistID;
-            }
-
-            deletePlaylistTracksQuery.bindValue(":playlist_id", playlistID);
-
-            if (!deletePlaylistTracksQuery.exec()) {
-                LOG_FAILED_QUERY(deletePlaylistTracksQuery)
-                        << "playlistID:" << playlistID;
-            }
-        }
+    QSqlQuery playlistsQuery(database);
+    playlistsQuery.prepare("delete from " + kRekordboxPlaylistsTable + " where " + devicePlaylists);
+    playlistsQuery.bindValue(":path", devicePath);
+    playlistsQuery.bindValue(":prefix", playlistPrefix);
+    if (!playlistsQuery.exec()) {
+        LOG_FAILED_QUERY(playlistsQuery) << "device:" << device;
     }
 
     QSqlQuery deleteTracksQuery(database);
     deleteTracksQuery.prepare("delete from " + kRekordboxLibraryTable + " where device=:device");
-    deleteTracksQuery.bindValue(":device", child->getLabel());
-
+    deleteTracksQuery.bindValue(":device", device);
     if (!deleteTracksQuery.exec()) {
-        LOG_FAILED_QUERY(deleteTracksQuery)
-                << "device:" << child->getLabel();
+        LOG_FAILED_QUERY(deleteTracksQuery) << "device:" << device;
     }
 
     transaction.commit();
@@ -2129,6 +2103,9 @@ TrackPointer RekordboxPlaylistModel::getTrack(const QModelIndex& index) const {
             index, ColumnCache::COLUMN_TRACKLOCATIONSTABLE_LOCATION)
                                .toString();
 #ifdef FLXXX3
+    if (isFolderTrack(index)) {
+        return BaseExternalPlaylistModel::getTrack(index);
+    }
     if (const TrackPointer pCached = cachedTrack(location)) {
         return pCached;
     }
@@ -2167,6 +2144,18 @@ namespace {
 // The waveform previews of the list rows: temporary tracks, kept for the rows that were shown.
 QHash<QString, TrackPointer> s_previewCache;
 } // namespace
+
+bool RekordboxPlaylistModel::isFolderTrack(const QModelIndex& index) const {
+    return getFieldVariant(index, ColumnCache::COLUMN_REKORDBOX_ANALYZE_PATH).toString().isEmpty();
+}
+
+TrackId RekordboxPlaylistModel::folderTrackId(const QModelIndex& index) const {
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT rb_id FROM ") + kRekordboxLibraryTable +
+            QStringLiteral(" WHERE analyze_path IS NULL AND location = :location"));
+    query.bindValue(QStringLiteral(":location"), getTrackLocation(index));
+    return query.exec() && query.next() ? TrackId(query.value(0)) : TrackId();
+}
 
 TrackPointer RekordboxPlaylistModel::previewTrack(const QModelIndex& index) const {
     const QString location = getFieldVariant(
@@ -3637,8 +3626,13 @@ void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
     }
     QSqlQuery query(g_pRekordboxCollection->database());
     query.prepare(QStringLiteral("SELECT analyze_path, key, color FROM ") + kRekordboxLibraryTable +
-            QStringLiteral(" WHERE substr(location, -length(:rel)) = :rel LIMIT 1"));
+            // Two sticks can hold the same file: the one of this stick counts.
+            QStringLiteral(" WHERE analyze_path IS NOT NULL "
+                           "AND substr(location, -length(:rel)) = :rel "
+                           "ORDER BY instr(location, :volume) > 0 DESC LIMIT 1"));
     query.bindValue(QStringLiteral(":rel"), relative);
+    const QString volume = mixxx::platform::removableVolumeIdOfPath(location);
+    query.bindValue(QStringLiteral(":volume"), volume);
     if (!query.exec() || !query.next()) {
         return;
     }
@@ -3660,8 +3654,13 @@ void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
     positionQuery.prepare(QStringLiteral("SELECT pt.position FROM ") +
             kRekordboxPlaylistTracksTable + QStringLiteral(" pt JOIN ") + kRekordboxLibraryTable +
             QStringLiteral(" l ON l.id = pt.track_id WHERE substr(l.location, -length(:rel)) = :rel "
-                           "ORDER BY pt.playlist_id LIMIT 1"));
+                           "AND l.analyze_path IS NOT NULL "
+                           "ORDER BY instr(l.location, :volume) > 0 DESC, "
+                           // The combined list of all sources is no list of the stick.
+                           "(SELECT name FROM rekordbox_playlists p WHERE p.id = pt.playlist_id) "
+                           "= 'ALL STICKS', pt.playlist_id LIMIT 1"));
     positionQuery.bindValue(QStringLiteral(":rel"), relative);
+    positionQuery.bindValue(QStringLiteral(":volume"), volume);
     if (positionQuery.exec() && positionQuery.next()) {
         const int position = positionQuery.value(0).toInt();
         if (position > 0) {
@@ -3670,6 +3669,21 @@ void RekordboxFeature::importDataForTrack(const TrackPointer& pTrack) {
     }
 }
 #endif
+
+namespace {
+// The sources of the DJ mode, see chooseSources().
+struct SourceChoice {
+    // False (PLAYER mode): every stick, no music folders.
+    bool limited = false;
+    QStringList off;
+    bool folders = false;
+    bool operator==(const SourceChoice& other) const {
+        return limited == other.limited && off == other.off && folders == other.folders;
+    }
+};
+SourceChoice s_sourceChoice;
+QPointer<RekordboxFeature> s_pSourceFeature;
+} // namespace
 
 RekordboxFeature::RekordboxFeature(
         Library* pLibrary,
@@ -3754,6 +3768,31 @@ RekordboxFeature::RekordboxFeature(
     connect(&m_mountedFutureWatcher, &QFutureWatcher<QSet<QString>>::finished, this, &RekordboxFeature::onMountedVolumesRead);
     pVolumeTimer->start(2000);
     QTimer::singleShot(0, this, &RekordboxFeature::checkRemovableVolumes);
+
+    // The music folders as a source of the DJ mode follow the library.
+    s_pSourceFeature = this;
+    m_folderTimer.setSingleShot(true);
+    m_folderTimer.setInterval(700);
+    connect(&m_folderTimer, &QTimer::timeout, this, [this]() {
+        if (m_tracksFuture.isRunning()) {
+            m_folderTimer.start();
+        } else if (rebuildFolderTracks()) {
+            rebuildAllSticksList();
+            showCurrentList();
+        }
+    });
+    connect(pLibrary->trackCollectionManager(),
+            &TrackCollectionManager::libraryScanFinished,
+            &m_folderTimer,
+            qOverload<>(&QTimer::start));
+    connect(m_pTrackCollection,
+            &TrackCollection::tracksRemoved,
+            &m_folderTimer,
+            qOverload<>(&QTimer::start));
+    connect(m_pTrackCollection,
+            &TrackCollection::tracksChanged,
+            this,
+            &RekordboxFeature::onLibraryTracksChanged);
 #endif
 }
 
@@ -3864,19 +3903,199 @@ void RekordboxFeature::parseNextDevice() {
     m_manualScan = false;
 }
 
-// One list with the tracks of all sticks that are plugged in.
+// ---- the sources of the DJ mode: sticks and music folders, each can be switched off ----
+
+// static
+void RekordboxFeature::chooseSources(bool limited, const QStringList& off, bool folders) {
+    const SourceChoice choice{limited, off, folders};
+    if (choice == s_sourceChoice) {
+        return;
+    }
+    s_sourceChoice = choice;
+    if (s_pSourceFeature) {
+        s_pSourceFeature->refreshSources();
+    }
+}
+
+void RekordboxFeature::refreshSources() {
+    if (m_tracksFuture.isRunning()) {
+        return; // a stick is being written into the tables: onTracksFound() does it
+    }
+    rebuildFolderTracks();
+    rebuildAllSticksList();
+    showCurrentList();
+}
+
+bool RekordboxFeature::isSourceActive(const QString& devicePath) const {
+    if (!s_sourceChoice.limited) {
+        return true;
+    }
+    if (m_libraryFolders.contains(devicePath)) {
+        return s_sourceChoice.folders;
+    }
+    // "E:/" -> "E:", "/storage/<id>" -> "<id>": as QmlDeviceStatusProxy names the sticks.
+    QString id = devicePath;
+    while (id.endsWith(QLatin1Char('/'))) {
+        id.chop(1);
+    }
+    id = id.mid(id.lastIndexOf(QLatin1Char('/')) + 1);
+    return !s_sourceChoice.off.contains(id, Qt::CaseInsensitive);
+}
+
+// The tracks of the music folders next to those of the sticks, one playlist per folder, so that
+// one list can hold both. Their rows have no analyze_path; rb_id is the id of the library.
+// Returns true if tracks came or went.
+bool RekordboxFeature::rebuildFolderTracks() {
+    if (!s_sourceChoice.limited || !s_sourceChoice.folders) {
+        return false;
+    }
+    QSqlDatabase database = m_pTrackCollection->database();
+    const QString fromLibrary = QStringLiteral(
+            " FROM library JOIN track_locations ON library.location = track_locations.id "
+            "WHERE COALESCE(library.mixxx_deleted, 0) = 0 "
+            "AND COALESCE(track_locations.fs_deleted, 0) = 0 "
+            "AND substr(track_locations.location, 1, length(:prefix)) = :prefix ");
+    const auto folderPrefix = [](const QString& folder) {
+        return folder.endsWith(QLatin1Char('/')) ? folder : folder + QLatin1Char('/');
+    };
+    // Unchanged: the list on the screen stays as it is.
+    QString stamp;
+    for (const QString& folder : std::as_const(m_plainFolders)) {
+        QSqlQuery query(database);
+        query.prepare(QStringLiteral("SELECT COUNT(*), COALESCE(SUM(library.id), 0), "
+                                     "COALESCE(MAX(library.id), 0)") +
+                fromLibrary);
+        query.bindValue(QStringLiteral(":prefix"), folderPrefix(folder));
+        if (!query.exec() || !query.next()) {
+            LOG_FAILED_QUERY(query);
+            return false;
+        }
+        stamp += folder + QLatin1Char('|') + query.value(0).toString() + QLatin1Char('|') +
+                query.value(1).toString() + QLatin1Char('|') + query.value(2).toString() +
+                QLatin1Char('\n');
+    }
+    if (stamp == m_folderStamp) {
+        return false;
+    }
+    ScopedTransaction transaction(database);
+    for (const QString& statement : QStringList{
+                 QStringLiteral("DELETE FROM ") + kRekordboxPlaylistTracksTable +
+                         QStringLiteral(" WHERE track_id IN (SELECT id FROM ") +
+                         kRekordboxLibraryTable + QStringLiteral(" WHERE analyze_path IS NULL)"),
+                 QStringLiteral("DELETE FROM ") + kRekordboxLibraryTable +
+                         QStringLiteral(" WHERE analyze_path IS NULL"),
+         }) {
+        QSqlQuery query(database);
+        if (!query.exec(statement)) {
+            LOG_FAILED_QUERY(query);
+            return false;
+        }
+    }
+    for (const QString& folder : std::as_const(m_plainFolders)) {
+        QSqlQuery playlist(database);
+        playlist.prepare(QStringLiteral("INSERT OR IGNORE INTO ") + kRekordboxPlaylistsTable +
+                QStringLiteral(" (name) VALUES (:name)"));
+        playlist.bindValue(QStringLiteral(":name"), folder);
+        if (!playlist.exec()) {
+            LOG_FAILED_QUERY(playlist);
+            return false;
+        }
+        // A folder inside another one: its files are in the list once.
+        QSqlQuery tracks(database);
+        tracks.prepare(QStringLiteral("INSERT OR IGNORE INTO ") + kRekordboxLibraryTable +
+                QStringLiteral(" (rb_id, artist, album_artist, title, album, year, genre, "
+                               "tracknumber, location, comment, duration, bitrate, bpm, key, "
+                               "key_id, filetype, rating, analyze_path, device, color) "
+                               "SELECT library.id, artist, album_artist, title, album, year, "
+                               "genre, tracknumber, track_locations.location, comment, "
+                               "CAST(ROUND(duration) AS INTEGER), bitrate, bpm, key, key_id, "
+                               "LOWER(filetype), rating, NULL, :device, color") +
+                fromLibrary);
+        tracks.bindValue(QStringLiteral(":device"), folder);
+        tracks.bindValue(QStringLiteral(":prefix"), folderPrefix(folder));
+        if (!tracks.exec()) {
+            LOG_FAILED_QUERY(tracks);
+            return false;
+        }
+    }
+    // By location, not by device: the files of a folder inside another one are in both lists.
+    for (const QString& folder : std::as_const(m_plainFolders)) {
+        QSqlQuery list(database);
+        list.prepare(QStringLiteral("INSERT INTO ") + kRekordboxPlaylistTracksTable +
+                QStringLiteral(" (playlist_id, track_id, position) "
+                               "SELECT (SELECT id FROM ") +
+                kRekordboxPlaylistsTable +
+                QStringLiteral(" WHERE name = :name), id, "
+                               "ROW_NUMBER() OVER (ORDER BY artist COLLATE NOCASE, "
+                               "title COLLATE NOCASE) FROM ") +
+                kRekordboxLibraryTable +
+                QStringLiteral(" WHERE analyze_path IS NULL "
+                               "AND substr(location, 1, length(:prefix)) = :prefix"));
+        list.bindValue(QStringLiteral(":name"), folder);
+        list.bindValue(QStringLiteral(":prefix"), folderPrefix(folder));
+        if (!list.exec()) {
+            LOG_FAILED_QUERY(list);
+            return false;
+        }
+    }
+    transaction.commit();
+    m_folderStamp = stamp;
+    return true;
+}
+
+// Tags, BPM or key of library tracks changed (e.g. analysed): their rows follow.
+void RekordboxFeature::onLibraryTracksChanged(const QSet<TrackId>& trackIds) {
+    if (m_folderStamp.isEmpty() || trackIds.isEmpty() || m_tracksFuture.isRunning()) {
+        return;
+    }
+    QStringList ids;
+    ids.reserve(trackIds.size());
+    for (const TrackId& trackId : trackIds) {
+        ids << trackId.toString();
+    }
+    const QString rows = QStringLiteral(" WHERE analyze_path IS NULL AND rb_id IN (") +
+            ids.join(QLatin1Char(',')) + QLatin1Char(')');
+    QSqlDatabase database = m_pTrackCollection->database();
+    QSqlQuery find(database);
+    if (!find.exec(QStringLiteral("SELECT id FROM ") + kRekordboxLibraryTable + rows)) {
+        LOG_FAILED_QUERY(find);
+        return;
+    }
+    QSet<TrackId> changed;
+    while (find.next()) {
+        changed.insert(TrackId(find.value(0)));
+    }
+    if (changed.isEmpty()) {
+        return;
+    }
+    QSqlQuery update(database);
+    if (!update.exec(QStringLiteral("UPDATE ") + kRekordboxLibraryTable +
+                QStringLiteral(" SET (artist, album_artist, title, album, year, genre, "
+                               "tracknumber, comment, duration, bitrate, bpm, key, key_id, "
+                               "rating, color) = (SELECT l.artist, l.album_artist, l.title, "
+                               "l.album, l.year, l.genre, l.tracknumber, l.comment, "
+                               "CAST(ROUND(l.duration) AS INTEGER), l.bitrate, l.bpm, l.key, "
+                               "l.key_id, l.rating, l.color FROM library l WHERE l.id = ") +
+                kRekordboxLibraryTable + QStringLiteral(".rb_id)") + rows)) {
+        LOG_FAILED_QUERY(update);
+        return;
+    }
+    m_trackSource->slotTracksAddedOrChanged(changed);
+}
+
+// One list with the tracks of all sources that are switched on.
 void RekordboxFeature::rebuildAllSticksList() {
     const QString allName = QStringLiteral("ALL STICKS");
     QSqlDatabase database = m_pTrackCollection->database();
     ScopedTransaction transaction(database);
-
-    int allId = kInvalidPlaylistId;
-    QSqlQuery find(database);
-    find.prepare("SELECT id FROM " + kRekordboxPlaylistsTable + " WHERE name=:name");
-    find.bindValue(":name", allName);
-    if (find.exec() && find.next()) {
-        allId = find.value(0).toInt();
-    } else {
+    const auto playlistId = [&database](const QString& name) {
+        QSqlQuery find(database);
+        find.prepare("SELECT id FROM " + kRekordboxPlaylistsTable + " WHERE name=:name");
+        find.bindValue(":name", name);
+        return find.exec() && find.next() ? find.value(0).toInt() : kInvalidPlaylistId;
+    };
+    int allId = playlistId(allName);
+    if (allId == kInvalidPlaylistId) {
         QSqlQuery insert(database);
         insert.prepare("INSERT INTO " + kRekordboxPlaylistsTable + " (name) VALUES (:name)");
         insert.bindValue(":name", allName);
@@ -3893,28 +4112,45 @@ void RekordboxFeature::rebuildAllSticksList() {
         LOG_FAILED_QUERY(clear);
     }
     QStringList stillThere;
+    QStringList shown;
     for (const QString& devicePlaylist : std::as_const(m_devicePlaylists)) {
-        QSqlQuery deviceId(database);
-        deviceId.prepare("SELECT id FROM " + kRekordboxPlaylistsTable + " WHERE name=:name");
-        deviceId.bindValue(":name", devicePlaylist);
-        if (!deviceId.exec() || !deviceId.next()) {
+        if (playlistId(devicePlaylist) == kInvalidPlaylistId) {
             continue; // stick pulled
         }
         stillThere.append(devicePlaylist);
+        if (isSourceActive(devicePlaylist)) {
+            shown.append(devicePlaylist);
+        }
+    }
+    if (s_sourceChoice.limited && s_sourceChoice.folders) {
+        shown += m_plainFolders;
+    }
+    for (const QString& source : std::as_const(shown)) {
+        const int sourceId = playlistId(source);
+        if (sourceId == kInvalidPlaylistId) {
+            continue;
+        }
+        // One source after the other (not their first tracks, then their second ones ...).
         QSqlQuery copy(database);
         copy.prepare("INSERT INTO " + kRekordboxPlaylistTracksTable +
                 " (playlist_id, track_id, position) "
-                "SELECT :all, track_id, position FROM " +
-                kRekordboxPlaylistTracksTable + " WHERE playlist_id=:device");
+                "SELECT :all, track_id, position + (SELECT COALESCE(MAX(position) + 1, 0) FROM " +
+                kRekordboxPlaylistTracksTable + " WHERE playlist_id=:allAgain) FROM " +
+                kRekordboxPlaylistTracksTable +
+                " WHERE playlist_id=:device AND track_id NOT IN (SELECT track_id FROM " +
+                kRekordboxPlaylistTracksTable + " WHERE playlist_id=:allOnce)");
         copy.bindValue(":all", allId);
-        copy.bindValue(":device", deviceId.value(0).toInt());
+        copy.bindValue(":allAgain", allId);
+        copy.bindValue(":device", sourceId);
+        copy.bindValue(":allOnce", allId);
         if (!copy.exec()) {
             LOG_FAILED_QUERY(copy);
         }
     }
     transaction.commit();
     m_devicePlaylists = stillThere;
-    m_devicePlaylist = stillThere.isEmpty() ? QString() : allName;
+    // DJ mode: with every source off (or pulled) the list is empty, not the last one.
+    m_devicePlaylist = stillThere.isEmpty() && !s_sourceChoice.limited ? QString() : allName;
 }
 #endif
 
@@ -4164,7 +4400,8 @@ void RekordboxFeature::onRekordboxDevicesFound() {
             m_pSidebarModel->removeRows(0, root->childRows());
         }
     } else {
-        for (int deviceIndex = 0; deviceIndex < root->childRows(); deviceIndex++) {
+        // From the end: removing one moves those behind it.
+        for (int deviceIndex = root->childRows() - 1; deviceIndex >= 0; deviceIndex--) {
             TreeItem* child = root->child(deviceIndex);
             bool removeChild = true;
 
@@ -4204,21 +4441,28 @@ void RekordboxFeature::onRekordboxDevicesFound() {
         if (!childrenToAdd.empty()) {
             m_pSidebarModel->insertTreeItemRows(std::move(childrenToAdd), 0);
         }
-#ifdef FLXXX3
-        // Read the database of every new stick right away (in the background,
-        // one after the other), so that the tracks are there without opening
-        // anything.
-        parseNextDevice();
-#endif
     }
 
     // calls a slot in the sidebarmodel such that 'isLoading' is removed from the feature title.
     m_title = tr("Rekordbox");
     emit featureLoadingFinished(this);
 #ifdef FLXXX3
-    // A stick may have been pulled: refresh the combined list.
-    rebuildAllSticksList();
-    showCurrentList();
+    // A stick may have been pulled or a music folder removed: refresh the combined list.
+    m_plainFolders.clear();
+    for (int i = 0; i < root->childRows(); ++i) {
+        const QString path = root->child(i)->getLabel();
+        if (m_libraryFolders.contains(path) && findRekordboxPdbPath(path).isEmpty()) {
+            m_plainFolders << path;
+        }
+    }
+    m_plainFolders.sort(Qt::CaseInsensitive);
+    // The rows of the folders may have gone with the tables or with a removed folder.
+    m_folderStamp.clear();
+    refreshSources();
+    // Read the database of every new stick right away (in the background, one after the other),
+    // so that the tracks are there without opening anything. After the lists: the worker
+    // writes into the same tables.
+    parseNextDevice();
 #endif
 }
 
@@ -4283,22 +4527,15 @@ void RekordboxFeature::onTracksFound() {
     }
 
 #ifdef FLXXX3
-    if (m_silentParse) {
-        // Read in the background after a stick was found: do not switch views,
-        // but remember the stick's list for the QML BROWSE screen.
-        m_silentParse = false;
-        if (!devicePlaylist.isEmpty() && !m_devicePlaylists.contains(devicePlaylist)) {
-            m_devicePlaylists.append(devicePlaylist);
-        }
-        rebuildAllSticksList();
-        showCurrentList();
-        parseNextDevice();
-        return;
-    }
+    // Read in the background after a stick was found, or on request: the list stays the one
+    // of all sources (or the open playlist).
+    m_silentParse = false;
     if (!devicePlaylist.isEmpty() && !m_devicePlaylists.contains(devicePlaylist)) {
         m_devicePlaylists.append(devicePlaylist);
     }
-    rebuildAllSticksList();
+    refreshSources();
+    parseNextDevice();
+    return;
 #endif
     qDebug() << "Show Rekordbox Device Playlist: " << devicePlaylist;
 

@@ -29,6 +29,10 @@ Item {
     // FLXXX3: PLAYLIST shows only the stick with this id (the source chosen on the
     // SOURCE screen; "TABLET" = no stick). Empty = all sticks.
     property string stickFilter: ""
+    // FLXXX3 DJ mode: the sources that are switched on, in the order of the SOURCE screen:
+    // { kind: "stick", id, title, tag, path } and { kind: "folders", title, tag, folders }.
+    // Null: PLAYER mode (the filters above count).
+    property var sourceGroups: null
     readonly property bool touchUi: Mixxx.Product.ui
     // FLXXX3: shown screen (BROWSE, PLAYLIST, SEARCH, TAG LIST, set by the
     // main window) and the lists that the app keeps (tag list, history, my lists).

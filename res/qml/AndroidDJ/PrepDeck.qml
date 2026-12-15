@@ -953,9 +953,9 @@ Item {
         radius: Math.round(deck.u * 0.3)
         width: Math.max(Math.round(deck.u * (deck.phone ? 3.0 : 2.0)), buttonText.implicitWidth + Math.round(deck.u * (deck.phone ? 1.4 : 0.9)))
 
-        ToolTip.delay: 600
-        ToolTip.text: button.tip
-        ToolTip.visible: button.tip !== "" && buttonArea.containsMouse
+        // Not the ToolTip of Qt: while that was shown, clicks on the button got lost.
+        readonly property bool tipWanted: button.tip !== "" && buttonArea.containsMouse && !deck.phone
+        onTipWantedChanged: tipWanted ? deck.player.hint.showFor(button, button.tip) : deck.player.hint.hideFor(button)
 
         Column {
             anchors.centerIn: parent

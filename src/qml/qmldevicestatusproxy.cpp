@@ -5,6 +5,7 @@
 #include <QStorageInfo>
 #include <QWindow>
 #include <QtConcurrent>
+#include <algorithm>
 
 #include "controllers/controller.h"
 #include "moc_qmldevicestatusproxy.cpp"
@@ -45,7 +46,7 @@ QmlDeviceStatusProxy::QmlDeviceStatusProxy(QObject* parent)
 }
 
 QVariantMap QmlDeviceStatusProxy::stickInfo(int slot) const {
-    if (slot < 1 || slot > 2 || m_slotIds[slot - 1].isEmpty()) {
+    if (slot < 1 || slot > kSlots || m_slotIds[slot - 1].isEmpty()) {
         QVariantMap none;
         none.insert(QStringLiteral("present"), false);
         return none;
@@ -54,6 +55,13 @@ QVariantMap QmlDeviceStatusProxy::stickInfo(int slot) const {
     QVariantMap info = storageDetails(platform::removableVolumePath(id), id);
     // The id as the Rekordbox device list names the volume (uuid on Android, "E:" on Windows).
     info.insert(QStringLiteral("id"), id);
+#ifdef Q_OS_WIN
+    // The next stick can get the same drive letter: the id of the volume.
+    const QString volume = QString::fromUtf8(QStorageInfo(platform::removableVolumePath(id)).device());
+    info.insert(QStringLiteral("key"), volume.isEmpty() ? id : volume);
+#else
+    info.insert(QStringLiteral("key"), id);
+#endif
     const QString label = platform::removableVolumeLabel(id);
     if (!label.isEmpty()) {
         info.insert(QStringLiteral("label"), label);
@@ -98,8 +106,8 @@ void QmlDeviceStatusProxy::refreshState() {
     const QString oldName = m_controllerName;
     const bool oldStick = m_stickPresent;
     const int oldCopies = m_cacheCopies;
-    const bool oldSlotPresent[2] = {m_slotPresent[0], m_slotPresent[1]};
-    const bool oldSlotBusy[2] = {m_slotBusy[0], m_slotBusy[1]};
+    const QVariantList oldSlotsBusy = slotsBusy();
+    const QStringList oldSlotIds = slotIds();
 
     m_controllerConnected = Controller::openControllerCount() > 0;
     m_controllerName = m_controllerConnected
@@ -114,7 +122,7 @@ void QmlDeviceStatusProxy::refreshState() {
         }
     }
     for (const QString& id : ids) {
-        if (id == m_slotIds[0] || id == m_slotIds[1]) {
+        if (std::find(std::begin(m_slotIds), std::end(m_slotIds), id) != std::end(m_slotIds)) {
             continue;
         }
         for (QString& slotId : m_slotIds) {
@@ -126,7 +134,7 @@ void QmlDeviceStatusProxy::refreshState() {
     }
     m_stickPresent = !ids.isEmpty();
     const QStringList pending = platform::trackCacheBusyPaths(2500);
-    for (int slot = 0; slot < 2; ++slot) {
+    for (int slot = 0; slot < kSlots; ++slot) {
         m_slotPresent[slot] = !m_slotIds[slot].isEmpty();
         m_slotBusy[slot] = false;
         if (m_slotPresent[slot]) {
@@ -143,8 +151,7 @@ void QmlDeviceStatusProxy::refreshState() {
 
     if (oldController != m_controllerConnected || oldName != m_controllerName ||
             oldStick != m_stickPresent || oldCopies != m_cacheCopies ||
-            oldSlotPresent[0] != m_slotPresent[0] || oldSlotPresent[1] != m_slotPresent[1] ||
-            oldSlotBusy[0] != m_slotBusy[0] || oldSlotBusy[1] != m_slotBusy[1]) {
+            oldSlotIds != slotIds() || oldSlotsBusy != slotsBusy()) {
         emit changed();
     }
 }
@@ -166,7 +173,7 @@ QString QmlDeviceStatusProxy::logFilePath() const {
 }
 
 int QmlDeviceStatusProxy::ejectStick(int slot) {
-    if (slot < 1 || slot > 2 || m_slotIds[slot - 1].isEmpty()) {
+    if (slot < 1 || slot > kSlots || m_slotIds[slot - 1].isEmpty()) {
         return 1;
     }
     return platform::ejectRemovableVolume(m_slotIds[slot - 1]);

@@ -166,6 +166,8 @@ class QmlLibraryProxy : public QObject {
     Q_INVOKABLE mixxx::qml::QmlLibraryProxy::AddResult addSource(const QUrl& newPath);
     // FLXXX3: the folders of the library (path, trackCount).
     Q_INVOKABLE QVariantList libraryDirectories() const;
+    // FLXXX3: what the combined list of the sticks holds, see RekordboxFeature::chooseSources().
+    Q_INVOKABLE void chooseSources(bool limited, const QStringList& off, bool folders) const;
     // Removes the library folder with this path (as listed by libraryDirectories())
     // and its tracks from the library. The files stay where they are.
     Q_INVOKABLE bool removeLibraryDirectory(const QString& path);

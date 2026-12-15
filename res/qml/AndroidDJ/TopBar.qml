@@ -117,46 +117,34 @@ Rectangle {
             text: Mixxx.DeviceStatus.controllerConnected && Mixxx.DeviceStatus.controllerName
                   ? Mixxx.DeviceStatus.controllerName : "CONTROLLER"
         }
-        // USB1 / USB2: grey = no stick, blue = plugged in, red = being accessed
-        // (do not remove); the chip blinks while it is accessed.
-        DJ.StatusChip {
-            id: usb1Chip
+        // USB1, USB2 ...: grey = no stick, blue = plugged in, red = being accessed
+        // (do not remove); the chip blinks while it is accessed. From USB3 only while plugged in.
+        Repeater {
+            model: Mixxx.DeviceStatus.slotIds.length
 
-            active: Mixxx.DeviceStatus.stick1Present
-            activeColor: Mixxx.DeviceStatus.stick1Busy ? "#ff4d4d" : "#27a8e0"
-            anchors.verticalCenter: parent.verticalCenter
-            fontSize: root.height * 0.36
-            text: "USB1"
+            DJ.StatusChip {
+                id: usbChip
 
-            // Blinks while the stick is being accessed.
-            SequentialAnimation on opacity {
-                loops: Animation.Infinite
-                running: Mixxx.DeviceStatus.stick1Busy
+                required property int index
+                readonly property bool busy: Mixxx.DeviceStatus.slotsBusy[index] === true
 
-                NumberAnimation { duration: 250; to: 0.25 }
-                NumberAnimation { duration: 250; to: 1.0 }
+                active: Mixxx.DeviceStatus.slotIds[index] !== ""
+                activeColor: busy ? "#ff4d4d" : "#27a8e0"
+                anchors.verticalCenter: parent.verticalCenter
+                fontSize: root.height * 0.36
+                text: "USB" + (index + 1)
+                visible: index < 2 || active
 
-                onStopped: usb1Chip.opacity = 1.0
-            }
-        }
-        DJ.StatusChip {
-            id: usb2Chip
+                // Blinks while the stick is being accessed.
+                SequentialAnimation on opacity {
+                    loops: Animation.Infinite
+                    running: usbChip.busy
 
-            active: Mixxx.DeviceStatus.stick2Present
-            activeColor: Mixxx.DeviceStatus.stick2Busy ? "#ff4d4d" : "#27a8e0"
-            anchors.verticalCenter: parent.verticalCenter
-            fontSize: root.height * 0.36
-            text: "USB2"
+                    NumberAnimation { duration: 250; to: 0.25 }
+                    NumberAnimation { duration: 250; to: 1.0 }
 
-            // Blinks while the stick is being accessed.
-            SequentialAnimation on opacity {
-                loops: Animation.Infinite
-                running: Mixxx.DeviceStatus.stick2Busy
-
-                NumberAnimation { duration: 250; to: 0.25 }
-                NumberAnimation { duration: 250; to: 1.0 }
-
-                onStopped: usb2Chip.opacity = 1.0
+                    onStopped: usbChip.opacity = 1.0
+                }
             }
         }
     }

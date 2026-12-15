@@ -1,5 +1,7 @@
 #pragma once
 
+#include <iterator>
+
 #include <QFutureWatcher>
 #include <QJSEngine>
 #include <QObject>
@@ -23,13 +25,17 @@ class QmlDeviceStatusProxy : public QObject {
     Q_PROPERTY(QString controllerName READ controllerName NOTIFY changed)
     Q_PROPERTY(bool stickPresent READ stickPresent NOTIFY changed)
     Q_PROPERTY(int cacheCopies READ cacheCopies NOTIFY changed)
-    // Up to two removable volumes (USB1 / USB2). A stick keeps its slot while
+    // The removable volumes (USB1, USB2, ...). A stick keeps its slot while
     // it is plugged in. "Busy" while files of it are being copied: do not
     // remove it then.
     Q_PROPERTY(bool stick1Present READ stick1Present NOTIFY changed)
     Q_PROPERTY(bool stick2Present READ stick2Present NOTIFY changed)
     Q_PROPERTY(bool stick1Busy READ stick1Busy NOTIFY changed)
     Q_PROPERTY(bool stick2Busy READ stick2Busy NOTIFY changed)
+    // All slots (USB1, USB2, ...): the id of the stick (empty: none), and whether it is being
+    // accessed.
+    Q_PROPERTY(QStringList slotIds READ slotIds NOTIFY changed)
+    Q_PROPERTY(QVariantList slotsBusy READ slotsBusy NOTIFY changed)
     QML_NAMED_ELEMENT(DeviceStatus)
     QML_SINGLETON
   public:
@@ -71,7 +77,15 @@ class QmlDeviceStatusProxy : public QObject {
         return m_slotBusy[1];
     }
 
-    // Details of the stick in slot 1 or 2 (present, id, label, path, total, free).
+    QStringList slotIds() const {
+        return QStringList(std::begin(m_slotIds), std::end(m_slotIds));
+    }
+    QVariantList slotsBusy() const {
+        return QVariantList(std::begin(m_slotBusy), std::end(m_slotBusy));
+    }
+
+    // Details of the stick in a slot, from 1 (present, id, label, path, total, free; key: names
+    // this very stick, also after it was unplugged).
     Q_INVOKABLE QVariantMap stickInfo(int slot) const;
     // The device's own storage (own music folders live here): present, label, path, total,
     // free and name (TABLET on Android, PC on Windows).
@@ -91,7 +105,7 @@ class QmlDeviceStatusProxy : public QObject {
     // desktop: opens the folder).
     Q_INVOKABLE QString logFilePath() const;
     Q_INVOKABLE void shareLog();
-    // SOURCE > EJECT: ejects the stick of slot 1 or 2. Result: 0 = safe to unplug, 1 = failed
+    // SOURCE > EJECT: ejects the stick of a slot (from 1). Result: 0 = safe to unplug, 1 = failed
     // (files in use), 2 = the system storage settings were opened (Android).
     Q_INVOKABLE int ejectStick(int slot);
     // START > SCREEN on Android: the monitor the app starts on next time.
@@ -132,9 +146,10 @@ class QmlDeviceStatusProxy : public QObject {
     QString m_controllerName;
     bool m_stickPresent = false;
     int m_cacheCopies = 0;
-    QString m_slotIds[2];
-    bool m_slotPresent[2] = {false, false};
-    bool m_slotBusy[2] = {false, false};
+    static constexpr int kSlots = 8;
+    QString m_slotIds[kSlots];
+    bool m_slotPresent[kSlots] = {};
+    bool m_slotBusy[kSlots] = {};
 };
 
 } // namespace qml

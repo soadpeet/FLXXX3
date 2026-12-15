@@ -54,7 +54,27 @@ Rectangle {
     function folderParent(path) {
         const p = String(path);
         const slash = p.lastIndexOf("/");
-        return slash > 0 ? p.substring(0, slash) : p;
+        return slash > 0 ? p.substring(0, slash).replace(/\/+$/, "") : p;
+    }
+    // Several sources in the list: the top folder of each (path -> title), shown first. Their
+    // files are on different drives, there is no common folder above them.
+    property var folderTops: ({})
+    function findFolderTops() {
+        const tops = {};
+        (root.library.sourceGroups || []).forEach(group => {
+            if (group.kind === "stick") {
+                const dir = root.folderDirs.map(d => String(d.value) + "/").find(d => group.path !== "" && d.indexOf(group.path) >= 0);
+                if (dir !== undefined)
+                    tops[dir.substring(0, dir.indexOf(group.path) + group.path.length - 1)] = group.title;
+            } else {
+                group.folders.forEach(folder => {
+                    const path = String(folder.path);
+                    if (root.folderDirs.some(d => d.value === path || String(d.value).startsWith(path + "/")))
+                        tops[path] = folder.title;
+                });
+            }
+        });
+        return Object.keys(tops).length > 1 ? tops : {};
     }
     // Shows a folder: its sub-folders, then (if it has tracks of its own as well) an entry for
     // them. A folder without sub-folders shows its tracks at once.
@@ -65,13 +85,19 @@ Rectangle {
         const children = {};
         let own = 0;
         const prefix = path + "/";
+        const tops = path === "" ? Object.keys(root.folderTops) : [];
         root.folderDirs.forEach(d => {
             const dir = String(d.value);
-            if (dir === path) {
+            if (tops.length > 0) {
+                const top = tops.find(t => dir === t || dir.startsWith(t + "/"));
+                if (top !== undefined)
+                    children[top] = (children[top] || 0) + d.count;
+            } else if (dir === path) {
                 own += d.count;
             } else if (dir.startsWith(prefix)) {
                 const rest = dir.substring(prefix.length);
-                const child = prefix + rest.split("/")[0];
+                // Sticks on Windows: "E://Contents/…", two slashes after the drive.
+                const child = prefix + rest.match(/^\/*[^\/]*/)[0];
                 children[child] = (children[child] || 0) + d.count;
             }
         });
@@ -80,7 +106,11 @@ Rectangle {
             root.showFolderTracks(path);
             return;
         }
-        names.sort((a, b) => root.folderName(a).localeCompare(root.folderName(b), undefined, { numeric: true, sensitivity: "base" }));
+        // The sources in their own order, folders by name.
+        if (tops.length > 0)
+            names.sort((a, b) => tops.indexOf(a) - tops.indexOf(b));
+        else
+            names.sort((a, b) => root.folderName(a).localeCompare(root.folderName(b), undefined, { numeric: true, sensitivity: "base" }));
         const list = names.map(n => ({ value: n, count: children[n], tracksHere: false }));
         if (own > 0)
             list.push({ value: path, count: own, tracksHere: true });
@@ -100,10 +130,15 @@ Rectangle {
         return root.folderDirs.some(d => String(d.value).startsWith(prefix));
     }
     function folderEntryText(entry) {
-        return entry.tracksHere ? "\u266A  TRACKS IN THIS FOLDER" : root.folderName(entry.value);
+        return entry.tracksHere ? "\u266A  TRACKS IN THIS FOLDER" : root.folderTops[entry.value] || root.folderName(entry.value);
     }
     // Path below the top folder, for the header.
     function folderTrail() {
+        const top = Object.keys(root.folderTops).find(t => root.folderPath === t || root.folderPath.startsWith(t + "/"));
+        if (top !== undefined)
+            return [root.folderTops[top]].concat(root.folderPath.substring(top.length).split("/").filter(p => p !== "")).join("  \u203A  ");
+        if (Object.keys(root.folderTops).length > 0)
+            return "ALL SOURCES";
         let rel = root.folderPath.startsWith(root.folderRoot) ? root.folderPath.substring(root.folderRoot.length) : root.folderPath;
         const parts = rel.split("/").filter(p => p !== "");
         return [root.folderName(root.folderRoot) || "/"].concat(parts).join("  \u203A  ");
@@ -333,6 +368,12 @@ Rectangle {
                 return;
             root.runSearch("");
             root.folderDirs = root.tracklist.distinctField("folder");
+            root.folderTops = root.findFolderTops();
+            if (Object.keys(root.folderTops).length > 0) {
+                root.folderRoot = "";
+                root.openFolder("");
+                return;
+            }
             // Top folder: the common start of all folders.
             let top = root.folderDirs.length > 0 ? String(root.folderDirs[0].value) : "";
             root.folderDirs.forEach(d => {
@@ -410,12 +451,77 @@ Rectangle {
     }
 
     // ---------------- PLAYLIST ----------------
-    function treeBuild() {
-        const items = [];
+    // DJ mode: the place of an entry in the tree is kept as the name of its source and the rows
+    // below it: a stick that comes or goes moves the entries of the model.
+    function treeResolve(path) {
         const sb = root.library.sidebar;
+        if (!sb || !path || path.length === 0)
+            return null;
+        const top = sb.index(1, 0);
+        let idx = null;
+        for (let k = 0; k < sb.rowCount(top) && !idx; ++k) {
+            const source = sb.index(k, 0, top);
+            if (String(sb.data(source, Qt.DisplayRole)) === path[0])
+                idx = source;
+        }
+        for (let i = 1; idx && i < path.length; ++i)
+            idx = path[i] < sb.rowCount(idx) ? sb.index(path[i], 0, idx) : null;
+        return idx;
+    }
+    function treeChildren(path, indent) {
+        const sb = root.library.sidebar;
+        const parentIdx = root.treeResolve(path);
+        const items = [];
+        for (let r = 0; parentIdx && r < sb.rowCount(parentIdx); ++r) {
+            const idx = sb.index(r, 0, parentIdx);
+            items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, path: path.concat([r]), kind: "node", indent: indent });
+        }
+        return items;
+    }
+    // Sources whose playlists are folded up (several sources: each has a heading).
+    property var closedGroups: ({})
+    function treeGroups() {
+        const sb = root.library.sidebar;
+        const groups = root.library.sourceGroups;
+        const items = [];
+        groups.forEach(group => {
+            const several = groups.length > 1;
+            const key = group.kind === "stick" ? group.id : "folders";
+            const open = !root.closedGroups[key];
+            if (several)
+                items.push({ label: group.title, kind: "group", key: key, open: open });
+            if (several && !open)
+                return;
+            if (group.kind === "stick") {
+                // READ STICKS "ON REQUEST": the stick is read now.
+                const idx = root.treeResolve([group.id]);
+                if (idx && sb.rowCount(idx) === 0 && Mixxx.Config.androidSetting("adv_stick_auto", "1") === "0")
+                    sb.activate(idx);
+                root.treeChildren([group.id], several).forEach(item => items.push(item));
+            } else {
+                // Every music folder is like a playlist (with a Rekordbox export: its playlists
+                // are inside).
+                group.folders.forEach(folder => {
+                    const idx = root.treeResolve([folder.path]);
+                    if (idx)
+                        items.push({ label: folder.title, idx: idx, path: [folder.path], kind: "node", indent: several });
+                });
+            }
+        });
+        return items;
+    }
+    function treeBuild() {
+        let items = [];
+        const sb = root.library.sidebar;
+        const grouped = !!root.library.sourceGroups;
+        // The folder that is open went with its stick.
+        if (grouped && root.treeStack.length > 0 && !root.treeResolve(root.treeStack[root.treeStack.length - 1].path))
+            root.treeStack = [];
         if (root.inMyLists) {
             for (let i = 0; i < root.store.myLists.length; ++i)
                 items.push({ label: root.store.myLists[i].name + "  (" + root.store.myLists[i].tracks.length + ")", kind: "mylist", listIndex: i });
+        } else if (sb && grouped) {
+            items = root.treeStack.length > 0 ? root.treeChildren(root.treeStack[root.treeStack.length - 1].path, false) : root.treeGroups();
         } else if (sb && root.treeStack.length > 0) {
             const parentIdx = root.treeStack[root.treeStack.length - 1].idx;
             const n = sb.rowCount(parentIdx);
@@ -432,7 +538,11 @@ Rectangle {
             for (let k = 0; k < sticks; ++k) {
                 const stickIdx = sb.index(k, 0, sticksIdx);
                 // Only the stick chosen on the SOURCE screen.
-                if (only !== "" && String(sb.data(stickIdx, Qt.DisplayRole)) !== only)
+                const stickName = String(sb.data(stickIdx, Qt.DisplayRole));
+                if (only !== "" && stickName !== only)
+                    continue;
+                // The music folders are in this list too, for the DJ mode.
+                if (/^(\/|[A-Za-z]:[\/\\].)/.test(stickName))
                     continue;
                 let n = sb.rowCount(stickIdx);
                 if (n === 0) {
@@ -452,7 +562,10 @@ Rectangle {
     }
     // The playlist that is shown (path of the tree + name), highlighted in the tree.
     property string treeSelected: ""
+    // label: an entry of the tree (DJ mode) or a name.
     function treeKey(label) {
+        if (label.path)
+            return label.path.join("/");
         return root.treeStack.map(e => e.label).join("/") + "/" + label;
     }
     // ALL TRACKS / IN PLAYLIST: after a playlist was opened, BROWSE and SEARCH work on it; the
@@ -464,7 +577,18 @@ Rectangle {
         if (!sb || !root.openedList || root.allTracks === all)
             return;
         root.allTracks = all;
-        if (all) {
+        if (root.library.sourceGroups) {
+            const opened = root.treeResolve(root.openedList.path);
+            if (!all && opened) {
+                sb.activate(opened);
+                root.library.sourceTitle = root.openedList.label;
+            } else {
+                sb.activate(sb.index(1, 0));
+                root.library.sourceTitle = root.openedList.sourceTitle;
+                if (!opened)
+                    root.forgetOpenedList();
+            }
+        } else if (all) {
             // The top entry above the playlist is its source: activating it shows all tracks.
             let top = root.openedList.idx;
             while (top.parent && top.parent.valid)
@@ -489,23 +613,33 @@ Rectangle {
 
     function treeTap(item) {
         const sb = root.library.sidebar;
-        if (item.kind === "mylists") {
+        if (item.kind === "group") {
+            const closed = Object.assign({}, root.closedGroups);
+            closed[item.key] = item.open;
+            root.closedGroups = closed;
+            root.treeBuild();
+        } else if (item.kind === "mylists") {
             root.inMyLists = true;
             root.myListShown = -1;
             root.treeBuild();
         } else if (item.kind === "mylist") {
             root.myListShown = item.listIndex;
         } else if (sb) {
+            const idx = item.path ? root.treeResolve(item.path) : item.idx;
+            if (!idx) {
+                root.treeBuild();
+                return;
+            }
             root.myListShown = -1;
-            root.treeSelected = root.treeKey(item.label);
+            root.treeSelected = root.treeKey(item.path ? item : item.label);
             const sourceTitle = root.openedList ? root.openedList.sourceTitle : root.library.sourceTitle;
-            sb.activate(item.idx);
+            sb.activate(idx);
             root.library.sourceTitle = item.label;
-            root.openedList = { idx: item.idx, label: item.label, sourceTitle: sourceTitle };
+            root.openedList = { idx: idx, path: item.path, label: item.label, sourceTitle: sourceTitle };
             root.allTracks = false;
-            if (sb.rowCount(item.idx) > 0) {
+            if (sb.rowCount(idx) > 0) {
                 const stack = root.treeStack.slice();
-                stack.push({ idx: item.idx, label: item.label });
+                stack.push({ idx: idx, path: item.path, label: item.label });
                 root.treeStack = stack;
                 root.treeBuild();
             }
@@ -542,7 +676,7 @@ Rectangle {
             if (root.drillValue !== "" && root.folderHasChildren(root.folderPath))
                 root.openFolder(root.folderPath);
             else if (root.folderPath !== root.folderRoot && root.folderPath !== "")
-                root.openFolder(root.folderParent(root.folderPath));
+                root.openFolder(root.folderTops[root.folderPath] !== undefined ? "" : root.folderParent(root.folderPath));
             else
                 root.selectCategory("TRACK");
             return;
@@ -606,7 +740,25 @@ Rectangle {
             }
         }
 
+        function onSourceGroupsChanged() {
+            if (root.mode === "PLAYLIST" && root.library.sourceGroups)
+                root.treeBuild();
+        }
+
         target: root.library
+    }
+    // DJ mode: the playlists of a stick were read, or a stick or folder came or went.
+    function treeChanged() {
+        if (root.mode === "PLAYLIST" && root.library.sourceGroups)
+            root.treeBuild();
+    }
+    Connections {
+        function onRowsInserted() { Qt.callLater(root.treeChanged); }
+        function onRowsRemoved() { Qt.callLater(root.treeChanged); }
+        function onModelReset() { Qt.callLater(root.treeChanged); }
+
+        ignoreUnknownSignals: true
+        target: root.library.sidebar
     }
     // The track list of another source was activated: start at the top again.
     Connections {
@@ -1140,28 +1292,30 @@ Rectangle {
 
                 // same look as the categories of BROWSE
                 readonly property bool chosen: (modelData.kind === "mylist" && root.myListShown === modelData.listIndex)
-                        || (modelData.kind === "node" && root.myListShown < 0 && root.treeSelected === root.treeKey(modelData.label))
+                        || (modelData.kind === "node" && root.myListShown < 0 && root.treeSelected === root.treeKey(modelData.path ? modelData : modelData.label))
+                // The name of a source above its playlists; a tap folds them.
+                readonly property bool heading: modelData.kind === "group"
 
                 border.color: chosen ? "#1fb0f0" : "#2a2a2a"
                 border.width: chosen ? 2 : 1
-                color: chosen ? "#10293f" : "#161616"
-                height: Math.round(42 * root.s)
+                color: chosen ? "#10293f" : (heading ? "#26262a" : "#161616")
+                height: Math.round((heading ? 36 : 42) * root.s)
                 // narrower than the list: the marking stays left of the scroll bar
                 width: ListView.view.width - Math.round(16 * root.s)
 
                 Text {
                     anchors {
                         left: parent.left
-                        leftMargin: 14
+                        leftMargin: parent.modelData.indent ? Math.round(26 * root.s) : 14
                         right: arrow.left
                         rightMargin: 6
                         verticalCenter: parent.verticalCenter
                     }
                     color: parent.modelData.kind === "mylists" || parent.chosen ? "#1fb0f0" : "#ffffff"
                     elide: Text.ElideRight
-                    font.bold: parent.modelData.kind === "mylists" || parent.chosen
-                    font.pixelSize: Math.round(16 * root.s)
-                    text: parent.modelData.label
+                    font.bold: parent.modelData.kind === "mylists" || parent.chosen || parent.heading
+                    font.pixelSize: Math.round((parent.heading ? 15 : 16) * root.s)
+                    text: (parent.heading ? (parent.modelData.open ? "\u25BE  " : "\u25B8  ") : "") + parent.modelData.label
                 }
                 Text {
                     id: arrow
@@ -1480,6 +1634,9 @@ Rectangle {
         matchKeyId: root.library.matchKeyId
         model: root.tracklist
         scrollEnabled: root.library.scrollEnabled
+        // Several sources in one list: where each track comes from (an open playlist has only one).
+        sourceTags: root.library.sourceGroups && root.library.sourceGroups.length > 1 && (root.openedList === null || root.allTracks)
+                ? root.library.sourceGroups : []
         uiScale: root.s
         viewKey: root.mode === "PLAYLIST" ? "list_view_playlist" : "list_view"
         visible: root.tracksVisible

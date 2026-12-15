@@ -66,6 +66,24 @@ Rectangle {
     property bool keyCamelot: true
     // False while the library is closed: the knob does not move the selection.
     property bool scrollEnabled: true
+    // DJ mode with several sources: { kind, path, tag } of each (Library.sourceGroups).
+    property var sourceTags: []
+    function sourceTag(url) {
+        let location = String(url);
+        try {
+            location = decodeURIComponent(location);
+        } catch (e) {
+        }
+        location = location.toLowerCase();
+        let folders = "";
+        for (const source of root.sourceTags) {
+            if (source.kind === "folders")
+                folders = source.tag;
+            else if (location.indexOf(source.path.toLowerCase()) >= 0)
+                return source.tag;
+        }
+        return folders;
+    }
     // Size factor of the rows and texts (smaller screens).
     property real uiScale: 1.0
     // FLXXX3: look of the list (SETTINGS gear in BROWSE), saved on the device.
@@ -953,10 +971,44 @@ Rectangle {
                 x: cellText.x - Math.round(6 * root.uiScale)
                 anchors.verticalCenter: parent.verticalCenter
             }
+            // Several sources: the one of this track (USB 1, FOLDER).
+            Rectangle {
+                id: sourceChip
+
+                readonly property string tag: {
+                    if (!liteCell.isTitle || root.sourceTags.length < 2 || !view.model)
+                        return "";
+                    liteCell.display; // sorted or searched anew: another track in this row
+                    return root.sourceTag(view.model.getUrl(liteCell.row));
+                }
+
+                border.color: "#4a4a4a"
+                color: "#1c1c1c"
+                height: Math.round(20 * root.uiScale)
+                radius: 2
+                visible: tag !== ""
+                width: sourceChipText.implicitWidth + Math.round(10 * root.uiScale)
+
+                anchors {
+                    right: parent.right
+                    rightMargin: 6
+                    verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    id: sourceChipText
+
+                    anchors.centerIn: parent
+                    color: "#b8b8b8"
+                    font.pixelSize: Math.round(12 * root.uiScale)
+                    text: sourceChip.tag
+                }
+            }
             Text {
                 id: cellText
 
                 anchors.fill: parent
+                anchors.rightMargin: sourceChip.visible ? sourceChip.width + 12 : 0
                 anchors.leftMargin: liteCell.isTitle ? 8 + Math.round(root.waveWidth * root.uiScale) + 4 + Math.round(34 * root.uiScale) + 8 : 10
                 color: liteCell.isStars ? "#f5c542" : (liteCell.isTitle ? "#ffffff" : (liteCell.isArtist ? "#b8b8b8" : ((liteCell.isKey && root.keyMatches(liteCell.display)) ? "#000000" : "#ffffff")))
                 elide: Text.ElideRight
