@@ -1141,6 +1141,13 @@ void CueControl::hotcueSet(HotcueControl* pControl, double value, HotcueSetMode 
             color = m_colorPaletteSettings.getHotcueColorPalette().colorForHotcueIndex(hotcueIndex);
         } else {
             color = colorFromConfig(ConfigKey("[Controls]", "HotcueDefaultColorIndex"));
+#ifdef FLXXX3
+            // The green of rekordbox (a hot cue without a colour is green there as well);
+            // the slots from 16 on are memory cues.
+            if (hotcueIndex < 16 && getConfig()->getValue(ConfigKey("[Controls]", "HotcueDefaultColorIndex"), -1) < 0) {
+                color = mixxx::RgbColor(0x28E214);
+            }
+#endif
         }
     }
 

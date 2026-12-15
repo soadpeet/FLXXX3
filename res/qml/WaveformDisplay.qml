@@ -30,6 +30,10 @@ Item {
     // FLXXX3 PREPARATION: the left mouse button moves the track, the mouse wheel zooms.
     property bool mouseScrub: false
     signal scrubStarted()
+    signal scrubEnded()
+    // PREPARATION on the phone with two decks: 1 the upper half of the waveform, 2 the lower
+    // half (the marks at the outer edge).
+    property int half: 0
     // PREPARATION on the phone (portrait): the same time span across the waveform as in the
     // DJ view across the landscape screen (the zoom control is shared with it).
     property real zoomScale: 1
@@ -65,6 +69,7 @@ Item {
         backgroundColor: "transparent"
         frameRate: frameRateOverride > 0 ? frameRateOverride : Mixxx.Product.ui ? AdvSettings.values.waveFps : Mixxx.Config.waveformFrameRate
         group: root.group
+        signalHalf: root.half
         options: Mixxx.Product.ui ? Mixxx.WaveformDisplay.Option.None : Mixxx.Config.waveformOptions
         visible: Mixxx.Config.waveformEnabled
         zoom: zoomControl.value * root.zoomScale
@@ -191,7 +196,7 @@ Item {
             defaultMark: Mixxx.WaveformMark {
                 // FLXXX3: hotcue squares / memory cue triangles above
                 // the waveform.
-                align: Mixxx.Product.ui ? "top|hcenter" : "bottom|right"
+                align: root.half === 2 ? "bottom|hcenter" : Mixxx.Product.ui ? "top|hcenter" : "bottom|right"
                 color: "#00d9ff"
                 endIcon: Qt.resolvedUrl("images/jump_%1.svg")
                 text: " %1 "
@@ -199,7 +204,7 @@ Item {
             }
 
             Mixxx.WaveformMark {
-                align: Mixxx.Product.ui ? 'bottom|hcenter' : 'top|right'
+                align: root.half === 2 ? 'top|hcenter' : Mixxx.Product.ui ? 'bottom|hcenter' : 'top|right'
                 color: 'red'
                 control: "cue_point"
                 text: 'CUE'
@@ -305,7 +310,7 @@ Item {
         acceptedDevices: PointerDevice.TouchScreen
         // Locked while the track plays (no moving by touch).
         // Locked only while the track plays AND the channel fader is up (20 % or more).
-        enabled: Mixxx.Product.ui && !(touchPlayControl.value > 0 && touchVolumeControl.value >= 0.2)
+        enabled: Mixxx.Product.ui && root.half === 0 && !(touchPlayControl.value > 0 && touchVolumeControl.value >= 0.2)
         maximumPointCount: 1
         target: null
 
@@ -347,6 +352,7 @@ Item {
         function stopScrub() {
             scratchPositionEnableControl.value = 0;
             scratchPositionControl.value = 0;
+            root.scrubEnded();
         }
 
         onCanceled: stopScrub()

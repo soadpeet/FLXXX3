@@ -80,6 +80,12 @@ class QmlTrackProxy : public QObject {
     Q_INVOKABLE double firstBeatSeconds() const;
     /// The name of a cue (rekordbox: its comment).
     Q_INVOKABLE void setCueLabel(int index, const QString& label);
+    /// FLXXX3 PREPARATION: puts the hot cue (with colour and name) on another pad; the two
+    /// change places if there is one already. Both 0 to 15, never memory cues.
+    Q_INVOKABLE void moveHotCue(int from, int to);
+    /// The hot cues in the order of their position from pad A on (memory cues stay as they
+    /// are). False: they already were.
+    Q_INVOKABLE bool sortHotCues();
 
     QmlBeatsModel* getBeatsModel() const {
         return m_pBeatsModel.get();

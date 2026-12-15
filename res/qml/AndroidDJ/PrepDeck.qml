@@ -6,7 +6,7 @@ import "." as DJ
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
-// PREPARATION mode: one deck (deck 1) above the library to prepare tracks: the moving
+// PREPARATION mode (phone with both decks: PrepDual.qml): one deck (deck 1) above the library to prepare tracks: the moving
 // waveform, the whole track (a click jumps there), CUE / PLAY, beat jumps, hot cues 1-8 and
 // the beat grid. A click on a track in the list loads it here (it does not start).
 //
@@ -46,22 +46,55 @@ Item {
     readonly property bool phone: !player.desktop
     // Phone: the deck fills the screen (the waveform takes the free room).
     property bool fill: false
+    // Phone: deck 1, DUAL (both side by side, PrepDual) or deck 2, chosen at the top.
+    property bool dual: !player.desktop && Mixxx.Config.androidSetting("prep_phone_dual", "0") === "1"
+    // The sound of DUAL stays while the library is open.
+    readonly property bool dualActive: phone && dual && player.prep && player.active
+    // The view of one deck is on the screen.
+    readonly property bool singleShown: !collapsed && !dual
+    function showView(view) {
+        const dualView = view === "dual";
+        if (!dualView)
+            deck.chooseDeck(view);
+        if (deck.dual === dualView) {
+            // 1 <-> 2: only the deck on the screen may play.
+            if (!dualView)
+                (view === "[Channel1]" ? hiddenPlay2 : hiddenPlay1).value = 0;
+            return;
+        }
+        deck.dual = dualView;
+        Mixxx.Config.setAndroidSetting("prep_phone_dual", dualView ? "1" : "0");
+    }
+    function pauseBoth() {
+        hiddenPlay1.value = 0;
+        hiddenPlay2.value = 0;
+    }
+    readonly property bool anyPlaying: hiddenPlay1.value > 0 || hiddenPlay2.value > 0
+    // DUAL: the popups of this view.
+    function openCue(group, item, index) {
+        deck.chooseDeck(group);
+        colorPopup.openFor(item, index);
+    }
+    function openJump(item) {
+        jumpPopup.openFor(item);
+    }
     // Phone: room for the navigation bar of the system at the bottom.
     property real bottomInset: 0
     signal libraryRequested
     signal deckRequested
     // Phone with the list open: the deck is folded to one bar.
     property bool collapsed: false
-    readonly property bool popupOpened: colorPopup.opened || bpmPopup.opened || jumpPopup.opened
+    readonly property bool popupOpened: colorPopup.opened || bpmPopup.opened || jumpPopup.opened || playlistSheet.opened
     function closePopup() {
         colorPopup.close();
         bpmPopup.close();
         jumpPopup.close();
+        playlistSheet.close();
     }
     // Height of a moving waveform when the deck fills the screen.
     readonly property real fillLaneHeight: phone
             ? Math.max(Math.round(u * 4),
-                    height - header.height - overviewRow.height - phoneTime.height - phonePanel.height
+                    height - titleGap - viewBar.height - header.height - overviewRow.height - phoneTime.height - phonePanel.height
                     - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6))
             : Math.min(Math.round(u * 9), Math.max(Math.round(u * 4),
                     (height - header.height - cueBand.height - overviewRow.height - buttonRow.height
@@ -70,7 +103,9 @@ Item {
     property string phonePage: "cues"
     // Half of the free room goes to the waveform, the other half makes the buttons bigger and
     // spreads them (17 u: height of the cues page at scale 1).
-    readonly property real phoneFree: height - header.height - overviewRow.height - phoneTime.height
+    // Between the title and the overview waveform.
+    readonly property real titleGap: Math.round(u * 0.9)
+    readonly property real phoneFree: height - titleGap - viewBar.height - header.height - overviewRow.height - phoneTime.height
             - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6) - u * 17
     readonly property real pscale: phone ? Math.max(1, Math.min(1.9, 1 + phoneFree * 0.5 / (u * 17))) : 1
     readonly property real rowH: Math.round(u * 2.4 * pscale)
@@ -163,11 +198,9 @@ Item {
     }
     Component.onCompleted: deck.alignQuantize()
     onVisibleChanged: deck.alignQuantize()
-    // With the QUANTIZE BEAT VALUE (UTILITY) if it is not a whole beat.
-    readonly property string quantizeText: {
-        const beat = deck.player.host ? deck.player.host.quantizeBeat : "1";
-        return beat && beat !== "1" ? "QUANTIZE " + beat : "QUANTIZE";
-    }
+    readonly property bool quantized: quantizeControl.value > 0
+    // The QUANTIZE BEAT VALUE (UTILITY).
+    readonly property string quantizeBeat: deck.player.host ? String(deck.player.host.quantizeBeat || "1") : "1"
     Mixxx.ControlProxy { id: bpmTap; group: deck.group; key: "bpm_tap" }
     Mixxx.ControlProxy { id: bpmFaster; group: deck.group; key: "beats_adjust_faster" }
     Mixxx.ControlProxy { id: bpmSlower; group: deck.group; key: "beats_adjust_slower" }
@@ -208,6 +241,51 @@ Item {
                 return c;
         }
         return null;
+    }
+    // ---- the track of a deck into a playlist (phone: +) ----
+    readonly property var player1: Mixxx.PlayerManager.getPlayer("[Channel1]")
+    readonly property var player2: Mixxx.PlayerManager.getPlayer("[Channel2]")
+    function trackOf(group) {
+        const p = group === "[Channel2]" ? deck.player2 : deck.player1;
+        return p && deck.loadedOf(group) ? p.currentTrack : null;
+    }
+    // Its id for the rekordbox playlists, "" if it cannot go into them.
+    function playlistIdOf(group) {
+        const track = deck.trackOf(group);
+        if (!track || !deck.phone || !Mixxx.PcSync.playlistsEditable)
+            return "";
+        const entry = deck.entryOfTrack(track);
+        const id = entry ? deck.player.rekordboxIdOf(entry.info) : "";
+        return id !== "" ? id : Mixxx.PcSync.trackIdForUrl(String(track.trackLocationUrl || ""));
+    }
+    function openPlaylists(group) {
+        const track = deck.trackOf(group);
+        playlistSheet.openFor(deck.playlistIdOf(group), track ? track.title : "");
+    }
+    function addToLastPlaylist(group) {
+        const list = deck.player.lastPlaylist();
+        const id = deck.playlistIdOf(group);
+        if (!list || id === "") {
+            deck.openPlaylists(group);
+            return;
+        }
+        if (Mixxx.PcSync.playlistsOfTrack(id).indexOf(list.id) >= 0)
+            message.show("Already in " + list.name);
+        else if (Mixxx.PcSync.addToPlaylist(list.id, id))
+            message.show("Added to " + list.name);
+    }
+    // ---- the order of the hot cues ----
+    function moveHotCue(from, to) {
+        if (!deck.track || from === to)
+            return;
+        deck.track.moveHotCue(from, to);
+        Qt.callLater(deck.refreshCues);
+    }
+    function sortHotCues() {
+        if (!deck.track)
+            return;
+        deck.track.sortHotCues();
+        Qt.callLater(deck.refreshCues);
     }
     // The memory cue at the play position (a little room), or null.
     function memoryHere() {
@@ -372,7 +450,17 @@ Item {
             font.pixelSize: Math.round(deck.f * 0.7)
             text: deck.twoDecks ? "DECK " + (lane.laneGroup === "[Channel1]" ? "1" : "2") + "  ·  drag a track here"
                                 : "PREPARATION  ·  click a track or drag it here"
-            visible: !lane.laneLoaded
+            visible: !lane.laneLoaded && !deck.phone
+        }
+        DJ.QuantizeBadge {
+            accent: deck.player.accent
+            anchors.bottom: parent.bottom
+            anchors.margins: Math.round(deck.u * 0.4)
+            anchors.right: parent.right
+            beat: deck.quantizeBeat
+            on: deck.quantized
+            size: Math.round(deck.u * (deck.phone ? 1.8 : 1.1))
+            onToggled: deck.setQuantize(deck.quantized ? 0 : 1)
         }
         // 2 DECKS: the number of the deck, framed while it is the one the buttons work on.
         Rectangle {
@@ -409,8 +497,82 @@ Item {
         readonly property var cueInfo: cue.isSet && ownDeck ? deck.cueOf(index) : null
         readonly property string name: cueInfo ? (cueInfo.label || (cueInfo.end >= 0 ? "LOOP" : "")) : ""
 
-        border.color: deck.phone ? "#33333b" : (cue.isSet ? cue.color : "#3a3a3a")
-        border.width: 1
+        // ---- computer: dragged onto another pad of the deck the two change places ----
+        property bool dragging: false
+        // The pad under the mouse, null elsewhere.
+        property var dropCell: null
+        property bool dropHere: false
+        property point dragFrom: Qt.point(0, 0)
+        // Where the track was when the pad was pressed (a press already jumps to the cue).
+        property real beforePosition: 0
+        property real beforeTime: 0
+        property bool beforePlaying: false
+        readonly property color cueColor: cue.color
+
+        function cellAt(x, y) {
+            for (const other of cell.parent.children) {
+                if (other.cellGroup !== cell.cellGroup)
+                    continue;
+                const p = cell.mapToItem(other, x, y);
+                if (p.x >= 0 && p.y >= 0 && p.x < other.width && p.y < other.height)
+                    return other;
+            }
+            return null;
+        }
+        function dragStart(x, y) {
+            cell.dragFrom = Qt.point(x, y);
+            cell.beforePosition = positionControl.value;
+            cell.beforeTime = Date.now();
+            cell.beforePlaying = playControl.value > 0;
+        }
+        // jumped: the press had started the cue; that is taken back.
+        function dragMove(x, y, jumped) {
+            if (!cell.dragging) {
+                if (!cue.isSet || Math.abs(x - cell.dragFrom.x) + Math.abs(y - cell.dragFrom.y) < deck.u * 0.6)
+                    return;
+                cell.dragging = true;
+                if (jumped) {
+                    cue.activate = 0;
+                    backTimer.restart();
+                }
+            }
+            const target = cell.cellAt(x, y);
+            if (target !== cell.dropCell) {
+                if (cell.dropCell)
+                    cell.dropCell.dropHere = false;
+                cell.dropCell = target;
+                if (target && target !== cell)
+                    target.dropHere = true;
+            }
+            dragLabel.x = x - dragLabel.width / 2;
+            dragLabel.y = y - dragLabel.height / 2;
+        }
+        // True: it was a drag (no click).
+        function dragEnd(drop) {
+            if (!cell.dragging)
+                return false;
+            const target = cell.dropCell;
+            cell.dragging = false;
+            cell.dropCell = null;
+            if (target)
+                target.dropHere = false;
+            if (drop && target && target !== cell)
+                deck.moveHotCue(cell.index, target.index);
+            return true;
+        }
+        Timer {
+            id: backTimer
+
+            interval: 50
+            onTriggered: {
+                const passed = cell.beforePlaying && durationControl.value > 0 ? (Date.now() - cell.beforeTime) / 1000 / durationControl.value : 0;
+                positionControl.value = cell.beforePosition + passed;
+            }
+        }
+        z: dragging ? 5 : 0
+
+        border.color: cell.dropHere ? "#ffffff" : deck.phone ? "#33333b" : (cue.isSet ? cue.color : "#3a3a3a")
+        border.width: cell.dropHere ? 2 : 1
         color: cellArea.pressed ? "#2e2e38" : (deck.phone ? "#26262d" : (cue.isSet ? Qt.alpha(cue.color, 0.35) : (cellArea.containsMouse ? "#24242a" : "#1c1c1c")))
         radius: deck.phone ? Math.round(deck.u * 0.3) : 2
 
@@ -518,11 +680,27 @@ Item {
                 if (deck.phone)
                     return;
                 deck.chooseDeck(cell.cellGroup);
-                if (mouse.button === Qt.LeftButton)
+                if (mouse.button === Qt.LeftButton) {
+                    cell.dragStart(mouse.x, mouse.y);
+                    // (An empty pad: the cue that is set now is not dragged.)
+                    draggable = cue.isSet;
                     cue.activate = 1;
+                } else {
+                    draggable = false;
+                }
+            }
+            property bool draggable: false
+
+            onCanceled: {
+                if (!cell.dragEnd(false) && !deck.phone)
+                    cue.activate = 0;
+            }
+            onPositionChanged: mouse => {
+                if (pressed && draggable && !deck.phone)
+                    cell.dragMove(mouse.x, mouse.y, true);
             }
             onReleased: mouse => {
-                if (deck.phone)
+                if (deck.phone || cell.dragEnd(true))
                     return;
                 if (mouse.button === Qt.LeftButton) {
                     cue.activate = 0;
@@ -551,10 +729,50 @@ Item {
                 anchors.fill: parent
                 anchors.margins: -Math.round(deck.u * 0.15)
                 hoverEnabled: true
+                // (Dragged here the track does not jump at all.)
+                property bool wasDragged: false
+
+                onCanceled: cell.dragEnd(false)
                 onClicked: {
+                    if (wasDragged)
+                        return;
                     deck.chooseDeck(cell.cellGroup);
                     colorPopup.openFor(cell, cell.index);
                 }
+                onPositionChanged: mouse => {
+                    if (!pressed)
+                        return;
+                    const p = mapToItem(cell, mouse.x, mouse.y);
+                    cell.dragMove(p.x, p.y, false);
+                }
+                onPressed: mouse => {
+                    wasDragged = false;
+                    deck.chooseDeck(cell.cellGroup);
+                    const p = mapToItem(cell, mouse.x, mouse.y);
+                    cell.dragStart(p.x, p.y);
+                }
+                onReleased: wasDragged = cell.dragEnd(true)
+            }
+        }
+        // What is dragged, under the mouse.
+        Rectangle {
+            id: dragLabel
+
+            border.color: "#ffffff"
+            border.width: 1
+            color: cue.color
+            height: Math.round(cell.height * 0.8)
+            radius: 3
+            visible: cell.dragging
+            width: Math.round(height * 1.6)
+            z: 20
+
+            Text {
+                anchors.centerIn: parent
+                color: "#111111"
+                font.bold: true
+                font.pixelSize: Math.round(parent.height * 0.65)
+                text: String.fromCharCode(65 + cell.index)
             }
         }
     }
@@ -562,10 +780,16 @@ Item {
     // ---- header: the track, the buttons of the player (they are not at the bottom in
     // PREPARATION), time, BPM, key and the volume ----
     Mixxx.ControlProxy { id: headerVolume; group: deck.group; key: "volume" }
-    readonly property string keyText: {
-        if (!deck.track)
-            return "";
-        let wanted = String(deck.track.trackLocationUrl || "");
+    readonly property string keyText: deck.keyOfTrack(deck.track)
+    function keyOfTrack(track) {
+        const entry = deck.entryOfTrack(track);
+        return entry ? deck.player.keyTextOf(entry.info) : String(track ? track.keyText || "" : "");
+    }
+    // Its entry in the queue of the player, or null.
+    function entryOfTrack(track) {
+        if (!track)
+            return null;
+        let wanted = String(track.trackLocationUrl || "");
         try {
             wanted = decodeURIComponent(wanted);
         } catch (e) {}
@@ -575,9 +799,9 @@ Item {
                 url = decodeURIComponent(url);
             } catch (e) {}
             if (url === wanted)
-                return deck.player.keyTextOf(entry.info);
+                return entry;
         }
-        return String(deck.track.keyText || "");
+        return null;
     }
     component HeadButton: Item {
         id: headButton
@@ -614,18 +838,104 @@ Item {
             onClicked: headButton.clicked()
         }
     }
+    // Phone: down to the library, and deck 1, both decks or deck 2.
+    Item {
+        id: viewBar
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: deck.phone ? Math.round(deck.u * 2.7) : 0
+        visible: deck.phone && !deck.collapsed
+
+        Item {
+            height: parent.height
+            width: Math.round(deck.u * 4)
+
+            DJ.PlayerIcon {
+                color: "#c8c8d0"
+                height: Math.round(deck.u * 1.6)
+                name: "down"
+                width: height
+                x: Math.round(deck.u * 0.8)
+                y: Math.round((parent.height - height) / 2)
+            }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: deck.libraryRequested()
+            }
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: Math.round(deck.u * 0.4)
+
+            Repeater {
+                model: [{ t: "1", v: "[Channel1]" }, { t: "DUAL", v: "dual" }, { t: "2", v: "[Channel2]" }]
+
+                Item {
+                    id: viewTab
+
+                    required property var modelData
+                    readonly property bool on: modelData.v === "dual" ? deck.dual : !deck.dual && deck.group === modelData.v
+
+                    height: viewBar.height
+                    width: Math.round(deck.u * (modelData.v === "dual" ? 5 : 3.6))
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: viewTab.on ? "#ffffff" : "#8a8a96"
+                        font.pixelSize: Math.round(deck.f * 0.85)
+                        font.weight: Font.DemiBold
+                        text: viewTab.modelData.t
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Math.round(deck.u * 0.2)
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: deck.player.accent
+                        height: 3
+                        visible: viewTab.on
+                        width: parent.width * 0.6
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: deck.showView(viewTab.modelData.v)
+                    }
+                }
+            }
+        }
+    }
+    // Only on the phone, and built when DUAL is used for the first time.
+    property bool dualWanted: deck.dualActive
+    onDualActiveChanged: if (dualActive) deck.dualWanted = true
+    Loader {
+        id: dualLoader
+
+        active: deck.dualWanted
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: deck.bottomInset
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: viewBar.bottom
+        visible: deck.dual && !deck.collapsed
+
+        sourceComponent: DJ.PrepDual {
+            active: deck.dualActive
+            prep: deck
+        }
+    }
     Item {
         id: header
 
         // Phone with the list open: hidden, so nothing of it catches taps on the list
         // (clip only hides it).
-        visible: !deck.collapsed
+        visible: deck.singleShown
 
         anchors.left: parent.left
         anchors.leftMargin: Math.round(deck.u * 0.8)
         anchors.right: parent.right
         anchors.rightMargin: Math.round(deck.u * 0.8)
-        anchors.top: parent.top
+        anchors.top: viewBar.bottom
         height: Math.round(deck.u * (deck.phone ? 4.3 : 2.5))
 
         // Phone: a tap on the title opens the library (the deck covers it).
@@ -634,6 +944,16 @@ Item {
             enabled: deck.phone
             z: 10
             onClicked: deck.libraryRequested()
+        }
+        DJ.PlaylistButton {
+            id: phonePlaylist
+
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            group: deck.group
+            height: Math.round(deck.u * 2.4)
+            prep: deck
+            z: 11
         }
         Rectangle {
             id: libraryButton
@@ -676,18 +996,8 @@ Item {
                 onClicked: deck.libraryRequested()
             }
         }
-        // Phone: down to the library.
-        DJ.PlayerIcon {
-            color: "#c8c8d0"
-            height: Math.round(deck.u * 1.6)
-            name: "down"
-            visible: deck.phone
-            width: height
-            y: Math.round((parent.height - height) / 2)
-        }
         Column {
-            width: deck.phone ? parent.width - x : headButtons.x - deck.u
-            x: deck.phone ? Math.round(deck.u * 2.4) : 0
+            width: deck.phone ? parent.width - (phonePlaylist.visible ? phonePlaylist.width + Math.round(deck.u * 0.8) : 0) : headButtons.x - deck.u
             y: Math.round((parent.height - height) / 2)
 
             Text {
@@ -828,7 +1138,7 @@ Item {
     Column {
         id: lanes
 
-        visible: !deck.collapsed
+        visible: deck.singleShown
 
         anchors.left: parent.left
         anchors.right: parent.right
@@ -906,12 +1216,12 @@ Item {
     Row {
         id: overviewRow
 
-        visible: !deck.collapsed
+        visible: deck.singleShown
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: deck.phone ? header.bottom : lanes.bottom
-        anchors.topMargin: 2
+        anchors.topMargin: deck.phone ? deck.titleGap : 2
         height: Math.round(deck.u * (deck.twoDecks ? 1.5 : (deck.phone ? 2.6 : 1.9)))
         spacing: 2
 
@@ -1100,12 +1410,6 @@ Item {
                     text: "▶"
                     tip: deck.jumpText + " forward (right arrow)"
                     onPressed: deck.jumpForwards()
-                }
-                DeckButton {
-                    lit: quantizeControl.value > 0
-                    text: deck.quantizeText
-                    tip: "Cues, loops and jumps snap to the beat (Q)"
-                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
         }
@@ -1372,7 +1676,7 @@ Item {
         anchors.rightMargin: Math.round(deck.u * 0.5)
         anchors.top: overviewRow.bottom
         height: deck.phone ? Math.round(deck.u * 1.4) : 0
-        visible: deck.phone && !deck.collapsed
+        visible: deck.phone && deck.singleShown
 
         Text {
             anchors.left: parent.left
@@ -1409,7 +1713,7 @@ Item {
         anchors.rightMargin: Math.round(deck.u * 0.6)
         anchors.top: lanes.bottom
         height: deck.phone ? Math.max(cuesPage.implicitHeight, gridPage.implicitHeight) : 0
-        visible: deck.phone && !deck.collapsed
+        visible: deck.phone && deck.singleShown
 
         Column {
             id: cuesPage
@@ -1521,7 +1825,7 @@ Item {
                     always: true
                     height: deck.rowH
                     text: deck.jumpText
-                    width: phonePanel.bw
+                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
                     onReleased: jumpPopup.openFor(phoneJumpButton)
                 }
                 DeckButton {
@@ -1529,14 +1833,6 @@ Item {
                     text: "›"
                     width: phonePanel.bw
                     onPressed: deck.jumpForwards()
-                }
-                DeckButton {
-                    height: deck.rowH
-                    lit: quantizeControl.value > 0
-                    subText: deck.quantizeText.replace("QUANTIZE", "").trim()
-                    text: "QUANTIZE"
-                    width: phonePanel.bw
-                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
                 }
             }
         }
@@ -1647,18 +1943,6 @@ Item {
                     onPressed: deck.tap(gridLater)
                 }
             }
-            PhoneLabel {
-                text: "SNAP"
-            }
-            PhoneRow {
-                DeckButton {
-                    height: deck.rowH
-                    lit: quantizeControl.value > 0
-                    text: deck.quantizeText
-                    width: phonePanel.bw * 2 + Math.round(deck.u * 0.25)
-                    onPressed: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
-                }
-            }
         }
     }
     // Back, CUE, PLAY, next (shuffle and repeat are in the player).
@@ -1669,7 +1953,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: deck.phone ? Math.round(deck.u * 5.0) : 0
-        visible: deck.phone && !deck.collapsed
+        visible: deck.phone && deck.singleShown
 
         Row {
             anchors.centerIn: parent
@@ -1732,7 +2016,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: deck.phone ? Math.round(deck.u * 2.6) : 0
-        visible: deck.phone && !deck.collapsed
+        visible: deck.phone && deck.singleShown
 
         Repeater {
             model: [{ id: "cues", t: "CUES  ·  LOOPS" }, { id: "grid", t: "BEAT GRID" }]
@@ -1767,6 +2051,46 @@ Item {
         }
     }
 
+    DJ.PlaylistSheet {
+        id: playlistSheet
+
+        prep: deck
+    }
+    // A short message (nothing to tap).
+    Rectangle {
+        id: message
+
+        function show(text) {
+            messageText.text = text;
+            messageTimer.restart();
+        }
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        border.color: deck.player.accent
+        border.width: 1
+        color: "#22222a"
+        height: messageText.implicitHeight + Math.round(deck.u * 1.2)
+        radius: height / 2
+        visible: messageTimer.running
+        width: Math.min(parent.width - 2 * deck.u, messageText.implicitWidth + Math.round(deck.u * 2.4))
+        y: Math.round(parent.height * 0.3)
+        z: 90
+
+        Timer {
+            id: messageTimer
+
+            interval: 2200
+        }
+        Text {
+            id: messageText
+
+            anchors.centerIn: parent
+            color: "#ffffff"
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(deck.f * 0.8)
+            width: Math.min(implicitWidth, deck.width - Math.round(deck.u * 4))
+        }
+    }
     // ---- how far the jump buttons go ----
     Popup {
         id: jumpPopup
@@ -1922,7 +2246,7 @@ Item {
         }
     }
 
-    // ---- colour of a hot cue (the 16 colours of rekordbox; Reset: none) ----
+    // ---- colour of a hot cue (the 16 colours of rekordbox; Reset: green) ----
     Popup {
         id: colorPopup
 
@@ -1931,8 +2255,8 @@ Item {
         readonly property bool hotCue: cueIndex < deck.firstMemory
         readonly property int hotcue: cueIndex + 1
         readonly property var colors: [0xDE44CF, 0xB432FF, 0xAA72FF, 0x6473FF, 0x305AFF, 0x50B4FF, 0x00E0FF, 0x1FA392, 0x10B176, 0x28E214, 0xA5E116, 0xB4BE04, 0xC3AF04, 0xE0641B, 0xE62828, 0xFF127B]
-        // The colour FLXXX3 gives a hot cue without one (rekordbox: no colour).
-        readonly property int noColor: 0xFF8000
+        // Reset: the standard colour (cuecontrol.cpp gives it to new hot cues).
+        readonly property int noColor: 0x28E214
         readonly property int perRow: 4
         readonly property int gap: Math.round(deck.u * 0.3)
         // Phone: big enough for a finger, about half of the width.
@@ -1971,7 +2295,10 @@ Item {
         dim: false
         focus: true
         modal: true
-        onClosed: colorPopup.storeName()
+        // The name was stored already (the cue is on another pad now).
+        property bool nameStored: false
+        onAboutToShow: colorPopup.nameStored = false
+        onClosed: if (!colorPopup.nameStored) colorPopup.storeName()
         padding: Math.round(deck.u * (deck.phone ? 0.8 : 0.5))
 
         background: Rectangle {
@@ -2045,6 +2372,89 @@ Item {
                             onClicked: {
                                 popupColor.value = parent.modelData;
                                 colorPopup.close();
+                            }
+                        }
+                    }
+                }
+            }
+            // The pad of the cue: another letter moves it there (the two change places).
+            Item {
+                height: moveLabel.implicitHeight
+                visible: colorPopup.hotCue
+                width: nameField.width
+
+                Text {
+                    id: moveLabel
+
+                    color: "#8a8a96"
+                    font.letterSpacing: 1
+                    font.pixelSize: Math.round(deck.f * 0.5 * colorPopup.pf)
+                    text: "MOVE TO"
+                }
+                Text {
+                    anchors.right: parent.right
+                    color: sortArea.containsMouse ? "#ffffff" : deck.player.accent
+                    font.pixelSize: Math.round(deck.f * 0.52 * colorPopup.pf)
+                    font.weight: Font.DemiBold
+                    text: deck.phone ? "SORT BY TIME" : "SORT"
+
+                    MouseArea {
+                        id: sortArea
+
+                        anchors.fill: parent
+                        anchors.margins: -Math.round(deck.u * (deck.phone ? 0.45 : 0.15))
+                        hoverEnabled: true
+                        onClicked: {
+                            // (The name belongs to the cue on its old pad.)
+                            colorPopup.storeName();
+                            colorPopup.nameStored = true;
+                            colorPopup.close();
+                            deck.sortHotCues();
+                        }
+                    }
+                }
+            }
+            Row {
+                spacing: Math.round(colorPopup.gap / 2)
+                visible: colorPopup.hotCue
+
+                Repeater {
+                    model: 8
+
+                    Rectangle {
+                        id: moveCell
+
+                        required property int index
+                        readonly property var there: colorPopup.opened ? deck.cueOf(index) : null
+                        readonly property bool here: index === colorPopup.cueIndex
+
+                        border.color: here ? "#ffffff" : "#3a3a44"
+                        border.width: here ? 2 : 1
+                        color: there ? colorPopup.hex(there.color) : (moveArea.containsMouse ? "#3a3a46" : "#26262d")
+                        height: Math.round(colorPopup.cell * (deck.phone ? 0.75 : 0.65))
+                        radius: Math.round(deck.u * 0.15)
+                        width: (nameField.width - 7 * parent.spacing) / 8
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: moveCell.there ? "#111111" : "#a6a6b0"
+                            font.pixelSize: Math.round(parent.height * 0.5)
+                            font.weight: Font.DemiBold
+                            text: String.fromCharCode(65 + moveCell.index)
+                        }
+                        MouseArea {
+                            id: moveArea
+
+                            anchors.fill: parent
+                            hoverEnabled: !deck.phone
+                            onClicked: {
+                                if (moveCell.here)
+                                    return;
+                                const from = colorPopup.cueIndex;
+                                colorPopup.storeName();
+                                colorPopup.nameStored = true;
+                                colorPopup.close();
+                                deck.moveHotCue(from, moveCell.index);
                             }
                         }
                     }
@@ -2154,7 +2564,7 @@ Item {
         Column {
             anchors.left: parent.left
             anchors.leftMargin: Math.round(deck.u * 0.8)
-            anchors.right: deckBackButton.left
+            anchors.right: deck.dual ? deckChoice.left : deckBackButton.left
             anchors.rightMargin: deck.u
             anchors.verticalCenter: parent.verticalCenter
 
@@ -2163,7 +2573,7 @@ Item {
                 font.letterSpacing: 1
                 font.pixelSize: Math.round(deck.f * 0.5)
                 font.weight: Font.DemiBold
-                text: "PREPARATION  ·  choose a track"
+                text: deck.dual ? "LOAD INTO DECK " + (deck.group === "[Channel2]" ? "2" : "1") : "PREPARATION  ·  choose a track"
             }
             Text {
                 color: "#ffffff"
@@ -2198,6 +2608,46 @@ Item {
         MouseArea {
             anchors.fill: parent
             onClicked: deck.deckRequested()
+        }
+        // DUAL: the deck a track from the list goes to.
+        Row {
+            id: deckChoice
+
+            anchors.right: deckBackButton.left
+            anchors.rightMargin: Math.round(deck.u * 0.5)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Math.round(deck.u * 0.3)
+            visible: deck.dual
+
+            Repeater {
+                model: ["[Channel1]", "[Channel2]"]
+
+                Rectangle {
+                    id: choice
+
+                    required property int index
+                    required property string modelData
+                    readonly property bool on: deck.group === modelData
+
+                    border.color: on ? deck.player.accent : "#3a3a44"
+                    color: on ? deck.player.accent : "#26262d"
+                    height: Math.round(deck.u * 2.4)
+                    radius: Math.round(deck.u * 0.3)
+                    width: Math.round(deck.u * 2.6)
+
+                    Text {
+                        anchors.centerIn: parent
+                        color: choice.on ? "#111111" : "#d4d4dc"
+                        font.pixelSize: Math.round(deck.f * 0.85)
+                        font.weight: Font.Bold
+                        text: String(choice.index + 1)
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: deck.chooseDeck(choice.modelData)
+                    }
+                }
+            }
         }
     }
 }

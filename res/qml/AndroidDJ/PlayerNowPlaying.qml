@@ -954,8 +954,8 @@ Rectangle {
                             onClicked: {
                                 if (parent.inside)
                                     Mixxx.PcSync.removeFromPlaylist(parent.modelData.id, playlistChips.trackId);
-                                else
-                                    Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId);
+                                else if (Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId))
+                                    root.player.rememberPlaylist(parent.modelData.id);
                             }
                         }
                     }

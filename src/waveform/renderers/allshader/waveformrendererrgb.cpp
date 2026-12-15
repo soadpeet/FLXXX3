@@ -102,7 +102,10 @@ bool WaveformRendererRGB::preprocessInner() {
 #endif
 
     const float breadth = static_cast<float>(m_waveformRenderer->getBreadth());
-    const float halfBreadth = breadth / 2.0f;
+    // FLXXX3: only one half of the waveform, over the whole height (see getSignalHalf()).
+    const int half = m_waveformRenderer->getSignalHalf();
+    const float halfBreadth = half == 0 ? breadth / 2.0f : breadth;
+    const float baseline = half == 2 ? 0.f : halfBreadth;
 
     const float heightFactorAbs = allGain * halfBreadth / m_maxValue;
     const float heightFactor[2] = {-heightFactorAbs, heightFactorAbs};
@@ -146,9 +149,9 @@ bool WaveformRendererRGB::preprocessInner() {
     const bool blueScheme = high_r > 0.9f && high_g > 0.9f && high_b > 0.9f;
 #endif
     vertexUpdater.addRectangle({0.f,
-                                       halfBreadth - 0.5f},
+                                       baseline - 0.5f},
             {static_cast<float>(length),
-                    m_isSlipRenderer ? halfBreadth : halfBreadth + 0.5f},
+                    m_isSlipRenderer ? baseline : baseline + 0.5f},
             {static_cast<float>(m_axesColor_r),
                     static_cast<float>(m_axesColor_g),
                     static_cast<float>(m_axesColor_b)});
@@ -259,11 +262,11 @@ bool WaveformRendererRGB::preprocessInner() {
                     }
                 }
                 const float amp = heightFactorAbs * eqGain * maxAllChn[chn];
-                vertexUpdater.addRectangle({fpos - halfPixelSize, halfBreadth - amp},
-                        {fpos + halfPixelSize, halfBreadth + amp},
+                vertexUpdater.addRectangle({fpos - halfPixelSize, baseline - (half == 2 ? 0.f : amp)},
+                        {fpos + halfPixelSize, baseline + (half == 1 ? 0.f : amp)},
                         {outerRgb[0], outerRgb[1], outerRgb[2]});
-                innerUpdater.addRectangle({fpos - halfPixelSize, halfBreadth - amp * 0.6f},
-                        {fpos + halfPixelSize, halfBreadth + amp * 0.6f},
+                innerUpdater.addRectangle({fpos - halfPixelSize, baseline - (half == 2 ? 0.f : amp * 0.6f)},
+                        {fpos + halfPixelSize, baseline + (half == 1 ? 0.f : amp * 0.6f)},
                         {innerRgb[0], innerRgb[1], innerRgb[2]});
                 continue;
             }
@@ -286,12 +289,12 @@ bool WaveformRendererRGB::preprocessInner() {
             if (!splitLeftRight) {
                 vertexUpdater.addRectangle(
                         {fpos - halfPixelSize,
-                                halfBreadth -
+                                baseline -
                                         heightFactorAbs * eqGain *
                                                 maxAllChn[chn]},
                         {fpos + halfPixelSize,
-                                m_isSlipRenderer ? halfBreadth
-                                                 : halfBreadth +
+                                m_isSlipRenderer ? baseline
+                                                 : baseline +
                                                 heightFactorAbs * eqGain *
                                                         maxAllChn[chn]},
                         {red, green, blue});
@@ -299,9 +302,9 @@ bool WaveformRendererRGB::preprocessInner() {
                 // note: heightFactor is the same for left and right,
                 // but negative for left (chn 0) and positive for right (chn 1)
                 vertexUpdater.addRectangle({fpos - halfPixelSize,
-                                                   halfBreadth},
+                                                   baseline},
                         {fpos + halfPixelSize,
-                                halfBreadth + heightFactor[chn] * eqGain * maxAllChn[chn]},
+                                baseline + heightFactor[chn] * eqGain * maxAllChn[chn]},
                         {red,
                                 green,
                                 blue});

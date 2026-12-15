@@ -108,7 +108,12 @@ bool WaveformRendererFiltered::preprocessInner() {
 #endif
 
     const float breadth = static_cast<float>(m_waveformRenderer->getBreadth());
-    const float halfBreadth = breadth / 2.0f;
+    // FLXXX3: only one half of the waveform, over the whole height (see getSignalHalf()).
+    const int half = m_waveformRenderer->getSignalHalf();
+    const float halfBreadth = half == 0 ? breadth / 2.0f : breadth;
+    const float baseline = half == 2 ? 0.f : halfBreadth;
+    const float upwards = half == 2 ? 0.f : 1.f;
+    const float downwards = half == 1 ? 0.f : 1.f;
 
     const float heightFactor = allGain * halfBreadth / m_maxValue;
 
@@ -165,9 +170,9 @@ bool WaveformRendererFiltered::preprocessInner() {
 
     RGBVertexUpdater axisVertexUpdater{geometry().vertexDataAs<Geometry::RGBColoredPoint2D>()};
     axisVertexUpdater.addRectangle({0.f,
-                                           halfBreadth - 0.5f},
+                                           baseline - 0.5f},
             {static_cast<float>(length),
-                    halfBreadth + 0.5f},
+                    baseline + 0.5f},
             {static_cast<float>(m_axesColor_r),
                     static_cast<float>(m_axesColor_g),
                     static_cast<float>(m_axesColor_b)});
@@ -274,8 +279,8 @@ bool WaveformRendererFiltered::preprocessInner() {
             const int layer = order[rank];
             RGBVertexUpdater& updater = rank < 3 ? vertexUpdater[rank] : innerMidVertexUpdater;
             updater.addRectangle(
-                    {fpos - halfPixelSize, halfBreadth - heightFactor * amplitude[layer][0]},
-                    {fpos + halfPixelSize, halfBreadth + heightFactor * amplitude[layer][1]},
+                    {fpos - halfPixelSize, baseline - upwards * heightFactor * amplitude[layer][0]},
+                    {fpos + halfPixelSize, baseline + downwards * heightFactor * amplitude[layer][1]},
                     {rgb[layer]});
         }
         xVisualFrame += visualIncrementPerPixel;
@@ -287,9 +292,9 @@ bool WaveformRendererFiltered::preprocessInner() {
 
             vertexUpdater[bandIndex].addRectangle(
                     {fpos - halfPixelSize,
-                            halfBreadth - heightFactor * max[bandIndex][0]},
+                            baseline - upwards * heightFactor * max[bandIndex][0]},
                     {fpos + halfPixelSize,
-                            halfBreadth + heightFactor * max[bandIndex][1]},
+                            baseline + downwards * heightFactor * max[bandIndex][1]},
 #ifdef FLXXX3
                     {rgb[bandIndex]});
 #else

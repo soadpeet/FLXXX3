@@ -219,6 +219,12 @@ class WaveformWidgetRenderer {
         m_playMarkerPosition = newPos;
     }
 
+    // FLXXX3: 0 the whole waveform, 1 only its upper half (standing on the bottom edge), 2 only
+    // its lower half (hanging from the top edge). Two decks on top of each other touch then.
+    int getSignalHalf() const {
+        return m_signalHalf;
+    }
+
     void setPassThroughEnabled(bool enabled);
 
     bool shouldOnlyDrawBackground() const {
@@ -278,6 +284,7 @@ class WaveformWidgetRenderer {
     double m_trackSamples;
     double m_scaleFactor;
     double m_playMarkerPosition;   // 0.0 - left, 0.5 - center, 1.0 - right
+    int m_signalHalf = 0;
 
     // used by allshader waveformrenderers when used with rendergraph nodes
     rendergraph::Context* m_pContext;

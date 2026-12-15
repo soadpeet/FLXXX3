@@ -444,6 +444,14 @@ Rectangle {
         }
         return out;
     }
+    // The playlist a track was put into last (PREPARATION, phone: a long press on +).
+    function rememberPlaylist(id) {
+        Mixxx.Config.setAndroidSetting("player_last_playlist", Mixxx.PcSync.resolvePlaylistId(id));
+    }
+    function lastPlaylist() {
+        const id = Mixxx.PcSync.resolvePlaylistId(String(Mixxx.Config.androidSetting("player_last_playlist", "")));
+        return id === "" ? null : (Mixxx.PcSync.playlistList().find(e => !e.folder && e.id === id) || null);
+    }
     function openPlaylistPicker(trackId, title) {
         playlistPicker.openFor(trackId, title);
     }
@@ -1128,6 +1136,8 @@ Rectangle {
             removeDialog.close();
             trackMenu.close();
             infoDialog.close();
+        } else if (loadDialog.opened) {
+            loadDialog.close();
         } else if (root.prep && prepDeck.popupOpened) {
             prepDeck.closePopup();
         } else if (root.prepPhoneDeck) {
@@ -1281,7 +1291,10 @@ Rectangle {
         function onMediaCommand(command, positionMs) {
             if (!root.active)
                 return;
-            if (command === "play" && root.current)
+            // DUAL: both decks stop (a call, the headphones pulled out).
+            if (root.prepDual && (command === "pause" || (command === "toggle" && prepDeck.anyPlaying)))
+                prepDeck.pauseBoth();
+            else if (command === "play" && root.current)
                 playProxy.value = 1;
             else if (command === "pause")
                 playProxy.value = 0;
@@ -1389,8 +1402,20 @@ Rectangle {
         }
     }
 
+    // PREPARATION with DUAL: the deck the track would go to plays: asks first.
+    readonly property bool prepDual: root.prep && prepDeck.dualActive
+    property bool loadConfirmed: false
+    function askBeforeLoad(load) {
+        if (root.loadConfirmed || !root.prepDual || !(playProxy.value > 0))
+            return false;
+        loadDialog.ask(load);
+        return true;
+    }
+
     function playRow(row) {
         if (!root.tracklist)
+            return;
+        if (root.askBeforeLoad(() => root.playRow(row)))
             return;
         // The song screen opens at once and the track loads first; the queue of the
         // whole list is built right after (it takes a moment with long lists).
@@ -1406,6 +1431,8 @@ Rectangle {
     }
     // Source PC: the queue is the open list without the tracks that are not on this device.
     function playPc(index) {
+        if (root.askBeforeLoad(() => root.playPc(index)))
+            return;
         const list = [];
         let start = -1;
         root.simpleList.forEach((t, i) => {
@@ -1435,7 +1462,7 @@ Rectangle {
     // Something covers the library (a dialog, a menu, the song screen): nothing below may react
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
-        || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened
+        || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened
         || (root.prep && prepDeck.popupOpened)
@@ -1521,6 +1548,8 @@ Rectangle {
     }
     function playIndex(i, noPlay) {
         if (i < 0 || i >= root.queue.length)
+            return;
+        if (root.askBeforeLoad(() => root.playIndex(i, noPlay)))
             return;
         const entry = root.queue[i];
         // Rekordbox data (waveform, beat grid, cues) is read when the model gives the track.
@@ -8176,8 +8205,8 @@ Rectangle {
                         onClicked: {
                             if (pickRow.inside)
                                 Mixxx.PcSync.removeTracksFromPlaylist(pickRow.modelData.id, playlistPicker.trackIds);
-                            else
-                                Mixxx.PcSync.addTracksToPlaylist(pickRow.modelData.id, playlistPicker.trackIds);
+                            else if (Mixxx.PcSync.addTracksToPlaylist(pickRow.modelData.id, playlistPicker.trackIds) > 0)
+                                root.rememberPlaylist(pickRow.modelData.id);
                         }
                     }
                     Text {
@@ -8408,6 +8437,86 @@ Rectangle {
     }
 
     // ---- the question before the app closes (BACK at the top, menu > Beenden) ----
+    // PREPARATION with DUAL: the chosen deck plays.
+    Popup {
+        id: loadDialog
+
+        property var load: null
+
+        function ask(load) {
+            loadDialog.load = load;
+            loadDialog.open();
+        }
+        function confirm() {
+            const load = loadDialog.load;
+            loadDialog.close();
+            if (!load)
+                return;
+            root.loadConfirmed = true;
+            try {
+                load();
+            } finally {
+                root.loadConfirmed = false;
+            }
+        }
+
+        focus: true
+        modal: true
+        padding: Math.round(root.u * 1.2)
+        parent: Overlay.overlay
+        width: Math.min(parent ? parent.width - 2 * root.u : 600, root.u * 22)
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+
+        background: Rectangle {
+            color: "#22222a"
+            radius: Math.round(root.u * 0.9)
+
+            MouseArea {
+                acceptedButtons: Qt.AllButtons
+                anchors.fill: parent
+            }
+        }
+        Overlay.modal: Rectangle {
+            color: "#b0000000"
+        }
+
+        contentItem: Column {
+            spacing: Math.round(root.u * 0.6)
+
+            Text {
+                color: root.textMain
+                font.pixelSize: Math.round(root.f * 1.15)
+                font.weight: Font.DemiBold
+                text: "Deck " + (root.activeGroup === "[Channel2]" ? "2" : "1") + " is playing"
+            }
+            Text {
+                color: root.textDim
+                font.pixelSize: Math.round(root.f * 0.9)
+                text: "Load the new track into it anyway?"
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+            Item {
+                height: Math.round(root.u * 0.4)
+                width: 1
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Math.round(root.u * 0.5)
+
+                DialogButton {
+                    text: "Cancel"
+                    onClicked: loadDialog.close()
+                }
+                DialogButton {
+                    main: true
+                    text: "Load"
+                    onClicked: loadDialog.confirm()
+                }
+            }
+        }
+    }
     Popup {
         // ESC closes it (keyboard focus while open).
         focus: true

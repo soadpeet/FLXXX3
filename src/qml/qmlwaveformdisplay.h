@@ -57,6 +57,8 @@ class QmlWaveformDisplay : public QQuickItem, VSyncTimeProvider, public Waveform
                     setBackgroundColor NOTIFY backgroundColorChanged)
     Q_PROPERTY(WaveformRendererSignalBaseOptions options READ
                     options WRITE setOptions NOTIFY optionsChanged)
+    // 0 whole waveform, 1 upper half, 2 lower half (PREPARATION on the phone, two decks).
+    Q_PROPERTY(int signalHalf READ getSignalHalf WRITE setSignalHalf NOTIFY signalHalfChanged)
     Q_CLASSINFO("DefaultProperty", "renderers")
     QML_NAMED_ELEMENT(WaveformDisplay)
 
@@ -107,6 +109,13 @@ class QmlWaveformDisplay : public QQuickItem, VSyncTimeProvider, public Waveform
         WaveformWidgetRenderer::setZoom(zoom);
         emit zoomChanged();
     }
+    void setSignalHalf(int half) {
+        if (m_signalHalf == half) {
+            return;
+        }
+        m_signalHalf = half;
+        emit signalHalfChanged();
+    }
     int getFrameRate() const {
         return m_frameRate;
     }
@@ -154,6 +163,7 @@ class QmlWaveformDisplay : public QQuickItem, VSyncTimeProvider, public Waveform
   signals:
     void playerChanged();
     void zoomChanged();
+    void signalHalfChanged();
     void frameRateChanged();
     void groupChanged(const QString& group);
     void trackChanged(mixxx::qml::QmlTrackProxy* track);

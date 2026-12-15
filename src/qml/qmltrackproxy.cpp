@@ -232,6 +232,46 @@ void QmlTrackProxy::setCueLabel(int index, const QString& label) {
     }
 }
 
+namespace {
+// hotcue_17 and up are memory cues.
+constexpr int kHotCueSlots = 16;
+} // namespace
+
+void QmlTrackProxy::moveHotCue(int from, int to) {
+    if (!m_pTrack || from == to || from < 0 || to < 0 || from >= kHotCueSlots ||
+            to >= kHotCueSlots) {
+        return;
+    }
+    m_pTrack->swapHotcues(from, to);
+}
+
+bool QmlTrackProxy::sortHotCues() {
+    if (!m_pTrack) {
+        return false;
+    }
+    QList<CuePointer> cues;
+    for (const CuePointer& pCue : m_pTrack->getCuePoints()) {
+        if (pCue->getHotCue() >= 0 && pCue->getHotCue() < kHotCueSlots &&
+                pCue->getPosition().isValid()) {
+            cues.append(pCue);
+        }
+    }
+    std::stable_sort(cues.begin(), cues.end(), [](const CuePointer& a, const CuePointer& b) {
+        return a->getPosition() != b->getPosition() ? a->getPosition() < b->getPosition()
+                                                    : a->getHotCue() < b->getHotCue();
+    });
+    bool changed = false;
+    for (int slot = 0; slot < cues.size(); ++slot) {
+        // (A swap moves the cue that was there to the old place of this one.)
+        const int now = cues.at(slot)->getHotCue();
+        if (now != slot) {
+            m_pTrack->swapHotcues(now, slot);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 PROPERTY_IMPL(QString, artist, getArtist, setArtist)
 PROPERTY_IMPL(QString, title, getTitle, setTitle)
 PROPERTY_IMPL(QString, album, getAlbum, setAlbum)

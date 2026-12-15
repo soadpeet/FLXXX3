@@ -219,7 +219,11 @@ Item {
     Mixxx.ControlProxy { id: masterDeckProxy; group: "[AndroidDJ]"; key: "master_deck" }
     // A deck that follows (SYNC on) takes the tempo of the MASTER deck: the
     // master is made the leader of the engine while the other deck has SYNC on.
+    // PREPARATION with DUAL on the phone: SYNC is on for both decks, the engine chooses the leader.
+    readonly property bool prepDual: !!playerLoader.item && playerLoader.item.prepDual
     function updateSyncLeader() {
+        if (root.prepDual)
+            return;
         const master = root.masterDeck;
         if (master < 1 || master > root.deckCount)
             return;
@@ -326,7 +330,9 @@ Item {
     Binding {
         property: "value"
         target: playerLevelProxy
-        value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected ? 1 : 0
+        value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected
+                // Two decks at once (PREPARATION, DUAL) would be too loud together.
+                && !root.prepDual ? 1 : 0
     }
     Mixxx.ControlProxy { id: colorFxStart; group: "[AndroidDJ]"; key: "color_fx" }
     Mixxx.ControlProxy { id: colorFxOnStart; group: "[AndroidDJ]"; key: "color_fx_on" }
