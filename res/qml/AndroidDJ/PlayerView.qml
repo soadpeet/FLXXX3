@@ -2704,16 +2704,17 @@ Rectangle {
     // LIBRARY button or BACK goes to the list, a track from it or the mini player back.
     property bool prepDeckShown: true
     readonly property bool prepPhoneDeck: root.prep && !root.desktop && root.prepDeckShown
+    readonly property bool prepBar: root.prep && !root.desktop && !root.prepDeckShown
     DJ.PrepDeck {
         id: prepDeck
 
         clip: collapsed
         // Phone with the list open: only a bar (PREPARATION, the track, back to the deck).
-        collapsed: root.prep && !root.desktop && !root.prepDeckShown
+        collapsed: root.prepBar
         fill: root.prepPhoneDeck
         group: root.activeGroup
         height: !root.prep ? 0 : root.desktop ? implicitHeight
-                : root.prepDeckShown ? root.height - root.topInset : Math.round(root.u * 3.2)
+                : root.prepDeckShown ? root.height - root.topInset : Math.round(root.u * 5.4)
         bottomInset: root.desktop ? 0 : root.navInset
 
         onDeckRequested: root.prepDeckShown = true
@@ -2729,8 +2730,10 @@ Rectangle {
             left: parent.left
             leftMargin: root.sideWidth
             right: parent.right
-            top: parent.top
-            topMargin: root.topInset
+            // The bar lies below the tabs (search: below the search field), the open deck covers
+            // the screen.
+            top: !root.prepBar ? parent.top : root.searchOpen ? header.bottom : tabRow.bottom
+            topMargin: !root.prepBar ? root.topInset : root.searchOpen ? 0 : Math.round(root.u * 0.6)
         }
     }
 
@@ -2754,8 +2757,9 @@ Rectangle {
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.6) : 0)
             right: parent.right
-            top: root.prep ? prepDeck.bottom : parent.top
-            topMargin: root.prep ? 0 : root.topInset
+            // Phone: the title line is always at the top, then the tabs, then the bar of PREPARATION.
+            top: root.prep && root.desktop ? prepDeck.bottom : parent.top
+            topMargin: root.prep && root.desktop ? 0 : root.topInset
         }
 
         DJ.PlayerIcon {
@@ -3080,7 +3084,7 @@ Rectangle {
         anchors {
             left: parent.left
             leftMargin: root.sideWidth + Math.round(root.u * (root.desktop ? 1.6 : 1.0))
-            top: header.slim ? header.top : root.searchOpen || root.desktop ? header.bottom : tabRow.bottom
+            top: header.slim ? header.top : root.prepBar ? prepDeck.bottom : root.searchOpen || root.desktop ? header.bottom : tabRow.bottom
             topMargin: header.slim ? Math.round((header.height - height) / 2) : Math.round(root.u * (root.desktop ? 0 : 0.6))
         }
 

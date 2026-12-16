@@ -2567,19 +2567,32 @@ Item {
             anchors.right: deck.dual ? deckChoice.left : deckBackButton.left
             anchors.rightMargin: deck.u
             anchors.verticalCenter: parent.verticalCenter
+            spacing: Math.round(deck.u * 0.1)
 
             Text {
                 color: deck.player.accent
-                font.letterSpacing: 1
-                font.pixelSize: Math.round(deck.f * 0.5)
+                elide: Text.ElideRight
+                font.letterSpacing: deck.dual ? 1 : 0
+                font.pixelSize: Math.round(deck.f * 0.72)
                 font.weight: Font.DemiBold
+                width: parent.width
                 text: deck.dual ? "LOAD INTO DECK " + (deck.group === "[Channel2]" ? "2" : "1") : "PREPARATION  ·  choose a track"
             }
             Text {
                 color: "#ffffff"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * 0.7)
-                text: deck.loaded && deck.track ? (deck.track.title || "?") + (deck.track.artist ? "  ·  " + deck.track.artist : "") : "no track loaded"
+                font.pixelSize: Math.round(deck.f * 1.0)
+                font.weight: Font.DemiBold
+                text: deck.loaded && deck.track ? (deck.track.title || "?") : "no track loaded"
+                width: parent.width
+            }
+            // BPM and key first: only the artist is cut off when there is no room.
+            Text {
+                color: "#c8c8d0"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.82)
+                text: !deck.loaded || !deck.track ? "" : [bpmControl.value > 0 ? bpmControl.value.toFixed(2) + " BPM" : "", deck.keyText, deck.track.artist || ""].filter(t => t !== "").join("  ·  ")
+                visible: text !== ""
                 width: parent.width
             }
         }
@@ -2591,8 +2604,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             border.color: deck.player.accent
             color: Qt.rgba(deck.player.accent.r, deck.player.accent.g, deck.player.accent.b, 0.2)
-            height: Math.round(deck.u * 2.0)
-            radius: height / 2
+            height: Math.round(deck.u * 3.4)
+            radius: Math.round(deck.u * 0.5)
             width: deckBackText.implicitWidth + Math.round(deck.u * 1.6)
 
             Text {
@@ -2600,7 +2613,7 @@ Item {
 
                 anchors.centerIn: parent
                 color: "#ffffff"
-                font.pixelSize: Math.round(deck.f * 0.55)
+                font.pixelSize: Math.round(deck.f * 0.85)
                 font.weight: Font.DemiBold
                 text: "DECK"
             }
@@ -2631,14 +2644,14 @@ Item {
 
                     border.color: on ? deck.player.accent : "#3a3a44"
                     color: on ? deck.player.accent : "#26262d"
-                    height: Math.round(deck.u * 2.4)
-                    radius: Math.round(deck.u * 0.3)
-                    width: Math.round(deck.u * 2.6)
+                    height: Math.round(deck.u * 3.4)
+                    radius: Math.round(deck.u * 0.5)
+                    width: Math.round(deck.u * 3.2)
 
                     Text {
                         anchors.centerIn: parent
                         color: choice.on ? "#111111" : "#d4d4dc"
-                        font.pixelSize: Math.round(deck.f * 0.85)
+                        font.pixelSize: Math.round(deck.f * 1.2)
                         font.weight: Font.Bold
                         text: String(choice.index + 1)
                     }
