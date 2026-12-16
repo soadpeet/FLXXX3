@@ -427,6 +427,11 @@ class QmlPcSyncProxy : public QObject {
     // Computer: changes of tracks only FLXXX3 knows ("fx:") moved from m_changes to the marked
     // tracks. True if there were any.
     bool takeOwnTrackChanges();
+    // Computer: where the marked tracks are in their playlists (before which track of
+    // rekordbox), so that they are there again when the library is read anew.
+    void savePendingPlaces();
+    // Computer: a track moved before one rekordbox does not know: the place in rekordbox.
+    void addRekordboxPlace(QJsonObject* pChange) const;
     void loadChanges();
     void saveChanges();
     void setChangesState(const QString& state);
@@ -547,7 +552,8 @@ class QmlPcSyncProxy : public QObject {
 
     // playlist changes
     QJsonArray m_changes;                 // { uid, op, ... } not yet in rekordbox
-    // Computer: tracks only FLXXX3 knows, put into rekordbox playlists ({ playlist, path }).
+    // Computer: tracks only FLXXX3 knows, put into rekordbox playlists ({ playlist, path,
+    // before, beforeNth }: in the order of the playlist; before "": at its end).
     // Shown in the playlist at once; written into it once rekordbox knows the file.
     QJsonArray m_pendingTracks;
     // Stars and texts of tracks rekordbox does not know yet: {path, field, value}.

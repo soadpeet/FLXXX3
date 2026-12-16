@@ -854,10 +854,16 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 };
                 const int from = indexOf(change.value(QStringLiteral("track")).toString(),
                         change.value(QStringLiteral("nth")).toInt());
-                const QString before = change.value(QStringLiteral("before")).toString();
-                int to = before.isEmpty()
-                        ? -1
-                        : indexOf(before, change.value(QStringLiteral("beforeNth")).toInt());
+                // Before a track rekordbox does not know: the next one it knows.
+                const bool other = change.contains(QStringLiteral("rbBefore"));
+                const QString before = change.value(other ? QStringLiteral("rbBefore")
+                                                          : QStringLiteral("before"))
+                                               .toString();
+                int to = before.isEmpty() ? -1
+                                          : indexOf(before,
+                                                    change.value(other ? QStringLiteral("rbBeforeNth")
+                                                                       : QStringLiteral("beforeNth"))
+                                                            .toInt());
                 if (to < 0) {
                     to = static_cast<int>(entries.size());
                 }

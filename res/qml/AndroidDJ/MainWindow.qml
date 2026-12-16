@@ -326,13 +326,12 @@ Item {
     // The output level that reaches the controller is fixed at 0 dB (master gain 1).
     Mixxx.ControlProxy { id: masterGainProxy; group: "[Master]"; key: "gain" }
     // Phone as a music player without a mixer: as loud as other players (EnginePregain).
+    // Both decks together (PREPARATION, DUAL): the limiter of the main output takes the peaks.
     Mixxx.ControlProxy { id: playerLevelProxy; group: "[ReplayGain]"; key: "PlayerLevel" }
     Binding {
         property: "value"
         target: playerLevelProxy
-        value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected
-                // Two decks at once (PREPARATION, DUAL) would be too loud together.
-                && !root.prepDual ? 1 : 0
+        value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected ? 1 : 0
     }
     Mixxx.ControlProxy { id: colorFxStart; group: "[AndroidDJ]"; key: "color_fx" }
     Mixxx.ControlProxy { id: colorFxOnStart; group: "[AndroidDJ]"; key: "color_fx_on" }

@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 #include "control/controlobject.h"
 #include "library/library.h"
@@ -287,6 +288,23 @@ int indexOfTrack(const QJsonArray& tracks, const QString& id, int nth) {
         }
     }
     return last;
+}
+
+/// From this place on the first track rekordbox knows, and the how many-th entry of it that
+/// is (empty: none, the end of the playlist).
+std::pair<QString, int> nextInRekordbox(const QJsonArray& tracks, int from) {
+    for (int i = std::max(0, from); i < tracks.size(); ++i) {
+        const QString id = tracks.at(i).toString();
+        if (id.startsWith(QLatin1String("fx:"))) {
+            continue;
+        }
+        int nth = 0;
+        for (int k = 0; k < i; ++k) {
+            nth += tracks.at(k).toString() == id ? 1 : 0;
+        }
+        return {id, nth};
+    }
+    return {QString(), 0};
 }
 
 QString localFile(const QString& url) {
@@ -1359,12 +1377,14 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
             m_seenUids.append(uid);
             QJsonObject described = change;
             described.insert(QStringLiteral("text"), describeChange(change));
+            addRekordboxPlace(&described);
             applyToLibrary(change);
             m_changes.append(described);
         }
         while (m_seenUids.size() > kKeepSeenUids) {
             m_seenUids.removeFirst();
         }
+        takeOwnTrackChanges();
         saveChanges();
         emit changesChanged();
         emit libraryChanged();
@@ -4381,10 +4401,10 @@ bool QmlPcSyncProxy::moveInPlaylist(const QString& playlistId,
         int nth,
         const QString& beforeId,
         int beforeNth) {
-    // Tracks rekordbox does not know yet have no place of their own in its playlists: they
-    // stay at the end until it knows them.
+    // Files only the phone has are in no playlist of the computer: they stay at the end.
+    // (Tracks rekordbox does not know yet, "fx:", keep their place in m_pendingTracks.)
     const auto unknown = [](const QString& id) {
-        return id.startsWith(QLatin1String("fx:")) || id.startsWith(QLatin1String("ph:"));
+        return id.startsWith(QLatin1String("ph:"));
     };
     if (!playlistsEditable() || playlistId.isEmpty() || trackId.isEmpty() || unknown(trackId)) {
         return false;
@@ -4456,6 +4476,9 @@ void QmlPcSyncProxy::addChange(QJsonObject change) {
     }
     // In words, with the names as they are now (before the change).
     change.insert(QStringLiteral("text"), describeChange(change));
+    if (serverAvailable()) {
+        addRekordboxPlace(&change);
+    }
     if (!applyToLibrary(change)) {
         return; // nothing changes (already in the playlist, playlist gone, ...)
     }
@@ -4469,7 +4492,9 @@ void QmlPcSyncProxy::addChange(QJsonObject change) {
 }
 
 void QmlPcSyncProxy::changesAdded() {
-    if (!serverAvailable()) {
+    if (serverAvailable()) {
+        takeOwnTrackChanges();
+    } else {
         saveLibrary();
     }
     saveChanges();
@@ -4600,12 +4625,13 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
             int to = before.isEmpty()
                     ? -1
                     : indexOfTrack(tracks, before, change.value(QStringLiteral("beforeNth")).toInt());
+            const QString known = change.value(QStringLiteral("rbBefore")).toString();
+            if (to < 0 && !known.isEmpty()) {
+                // (The marked tracks come in later, see resolvePendingTracks().)
+                to = indexOfTrack(tracks, known, change.value(QStringLiteral("rbBeforeNth")).toInt());
+            }
             if (to < 0) {
-                // The end: before the tracks rekordbox does not know yet (they are put there).
                 to = static_cast<int>(tracks.size());
-                while (to > 0 && tracks.at(to - 1).toString().startsWith(QLatin1String("fx:"))) {
-                    --to;
-                }
             }
             if (to == from || to == from + 1) {
                 return; // there already
@@ -4766,6 +4792,85 @@ void QmlPcSyncProxy::setChangesState(const QString& state) {
     emit changesChanged();
 }
 
+void QmlPcSyncProxy::addRekordboxPlace(QJsonObject* pChange) const {
+    if (pChange->value(QStringLiteral("op")).toString() != QLatin1String("moveTrack") ||
+            !pChange->value(QStringLiteral("before"))
+                    .toString()
+                    .startsWith(QLatin1String("fx:"))) {
+        return;
+    }
+    QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+    editPlaylistNode(playlists,
+            resolvePlaylistId(pChange->value(QStringLiteral("playlist")).toString()),
+            [&](QJsonArray& nodes, int index) {
+                const QJsonArray tracks =
+                        nodes.at(index).toObject().value(QStringLiteral("tracks")).toArray();
+                const int at = indexOfTrack(tracks,
+                        pChange->value(QStringLiteral("before")).toString(),
+                        pChange->value(QStringLiteral("beforeNth")).toInt());
+                const auto [id, nth] = nextInRekordbox(tracks, at);
+                pChange->insert(QStringLiteral("rbBefore"), id);
+                pChange->insert(QStringLiteral("rbBeforeNth"), nth);
+            });
+}
+
+void QmlPcSyncProxy::savePendingPlaces() {
+    if (m_pendingTracks.isEmpty()) {
+        return;
+    }
+    QHash<QString, QString> keys; // "fx:" id -> file
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        const QString id = track.value(QStringLiteral("id")).toString();
+        if (id.startsWith(QLatin1String("fx:"))) {
+            keys.insert(id, RekordboxFeature::localKey(track.value(QStringLiteral("path")).toString()));
+        }
+    }
+    QStringList order; // the playlists
+    QHash<QString, QList<QJsonObject>> entries;
+    for (const QJsonValue& value : std::as_const(m_pendingTracks)) {
+        const QJsonObject entry = value.toObject();
+        const QString playlist = resolvePlaylistId(entry.value(QStringLiteral("playlist")).toString());
+        if (!order.contains(playlist)) {
+            order.append(playlist);
+        }
+        entries[playlist].append(entry);
+    }
+    QJsonArray sorted;
+    QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+    for (const QString& playlist : std::as_const(order)) {
+        QList<QJsonObject> rest = entries.value(playlist);
+        editPlaylistNode(playlists, playlist, [&](QJsonArray& nodes, int index) {
+            const QJsonArray tracks =
+                    nodes.at(index).toObject().value(QStringLiteral("tracks")).toArray();
+            for (int i = 0; i < tracks.size(); ++i) {
+                const QString key = keys.value(tracks.at(i).toString());
+                if (key.isEmpty()) {
+                    continue;
+                }
+                for (int k = 0; k < rest.size(); ++k) {
+                    QJsonObject entry = rest.at(k);
+                    if (RekordboxFeature::localKey(
+                                entry.value(QStringLiteral("path")).toString()) != key) {
+                        continue;
+                    }
+                    const auto [id, nth] = nextInRekordbox(tracks, i);
+                    entry.insert(QStringLiteral("before"), id);
+                    entry.insert(QStringLiteral("beforeNth"), nth);
+                    sorted.append(entry);
+                    rest.removeAt(k);
+                    break;
+                }
+            }
+        });
+        // (Files that are not there at the moment.)
+        for (const QJsonObject& entry : std::as_const(rest)) {
+            sorted.append(entry);
+        }
+    }
+    m_pendingTracks = sorted;
+}
+
 bool QmlPcSyncProxy::takeOwnTrackChanges() {
     QHash<QString, QString> paths; // "fx:" id -> file
     for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
@@ -4782,11 +4887,15 @@ bool QmlPcSyncProxy::takeOwnTrackChanges() {
         const QString op = change.value(QStringLiteral("op")).toString();
         const QString track = change.value(QStringLiteral("track")).toString();
         if (!track.startsWith(QLatin1String("fx:")) ||
-                (op != QLatin1String("add") && op != QLatin1String("remove"))) {
+                (op != QLatin1String("add") && op != QLatin1String("remove") &&
+                        op != QLatin1String("moveTrack"))) {
             rest.append(change);
             continue;
         }
         any = true;
+        if (op == QLatin1String("moveTrack")) {
+            continue; // its place: savePendingPlaces()
+        }
         const QString path = paths.value(track);
         if (path.isEmpty()) {
             continue;
@@ -4810,6 +4919,7 @@ bool QmlPcSyncProxy::takeOwnTrackChanges() {
         kLogger.warning() << "Tracks rekordbox does not know yet, marked for its playlists:"
                           << m_pendingTracks.size();
     }
+    savePendingPlaces();
     return any;
 }
 
@@ -4830,9 +4940,24 @@ QList<QJsonObject> QmlPcSyncProxy::resolvePendingTracks() {
         (id.startsWith(QLatin1String("fx:")) ? ownIds : rekordboxIds)
                 .insert(RekordboxFeature::localKey(path), id);
     }
+    const auto before = [](const QJsonObject& entry) {
+        return entry.value(QStringLiteral("before")).toString() + QLatin1Char('/') +
+                QString::number(entry.value(QStringLiteral("beforeNth")).toInt());
+    };
+    const auto moveTo = [](const QString& playlist,
+                                const QString& track,
+                                const QString& beforeId,
+                                int beforeNth) {
+        return QJsonObject{{QStringLiteral("op"), QStringLiteral("moveTrack")},
+                {QStringLiteral("playlist"), playlist},
+                {QStringLiteral("track"), track},
+                {QStringLiteral("nth"), 0},
+                {QStringLiteral("before"), beforeId},
+                {QStringLiteral("beforeNth"), beforeNth}};
+    };
     QJsonArray keep;
-    for (const QJsonValue& value : std::as_const(m_pendingTracks)) {
-        QJsonObject entry = value.toObject();
+    for (int i = 0; i < m_pendingTracks.size(); ++i) {
+        QJsonObject entry = m_pendingTracks.at(i).toObject();
         const QString playlist = resolvePlaylistId(entry.value(QStringLiteral("playlist")).toString());
         QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
         const bool playlistThere = editPlaylistNode(playlists, playlist, [](QJsonArray&, int) {});
@@ -4844,6 +4969,25 @@ QList<QJsonObject> QmlPcSyncProxy::resolvePendingTracks() {
             knownNow.append(QJsonObject{{QStringLiteral("op"), QStringLiteral("add")},
                     {QStringLiteral("playlist"), playlist},
                     {QStringLiteral("track"), rekordboxIds.value(key)}});
+            // To its place: before the next marked track that stays one, or before the same
+            // track of rekordbox.
+            QString next = entry.value(QStringLiteral("before")).toString();
+            int nextNth = entry.value(QStringLiteral("beforeNth")).toInt();
+            for (int k = i + 1; k < m_pendingTracks.size(); ++k) {
+                const QJsonObject other = m_pendingTracks.at(k).toObject();
+                const QString own = ownIds.value(RekordboxFeature::localKey(
+                        other.value(QStringLiteral("path")).toString()));
+                if (!own.isEmpty() && before(other) == before(entry) &&
+                        resolvePlaylistId(other.value(QStringLiteral("playlist")).toString()) ==
+                                playlist) {
+                    next = own;
+                    nextNth = 0;
+                    break;
+                }
+            }
+            if (!next.isEmpty()) {
+                knownNow.append(moveTo(playlist, rekordboxIds.value(key), next, nextNth));
+            }
             continue;
         }
         entry.insert(QStringLiteral("playlist"), playlist);
@@ -4852,6 +4996,13 @@ QList<QJsonObject> QmlPcSyncProxy::resolvePendingTracks() {
             applyToLibrary(QJsonObject{{QStringLiteral("op"), QStringLiteral("add")},
                     {QStringLiteral("playlist"), playlist},
                     {QStringLiteral("track"), ownIds.value(key)}});
+            const QString next = entry.value(QStringLiteral("before")).toString();
+            if (!next.isEmpty()) {
+                applyToLibrary(moveTo(playlist,
+                        ownIds.value(key),
+                        next,
+                        entry.value(QStringLiteral("beforeNth")).toInt()));
+            }
         }
     }
     if (keep != m_pendingTracks) {

@@ -1384,8 +1384,10 @@ Rectangle {
     // The last track of the queue has played to the end: the queue shows nothing any more
     // (the track stays in the player).
     property bool queueDone: false
-    // The first entry of the queue that still counts (the current one, then what comes).
-    readonly property int queueStart: queueDone ? queue.length : Math.max(0, queueIndex)
+    // What the user put in and what has not played yet: only this is shown as the queue. The
+    // other entries of `queue` are the list the track was started from.
+    readonly property int queueStart: queueIndex + 1
+    readonly property var queueShown: queueDone || queueIndex < 0 ? [] : queue.slice(queueStart, queueStart + queuedAhead)
     property bool nowPlayingOpen: false
     onPrepChanged: {
         root.stopPreview();
@@ -1421,8 +1423,7 @@ Rectangle {
         // whole list is built right after (it takes a moment with long lists).
         const firstInfo = root.tracklist.rowInfo(row);
         firstInfo.url = String(root.tracklist.getUrl(row));
-        root.queue = [{ url: firstInfo.url, info: firstInfo, row: row }];
-        root.queuedAhead = 0;
+        root.setList([{ url: firstInfo.url, info: firstInfo, row: row }], 0);
         // Computer: the track shows in the bar, the library stays.
         if (!root.desktop)
             root.nowPlayingOpen = true;
@@ -1444,8 +1445,7 @@ Rectangle {
         });
         if (start < 0)
             return;
-        root.queue = list;
-        root.queuedAhead = 0;
+        root.setList(list, start);
         // Where the track was started: swiping the song screen down goes back there.
         root.pcOrigin = root.searchOpen ? null : {
             tab: root.tab, stack: root.pcStack, playlist: root.pcPlaylist, value: root.pcValue,
@@ -1529,7 +1529,7 @@ Rectangle {
     }
     function buildQueue(row, url) {
         // The user may have picked another song meanwhile.
-        if (!root.tracklist || root.queue.length !== 1 || root.queue[0].url !== url)
+        if (!root.tracklist || root.queueIndex !== 0 || root.queue.length !== 1 + root.queuedAhead || root.queue[0].url !== url)
             return;
         const n = Math.min(root.tracklist.rowCount(), 3000);
         const list = [];
@@ -1543,7 +1543,7 @@ Rectangle {
         }
         if (list.length === 0 || list[start].url !== url)
             return;
-        root.queue = list;
+        root.setList(list, start);
         root.queueIndex = start;
     }
     function playIndex(i, noPlay) {
@@ -1552,6 +1552,8 @@ Rectangle {
         if (root.askBeforeLoad(() => root.playIndex(i, noPlay)))
             return;
         const entry = root.queue[i];
+        if (!root.prep)
+            root.notePlayed(entry);
         // Rekordbox data (waveform, beat grid, cues) is read when the model gives the track.
         if (root.tracklist && entry.row >= 0 && entry.row < root.tracklist.rowCount() && String(root.tracklist.getUrl(entry.row)) === entry.url && root.tracklist.getTrack)
             root.tracklist.getTrack(entry.row);
@@ -1566,12 +1568,84 @@ Rectangle {
         root.deck.loadTrackFromLocationUrl(entry.url, !root.prep && !noPlay);
     }
     // Tracks put in with "Play next" / "Add to queue": they come right after the current one,
-    // in this order, also with SHUFFLE.
+    // in this order, also with SHUFFLE, and stay when a track of another list is started.
     property int queuedAhead: 0
+    function setList(list, start) {
+        const waiting = root.queueShown;
+        const q = list.slice();
+        q.splice(start + 1, 0, ...waiting);
+        root.queue = q;
+        root.queuedAhead = waiting.length;
+    }
+    // To another track of the list: the queue goes along (it comes after that one).
+    function jumpTo(i) {
+        if (i < 0 || i >= root.queue.length || root.askBeforeLoad(() => root.jumpTo(i)))
+            return;
+        const waiting = root.queueShown;
+        const entry = root.queue[i];
+        if (waiting.length > 0 && waiting.indexOf(entry) < 0) {
+            const now = root.queue[root.queueIndex];
+            const q = root.queue.slice();
+            q.splice(root.queueStart, waiting.length);
+            q.splice(q.indexOf(entry) + 1, 0, ...waiting);
+            root.queue = q;
+            root.queueIndex = q.indexOf(now);
+            i = q.indexOf(entry);
+        }
+        root.playIndex(i);
+    }
+    // A track of the queue is tapped: it plays now, the others go on waiting.
+    function playQueued(i) {
+        if (i < root.queueStart || i >= root.queueStart + root.queuedAhead || root.askBeforeLoad(() => root.playQueued(i)))
+            return;
+        const q = root.queue.slice();
+        q.splice(root.queueStart, 0, q.splice(i, 1)[0]);
+        root.queue = q;
+        root.queuedAhead--;
+        root.playIndex(root.queueStart);
+    }
+
+    // ---- SHUFFLE ----
+    // What was started since the program runs, the newest at the end (also what was skipped).
+    property var played: []
+    function notePlayed(entry) {
+        if (root.played[root.played.length - 1] !== entry)
+            root.played = root.played.slice(-499).concat([entry]);
+    }
+    // One at random. The tracks that played last (here and in the history) do not come: at
+    // least seven out of ten others of the list play before a track comes again.
+    function pickRandom(list, skip) {
+        const pool = [];
+        for (let i = 0; i < list.length; ++i) {
+            if (i !== skip && list[i].url && !list[i].queued)
+                pool.push(i);
+        }
+        if (pool.length === 0)
+            return -1;
+        const age = {};
+        let n = 0;
+        for (const e of root.played.slice().reverse().concat(Mixxx.TrackNotes.history())) {
+            if (e.url && age[e.url] === undefined)
+                age[e.url] = n++;
+        }
+        const known = pool.filter(i => age[list[i].url] !== undefined).sort((a, b) => age[list[a].url] - age[list[b].url]);
+        const out = {};
+        known.slice(0, Math.floor(pool.length * 0.7)).forEach(i => out[i] = true);
+        const free = pool.filter(i => !out[i]);
+        return free[Math.floor(Math.random() * free.length)];
+    }
+    // The button above the tracks: SHUFFLE on, and the list shown starts with one at random.
+    function playShuffled() {
+        const i = root.pickRandom(root.simpleList, -1);
+        if (i < 0)
+            return;
+        root.shuffle = true;
+        root.playPc(i);
+    }
     function queueTrack(info, url, playNext) {
         if (!url)
             return;
-        const entry = { url: url, info: Object.assign({}, info, { url: url }), row: -1 };
+        const entry = { url: url, info: Object.assign({}, info, { url: url }), row: -1, queued: true };
         if (root.queueIndex < 0 || root.queue.length === 0 || root.queueDone) {
             root.queue = [entry];
             root.queuedAhead = 0;
@@ -1585,16 +1659,14 @@ Rectangle {
         root.queuedAhead++;
     }
     function next(automatic) {
-        if (root.queue.length === 0)
+        if (root.queue.length === 0 || root.askBeforeLoad(() => root.next(automatic)))
             return;
+        const random = root.shuffle && root.queuedAhead === 0 ? root.pickRandom(root.queue, root.queueIndex) : -1;
         if (root.queuedAhead > 0 && root.queueIndex + 1 < root.queue.length) {
             root.queuedAhead--;
             root.playIndex(root.queueIndex + 1);
-        } else if (root.shuffle && root.queue.length > 1) {
-            let i = root.queueIndex;
-            while (i === root.queueIndex)
-                i = Math.floor(Math.random() * root.queue.length);
-            root.playIndex(i);
+        } else if (random >= 0) {
+            root.playIndex(random);
         } else if (root.queueIndex + 1 < root.queue.length) {
             root.playIndex(root.queueIndex + 1);
         } else if (automatic) {
@@ -1611,10 +1683,22 @@ Rectangle {
             positionProxy.value = start;
             return;
         }
-        if (root.queueIndex > 0) {
-            root.queuedAhead = 0;
-            root.playIndex(root.queueIndex - 1);
-        } else
+        let before = root.queueIndex - 1;
+        if (root.shuffle) {
+            // The one that played before this one, if it is in the list.
+            const list = root.played.slice();
+            list.pop();
+            while (list.length > 0 && root.queue.indexOf(list[list.length - 1]) < 0)
+                list.pop();
+            if (list.length > 0) {
+                before = root.queue.indexOf(list.pop());
+                if (!root.prepDual)
+                    root.played = list;
+            }
+        }
+        if (before >= 0)
+            root.jumpTo(before);
+        else
             positionProxy.value = start;
     }
     // Computer (Windows): music folders from the folder picker of Windows (several at once).
@@ -1635,7 +1719,7 @@ Rectangle {
         if (id === "tracks")
             return root.pcSource ? String(root.allTrackCount) : "";
         if (id === "queue")
-            return root.queueIndex >= 0 && root.queue.length > root.queueStart ? String(root.queue.length - root.queueStart) : "";
+            return root.queueShown.length > 0 ? String(root.queueShown.length) : "";
         if (id === "history")
             return root.historyCount > 0 ? String(root.historyCount) : "";
         return "";
@@ -1754,8 +1838,7 @@ Rectangle {
         });
         if (start < 0)
             return;
-        root.queue = list;
-        root.queuedAhead = 0;
+        root.setList(list, start);
         root.playIndex(start);
     }
     function openCheck(kind) {
@@ -1948,8 +2031,8 @@ Rectangle {
             return;
         if (root.sortState !== "")
             root.dragHint = "Sorted by a column: click # to change the order";
-        else if (/^(fx|ph):/.test(String(info.id)))
-            root.dragHint = "Not in rekordbox yet: stays at the end";
+        else if (String(info.id).startsWith("ph:"))
+            root.dragHint = "Only on the phone: stays at the end";
         else
             root.reorderId = root.pcPlaylist.slice(3);
     }
@@ -1995,12 +2078,11 @@ Rectangle {
     }
     readonly property real waveRoom: root.waveStrip ? Math.round(root.lu * 1.65) : 0
     readonly property real tableRowHeight: Math.round(root.lu * (root.desktop ? 2.4 : 3.4)) + root.waveRoom
-    // The last place a track can go to: before the tracks rekordbox does not know yet (they
-    // stay at the end).
+    // The last place a track can go to: before the files only the phone has.
     function reorderEnd() {
         const list = root.reorderMode ? root.reorderList : root.pcTracks;
         let n = list.length;
-        while (n > 0 && /^(fx|ph):/.test(String(list[n - 1].id)))
+        while (n > 0 && String(list[n - 1].id).startsWith("ph:"))
             n--;
         return n;
     }
@@ -2109,7 +2191,7 @@ Rectangle {
             return;
         if (tracks.length > 1) {
             // Several: one after the other before the first track below that is not one of them.
-            const known = t => !/^(fx|ph):/.test(String(t.id));
+            const known = t => !String(t.id).startsWith("ph:");
             const cur = list.slice();
             const moving = cur.filter(t => known(t) && tracks.indexOf(t) >= 0);
             const end = root.reorderEnd();
@@ -2257,8 +2339,7 @@ Rectangle {
             root.queueTrack(info, url, false);
             return;
         }
-        root.queue = [{ url: url, info: Object.assign({}, info, { url: url }), row: -1 }];
-        root.queuedAhead = 0;
+        root.setList([{ url: url, info: Object.assign({}, info, { url: url }), row: -1 }], 0);
         root.playIndex(0, true);
     }
     function removeFromQueue(i) {
@@ -2329,7 +2410,9 @@ Rectangle {
     function clearQueueAhead() {
         if (root.queueIndex < 0)
             return;
-        root.queue = root.queue.slice(0, root.queueIndex + 1);
+        const q = root.queue.slice();
+        q.splice(root.queueStart, root.queuedAhead);
+        root.queue = q;
         root.queuedAhead = 0;
     }
     // Computer: the wheel scrolls the lists (dragging with the mouse does not).
@@ -2657,8 +2740,13 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        // PREPARATION with 2 DECKS: a low header, so the list keeps room.
-        height: Math.round(root.u * (root.prepCompact ? 2.8 : root.desktop ? 5.2 : 4.0))
+        // Computer: the sidebar shows which section or playlist is open. A title only for what it
+        // does not show (an artist, an album, the library check).
+        readonly property bool titled: !root.searchOpen && (!root.desktop || root.checkTab || root.canGoBack)
+        // Without it the source line takes its place.
+        readonly property bool slim: root.desktop && !root.searchOpen && !titled
+        // A low header, so the list keeps room.
+        height: Math.round(root.u * (root.prepCompact ? 2.8 : root.desktop ? 3.4 : 4.0))
 
         anchors {
             left: parent.left
@@ -2690,10 +2778,10 @@ Rectangle {
         Text {
             color: root.textMain
             elide: Text.ElideRight
-            font.pixelSize: Math.round(root.f * (root.prepCompact ? 1.3 : root.desktop ? 2.3 : 1.8))
+            font.pixelSize: Math.round(root.f * (root.prepCompact ? 1.3 : root.desktop ? 1.6 : 1.8))
             font.weight: Font.Light
             text: root.desktopTitle()
-            visible: !root.searchOpen
+            visible: header.titled
 
             anchors {
                 left: root.canGoBack ? backIcon.right : parent.left
@@ -2990,8 +3078,8 @@ Rectangle {
         anchors {
             left: parent.left
             leftMargin: root.sideWidth + Math.round(root.u * (root.desktop ? 1.6 : 1.0))
-            top: root.searchOpen || root.desktop ? header.bottom : tabRow.bottom
-            topMargin: Math.round(root.u * (root.desktop ? 0 : 0.6))
+            top: header.slim ? header.top : root.searchOpen || root.desktop ? header.bottom : tabRow.bottom
+            topMargin: header.slim ? Math.round((header.height - height) / 2) : Math.round(root.u * (root.desktop ? 0 : 0.6))
         }
 
         DJ.PlayerIcon {
@@ -3007,7 +3095,7 @@ Rectangle {
             elide: Text.ElideRight
             font.pixelSize: Math.round(root.f * 0.8)
             text: (root.sourceName() || "No source") + "  ·  " + (root.checkTab ? (root.desktop ? Mixxx.PcSync.trackCount + " tracks in rekordbox, " + Mixxx.PcSync.matchedCount + " found on the disk"
-                                 : Mixxx.PcSync.trackCount + " tracks of the PC, " + Mixxx.PcSync.matchedCount + " found on this " + root.deviceName().toLowerCase()) : root.queueTab ? (root.queue.length - root.queueStart) + " tracks" : root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
+                                 : Mixxx.PcSync.trackCount + " tracks of the PC, " + Mixxx.PcSync.matchedCount + " found on this " + root.deviceName().toLowerCase()) : root.queueTab ? root.queueShown.length + " tracks" : root.showTracks ? (root.historyTab ? root.historyTracks.length : root.pcSource ? root.pcTracks.length : (root.listRevision >= 0 && root.tracklist ? root.tracklist.rowCount() : 0)) + " tracks" : root.entries.length + " entries")
         }
         TapHandler {
             onTapped: root.oneLibrary ? folderDialog.openList() : sourceMenu.open()
@@ -3034,7 +3122,7 @@ Rectangle {
             leftMargin: root.sideWidth + Math.round(root.u * (root.desktop ? 1.2 : 0.6))
             right: parent.right
             rightMargin: Math.round(root.u * 0.6)
-            top: sourceLine.bottom
+            top: header.slim ? header.bottom : sourceLine.bottom
             topMargin: root.showCrumbs ? Math.round(root.u * 0.5) : 0
         }
 
@@ -3128,8 +3216,9 @@ Rectangle {
             acceptedButtons: Qt.RightButton
             anchors.fill: parent
             onClicked: mouse => {
-                columnMenu.x = Math.min(mouse.x, tableHeader.width - columnMenu.width);
-                columnMenu.y = mouse.y;
+                const p = tableHeader.mapToItem(Overlay.overlay, mouse.x, mouse.y);
+                columnMenu.atX = p.x;
+                columnMenu.atY = p.y;
                 columnMenu.open();
             }
         }
@@ -3285,6 +3374,15 @@ Rectangle {
             focus: true
             id: columnMenu
 
+            // Where it was clicked, but always whole in the window (it moves up); in a very low
+            // window the list scrolls.
+            property real atX: 0
+            property real atY: 0
+            parent: Overlay.overlay
+            x: parent ? Math.round(Math.max(4, Math.min(atX, parent.width - width - 4))) : 0
+            y: parent ? Math.round(Math.max(4, Math.min(atY, parent.height - height - 4))) : 0
+            height: Math.min(columnList.implicitHeight + topPadding + bottomPadding, parent ? parent.height - 8 : 10000)
+
             // A click beside it only closes it (it does not sort or select below it).
             modal: true
             Overlay.modal: Rectangle {
@@ -3300,89 +3398,104 @@ Rectangle {
                 color: "#18181c"
                 radius: Math.round(root.u * 0.4)
             }
-            contentItem: Column {
-                Text {
-                    bottomPadding: Math.round(root.u * 0.3)
-                    color: "#7a7a84"
-                    font.letterSpacing: 0.8
-                    font.pixelSize: Math.round(root.f * 0.6)
-                    leftPadding: Math.round(root.u * 0.6)
-                    text: "COLUMNS"
-                    topPadding: Math.round(root.u * 0.3)
+            contentItem: Flickable {
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                contentHeight: columnList.implicitHeight
+                interactive: contentHeight > height + 1
+
+                ScrollBar.vertical: ScrollBar {
+                    policy: columnMenu.contentItem.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                 }
-                Repeater {
-                    model: root.tableColumnChoices.filter(c => c.id !== "waveform" || root.prep)
 
-                    Rectangle {
-                        required property var modelData
-                        readonly property bool on: root.tableCols.indexOf(modelData.id) >= 0
+                Column {
+                    id: columnList
 
-                        color: choiceHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
-                        height: Math.round(root.u * 2.0)
-                        radius: Math.round(root.u * 0.25)
-                        width: parent.width
-
-                        DJ.PlayerIcon {
-                            id: choiceCheck
-
-                            anchors.left: parent.left
-                            anchors.leftMargin: Math.round(root.u * 0.5)
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: root.accent
-                            height: Math.round(root.u * 0.9)
-                            name: "check"
-                            opacity: parent.on ? 1 : 0
-                            width: height
-                        }
-                        Text {
-                            anchors.left: choiceCheck.right
-                            anchors.leftMargin: Math.round(root.u * 0.6)
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: parent.on ? "#ffffff" : "#a6a6b0"
-                            font.pixelSize: Math.round(root.f * 0.78)
-                            text: parent.modelData.t
-                        }
-                        HoverHandler {
-                            id: choiceHover
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.toggleTableColumn(parent.modelData.id)
-                        }
-                    }
-                }
-                Text {
-                    color: "#7a7a84"
-                    font.pixelSize: Math.round(root.f * 0.62)
-                    leftPadding: Math.round(root.u * 0.6)
-                    rightPadding: Math.round(root.u * 0.6)
-                    bottomPadding: Math.round(root.u * 0.3)
-                    text: "Drag a column name to move the column."
-                    topPadding: Math.round(root.u * 0.4)
-                    width: parent.width
-                    wrapMode: Text.WordWrap
-                }
-                Rectangle {
-                    color: resetHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
-                    height: Math.round(root.u * 2.0)
-                    radius: Math.round(root.u * 0.25)
-                    visible: root.columnOrder.join() !== root.columnStandard.join()
                     width: parent.width
 
                     Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: Math.round(root.u * 0.6)
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.accent
-                        font.pixelSize: Math.round(root.f * 0.78)
-                        text: "Standard order"
+                        bottomPadding: Math.round(root.u * 0.3)
+                        color: "#7a7a84"
+                        font.letterSpacing: 0.8
+                        font.pixelSize: Math.round(root.f * 0.6)
+                        leftPadding: Math.round(root.u * 0.6)
+                        text: "COLUMNS"
+                        topPadding: Math.round(root.u * 0.3)
                     }
-                    HoverHandler {
-                        id: resetHover
+                    Repeater {
+                        model: root.tableColumnChoices.filter(c => c.id !== "waveform" || root.prep)
+
+                        Rectangle {
+                            required property var modelData
+                            readonly property bool on: root.tableCols.indexOf(modelData.id) >= 0
+
+                            color: choiceHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                            height: Math.round(root.u * 2.0)
+                            radius: Math.round(root.u * 0.25)
+                            width: parent.width
+
+                            DJ.PlayerIcon {
+                                id: choiceCheck
+
+                                anchors.left: parent.left
+                                anchors.leftMargin: Math.round(root.u * 0.5)
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: root.accent
+                                height: Math.round(root.u * 0.9)
+                                name: "check"
+                                opacity: parent.on ? 1 : 0
+                                width: height
+                            }
+                            Text {
+                                anchors.left: choiceCheck.right
+                                anchors.leftMargin: Math.round(root.u * 0.6)
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: parent.on ? "#ffffff" : "#a6a6b0"
+                                font.pixelSize: Math.round(root.f * 0.78)
+                                text: parent.modelData.t
+                            }
+                            HoverHandler {
+                                id: choiceHover
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: root.toggleTableColumn(parent.modelData.id)
+                            }
+                        }
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: root.setColumnOrder([])
+                    Text {
+                        color: "#7a7a84"
+                        font.pixelSize: Math.round(root.f * 0.62)
+                        leftPadding: Math.round(root.u * 0.6)
+                        rightPadding: Math.round(root.u * 0.6)
+                        bottomPadding: Math.round(root.u * 0.3)
+                        text: "Drag a column name to move the column."
+                        topPadding: Math.round(root.u * 0.4)
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        color: resetHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                        height: Math.round(root.u * 2.0)
+                        radius: Math.round(root.u * 0.25)
+                        visible: root.columnOrder.join() !== root.columnStandard.join()
+                        width: parent.width
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: Math.round(root.u * 0.6)
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: root.accent
+                            font.pixelSize: Math.round(root.f * 0.78)
+                            text: "Standard order"
+                        }
+                        HoverHandler {
+                            id: resetHover
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.setColumnOrder([])
+                        }
                     }
                 }
             }
@@ -4031,6 +4144,45 @@ Rectangle {
                 onTapped: root.startReorder()
             }
         }
+        // Music player: plays the list in random order, at once.
+        Rectangle {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            color: shuffleArea.pressed ? Qt.darker(root.accent, 1.2) : root.accent
+            height: Math.round(root.u * 2.3)
+            radius: height / 2
+            visible: !root.prep && !root.reorderMode && root.pcTracks.length > 1
+            width: shuffleRow.implicitWidth + Math.round(root.u * 1.9)
+
+            Row {
+                id: shuffleRow
+
+                anchors.centerIn: parent
+                spacing: Math.round(root.u * 0.4)
+
+                DJ.PlayerIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#111111"
+                    height: Math.round(root.u * 1.3)
+                    name: "shuffle"
+                    width: height
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#111111"
+                    font.pixelSize: Math.round(root.f * 0.85)
+                    font.weight: Font.DemiBold
+                    text: "Shuffle"
+                }
+            }
+            MouseArea {
+                id: shuffleArea
+
+                anchors.fill: parent
+                anchors.margins: -Math.round(root.u * 0.25)
+                onClicked: root.playShuffled()
+            }
+        }
         // The small waveforms of the rows on / off (also in the settings).
         Rectangle {
             id: waveToggle
@@ -4405,14 +4557,14 @@ Rectangle {
                 if (pcDrag.active || pcHandleArea.pressed)
                     root.dragCancel();
             }
-            // Phone, "Reorder": the handle to drag the track (none for tracks rekordbox does not
-            // know yet, they stay at the end).
+            // Phone, "Reorder": the handle to drag the track (none for files only the phone has,
+            // they stay at the end).
             Item {
                 id: pcHandle
 
                 anchors.right: parent.right
                 height: parent.height
-                visible: root.reorderMode && !/^(fx|ph):/.test(String(pcRow.modelData.id))
+                visible: root.reorderMode && !String(pcRow.modelData.id).startsWith("ph:")
                 width: Math.round(root.lu * 3.6)
 
                 Column {
@@ -4497,7 +4649,7 @@ Rectangle {
         bottomMargin: root.desktop ? root.u : root.bottomRoom
         clip: true
         interactive: !root.desktop
-        model: root.queueTab ? root.queue.slice(root.queueStart) : []
+        model: root.queueTab ? root.queueShown : []
         visible: root.queueTab
 
         anchors {
@@ -4512,8 +4664,8 @@ Rectangle {
         }
 
         onVisibleChanged: {
-            if (visible && root.queueIndex >= 0)
-                Qt.callLater(() => queueView.positionViewAtIndex(Math.max(0, root.queueIndex - 1), ListView.Beginning));
+            if (visible)
+                Qt.callLater(() => queueView.positionViewAtBeginning());
         }
 
         WheelHandler {
@@ -4530,14 +4682,14 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 color: root.textDim
                 font.pixelSize: Math.round(root.f * 0.85)
-                text: root.desktop ? (root.queue.length - root.queueStart) + (root.queue.length - root.queueStart === 1 ? " track in the queue" : " tracks in the queue")
-                    : (root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length ? "Swipe left to remove" : "")
+                text: root.desktop ? root.queueShown.length + (root.queueShown.length === 1 ? " track in the queue" : " tracks in the queue")
+                    : (root.queueShown.length > 0 ? "Swipe left to remove" : "")
             }
             Rectangle {
                 color: clearQueueTap.pressed ? "#2a2a32" : root.card
                 height: Math.round(root.u * 2.2)
                 radius: height / 2
-                visible: root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length
+                visible: root.queueShown.length > 0
                 width: clearQueueText.implicitWidth + Math.round(root.u * 1.8)
 
                 anchors {
@@ -4566,7 +4718,7 @@ Rectangle {
 
             required property int index
             required property var modelData
-            // Played tracks are not shown: the queue starts with the current one.
+            // Only what is still to come.
             readonly property int qi: index + root.queueStart
             readonly property bool isCurrent: qi === root.queueIndex
             readonly property bool past: false
@@ -4619,7 +4771,7 @@ Rectangle {
                     color: queueRow.isCurrent ? root.accent : "#6e6e78"
                     font.pixelSize: Math.round(root.lf * (root.desktop ? 0.78 : 0.74))
                     horizontalAlignment: root.desktop ? Text.AlignRight : Text.AlignLeft
-                    text: queueRow.isCurrent ? "" : String(queueRow.index)
+                    text: String(queueRow.index + 1)
                     width: Math.round(root.lu * (root.desktop ? 3.2 : 1.9))
                 }
                 DJ.PlayerIcon {
@@ -4717,14 +4869,12 @@ Rectangle {
             TapHandler {
                 onTapped: {
                     if (!root.desktop && !queueRow.isCurrent) {
-                        root.queuedAhead = 0;
-                        root.playIndex(queueRow.qi);
+                        root.playQueued(queueRow.qi);
                     }
                 }
                 onDoubleTapped: {
                     if (root.desktop && !queueRow.isCurrent) {
-                        root.queuedAhead = 0;
-                        root.playIndex(queueRow.qi);
+                        root.playQueued(queueRow.qi);
                     }
                 }
             }
@@ -4735,7 +4885,7 @@ Rectangle {
             font.pixelSize: Math.round(root.lf * 0.9)
             text: root.desktop ? "The queue is empty. Drag a track onto the player bar, or use “Add to queue”."
                 : "The queue is empty. Hold a track to add it."
-            visible: root.queue.length === root.queueStart
+            visible: root.queueShown.length === 0
         }
     }
 
@@ -8181,8 +8331,34 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         color: pickRow.modelData.folder ? "#c98a1e" : (pickRow.inside ? root.accent : Qt.rgba(1, 1, 1, 0.3))
                         font.pixelSize: Math.round(root.f * (pickRow.modelData.folder ? 0.9 : 1.0))
-                        text: pickRow.modelData.folder ? "▸" : (pickRow.inside ? "✓" : "○")
+                        text: pickRow.modelData.folder ? "" : (pickRow.inside ? "✓" : "○")
                         width: Math.round(root.u * 1.4)
+
+                        // The folder of the library list.
+                        Item {
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: Math.round(root.u * 1.4)
+                            visible: pickRow.modelData.folder
+                            width: height
+                            x: -Math.round(root.u * 0.1)
+
+                            Rectangle {
+                                color: "#c98a1e"
+                                height: parent.height * 0.22
+                                radius: height * 0.3
+                                width: parent.width * 0.45
+                                x: parent.width * 0.04
+                                y: parent.height * 0.14
+                            }
+                            Rectangle {
+                                color: root.accent
+                                height: parent.height * 0.62
+                                radius: parent.height * 0.08
+                                width: parent.width * 0.92
+                                x: parent.width * 0.04
+                                y: parent.height * 0.26
+                            }
+                        }
                     }
                     Text {
                         anchors.left: pickCheck.right

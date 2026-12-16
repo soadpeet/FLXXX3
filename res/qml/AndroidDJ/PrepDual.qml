@@ -9,7 +9,7 @@ import "." as DJ
 // two moving waveforms touch each other (half waveforms), every deck has its own hot cues, beat
 // jump, loop, SYNC, BASS, CUE and PLAY.
 //
-// The fader takes only mids and highs, the bass is on one deck at most (never on both).
+// The fader takes only mids and highs, every deck has its own switch for the bass.
 //
 // What is only for the test (tempo, SYNC, BASS, fader) is put back when DUAL is left; hot
 // cues are stored like everywhere else.
@@ -37,10 +37,14 @@ Item {
     // The fader fades only mids and highs over (EQ of the decks, not the crossfader of the
     // engine): -1 only deck 1, 0 both in full, 1 only deck 2.
     property real fader: 0
-    // The bass is never mixed: the deck that has it (1 or 2), 0: no bass at all.
-    property int bassDeck: 1
+    // The bass of each deck on / off (one, both or none).
+    property bool bass1: true
+    property bool bass2: false
     function toggleBass(deck) {
-        dual.bassDeck = dual.bassDeck === deck ? 0 : deck;
+        if (deck === 1)
+            dual.bass1 = !dual.bass1;
+        else
+            dual.bass2 = !dual.bass2;
     }
     // The cut of the EQ: to silence (ISO), also when -26 dB is chosen for the DJ mode.
     Mixxx.ControlProxy {
@@ -65,7 +69,9 @@ Item {
             return;
         dual.before = { eqMode: eqMode.value, sides: [side1.soundState(), side2.soundState()] };
         dual.fader = 0;
-        dual.bassDeck = dual.masterDeck;
+        // At first only the master has its bass.
+        dual.bass1 = dual.masterDeck === 1;
+        dual.bass2 = dual.masterDeck === 2;
         eqMode.value = 0;
         side1.setUp();
         side2.setUp();
@@ -139,7 +145,7 @@ Item {
 
         required property string group
         required property int number
-        readonly property bool hasBass: dual.bassDeck === number
+        readonly property bool hasBass: number === 1 ? dual.bass1 : dual.bass2
         onHasBassChanged: side.applyEq()
         readonly property real midHigh: Math.max(0, Math.min(1, number === 1 ? 1 - dual.fader : 1 + dual.fader))
         onMidHighChanged: side.applyEq()
