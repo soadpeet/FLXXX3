@@ -3,6 +3,7 @@ import "../Library" as Lib
 import Mixxx 1.0 as Mixxx
 import QtQuick 2.12
 import QtQuick.Controls 2.12
+import QtQuick.Window 2.12
 
 // ADVANCED SETTINGS (opened from UTILITY): six areas on the left, the settings of the chosen
 // area on the right (exact values with coarse and fine steps; keep a step button pressed
@@ -235,6 +236,87 @@ Rectangle {
                 visible: root.area === "WAVEFORM"
                 width: root.u * 34
                 onClicked: root.takeWaveExample()
+            }
+            // WINDOW: the screen FLXXX3 is shown on now, changed while it runs (START has the one
+            // for the next start). Android: the phone and an external monitor; computer: every
+            // monitor that is connected.
+            Item {
+                id: screenRow
+
+                // Android: where the app can go ("device", "monitor" or "", see DeviceStatus).
+                property string other: ""
+                readonly property bool android: Qt.platform.os === "android"
+                readonly property var monitors: android ? [] : Array.from(Qt.application.screens)
+                // { t: label, here: shown there now, index: monitor (computer) }
+                readonly property var choices: android
+                    ? (other === "" ? [] : [{ t: "PHONE", here: other === "monitor", index: 0 }, { t: "MONITOR", here: other === "device", index: 1 }])
+                    : (monitors.length < 2 ? [] : monitors.map((m, i) => ({
+                        t: "MONITOR " + (i + 1),
+                        here: m.virtualX === screenRow.Screen.virtualX && m.virtualY === screenRow.Screen.virtualY,
+                        index: i
+                    })))
+
+                height: root.u * 3.2
+                visible: root.area === "WINDOW"
+                width: settingsColumn.width
+
+                // The monitor can be plugged in and out while this is open.
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: screenRow.android && root.visible && root.area === "WINDOW"
+                    triggeredOnStart: true
+                    onTriggered: screenRow.other = Mixxx.DeviceStatus.otherScreen()
+                }
+                Text {
+                    color: "#ffffff"
+                    font.pixelSize: root.u * 1.0
+                    text: "SHOW FLXXX3 NOW ON"
+
+                    anchors {
+                        left: parent.left
+                        verticalCenter: parent.verticalCenter
+                    }
+                }
+                Text {
+                    color: "#8a8a8a"
+                    font.pixelSize: root.u * 1.0
+                    text: "No second screen connected"
+                    visible: screenRow.choices.length === 0
+
+                    anchors {
+                        right: parent.right
+                        rightMargin: root.u
+                        verticalCenter: parent.verticalCenter
+                    }
+                }
+                Row {
+                    spacing: root.u * 0.3
+
+                    anchors {
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                    }
+
+                    Repeater {
+                        model: screenRow.choices
+
+                        Btn {
+                            required property var modelData
+
+                            active: modelData.here
+                            text: modelData.t
+                            onClicked: {
+                                if (modelData.here)
+                                    return;
+                                if (screenRow.android)
+                                    Mixxx.DeviceStatus.moveToOtherScreen();
+                                else
+                                    root.Window.window.moveToScreen(modelData.index);
+                            }
+                        }
+                    }
+                }
             }
             // Settings of the area.
             Repeater {

@@ -25,6 +25,7 @@
 #include "qml/qmllibraryproxy.h"
 #include "qml/qmllibrarytracklistcolumn.h"
 #include "qml_owned_ptr.h"
+#include "qmlpcsyncproxy.h"
 #include "qmltrackproxy.h"
 #include "track/track.h"
 #include "util/assert.h"
@@ -299,6 +300,10 @@ QmlTrackProxy* QmlLibraryTrackListModel::getPreviewTrack(int row) const {
         return make_qml_owned<QmlTrackProxy>(pTrack);
     }
     if (row >= 0 && row < rowCount()) {
+        // With the hot cues and memory cues as they are now, like those of a stick.
+        if (QmlPcSyncProxy* const pPcSync = QmlPcSyncProxy::instance()) {
+            return pPcSync->listWave(getUrl(row).toString());
+        }
         const TrackPointer pTrack = RekordboxFeature::folderPreviewTrack(getUrl(row).toLocalFile());
         if (!pTrack) {
             return nullptr;

@@ -110,6 +110,10 @@ class QmlDeviceStatusProxy : public QObject {
     Q_INVOKABLE int ejectStick(int slot);
     // START > SCREEN on Android: the monitor the app starts on next time.
     Q_INVOKABLE void setStartMonitor(int index);
+    // Android: the running app moves between the phone and an external monitor, see
+    // platform::otherScreen().
+    Q_INVOKABLE QString otherScreen() const;
+    Q_INVOKABLE void moveToOtherScreen();
     Q_INVOKABLE void setPortrait(bool portrait);
     Q_INVOKABLE void moveToBackground();
     // Computer (Windows 11): the blurred desktop behind the transparent parts of the window.

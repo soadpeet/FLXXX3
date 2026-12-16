@@ -1,15 +1,19 @@
 package de.biggo.flxxx3;
 
+import android.app.ActivityOptions;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.util.ArrayList;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Display;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import androidx.core.view.ViewCompat;
@@ -88,6 +92,67 @@ public class MainActivity extends QtActivityBase {
         if (activity != null) {
             LauncherActivity.saveMonitor(activity, index);
         }
+    }
+
+    // The display the running app can move to: from the phone to the (first) external monitor and
+    // back. null: there is none (or the app does not run).
+    private static Display otherDisplay() {
+        final MainActivity activity = sInstance;
+        if (activity == null) {
+            return null;
+        }
+        DisplayManager manager = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
+        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
+            return manager.getDisplay(Display.DEFAULT_DISPLAY);
+        }
+        Display found = null;
+        for (Display d : manager.getDisplays()) {
+            if (d.getDisplayId() != Display.DEFAULT_DISPLAY
+                    && (d.getFlags() & Display.FLAG_PRIVATE) == 0
+                    && (found == null || d.getDisplayId() < found.getDisplayId())) {
+                found = d;
+            }
+        }
+        return found;
+    }
+
+    // "" = no other display, "device" = the app is on a monitor and can move to the phone,
+    // "monitor" = the other way round.
+    public static String otherScreen() {
+        try {
+            Display other = otherDisplay();
+            return other == null ? "" : other.getDisplayId() == Display.DEFAULT_DISPLAY ? "device" : "monitor";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // Moves the running app to the other display. The activity must survive the change of the
+    // configuration (configChanges in the manifest): when Android makes a new one, Qt restarts
+    // the whole app (music and USB audio stop).
+    public static void moveToOtherScreen() {
+        final MainActivity activity = sInstance;
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Display other = otherDisplay();
+                    if (other == null) {
+                        return;
+                    }
+                    android.util.Log.i("mixxx-qml", "move to display " + other.getDisplayId());
+                    Intent same = new Intent(activity, activity.getClass());
+                    same.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    activity.startActivity(same, ActivityOptions.makeBasic()
+                            .setLaunchDisplayId(other.getDisplayId()).toBundle());
+                } catch (Exception e) {
+                    android.util.Log.w("mixxx-qml", "move to the other display failed: " + e);
+                }
+            }
+        });
     }
 
     // PLAYER mode: upright on the phone (DJ mode: landscape). Kept for the next start, so that

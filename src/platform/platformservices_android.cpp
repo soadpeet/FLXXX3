@@ -307,6 +307,18 @@ void setStartMonitor(int index) {
             static_cast<jint>(index));
 }
 
+QString otherScreen() {
+    return QJniObject::callStaticObjectMethod("de/biggo/flxxx3/MainActivity",
+            "otherScreen",
+            "()Ljava/lang/String;")
+            .toString();
+}
+
+void moveToOtherScreen() {
+    QJniObject::callStaticMethod<void>(
+            "de/biggo/flxxx3/MainActivity", "moveToOtherScreen", "()V");
+}
+
 void shareLogFiles(const QString& logFilePath) {
     const QDir folder = QFileInfo(logFilePath).absoluteDir();
     QStringList paths;

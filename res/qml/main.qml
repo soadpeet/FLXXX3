@@ -78,6 +78,25 @@ ApplicationWindow {
             blurAgain.restart();
     }
 
+    // Computer, ADVANCED SETTINGS > WINDOW: the monitor chosen while the app runs (1 and up);
+    // 0 = none yet, the one of START counts.
+    property int chosenScreen: 0
+    function moveToScreen(index) {
+        const target = Qt.application.screens[index];
+        if (isMobile || !target)
+            return;
+        root.chosenScreen = index + 1;
+        const before = root.visibility;
+        // A full screen window does not move: a small window first, it lies completely on the
+        // other monitor and gets full screen there.
+        root.visibility = Window.Windowed;
+        root.screen = target;
+        root.width = Math.max(root.minimumWidth, Math.round(target.width * 0.6));
+        root.height = Math.max(root.minimumHeight, Math.round(target.height * 0.6));
+        root.x = target.virtualX + 40;
+        root.y = target.virtualY + 40;
+        root.visibility = before === Window.FullScreen ? Window.FullScreen : Window.Maximized;
+    }
     function updateVisibility() {
         if (!Mixxx.Core.ready) {
             return;
@@ -95,7 +114,7 @@ ApplicationWindow {
         // the second one; the last one there is when it is not connected).
         if (Mixxx.Product.ui) {
             const screens = Qt.application.screens;
-            const wanted = parseInt(Mixxx.Config.androidSetting("adv_start_screen", "2")) || 2;
+            const wanted = root.chosenScreen || parseInt(Mixxx.Config.androidSetting("adv_start_screen", "2")) || 2;
             const target = screens[Math.max(0, Math.min(wanted, screens.length) - 1)];
             if (target) {
                 root.screen = target;

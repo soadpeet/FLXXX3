@@ -38,6 +38,10 @@ int ejectRemovableVolume(const QString& id);
 /// Android: the monitor the app starts on next time (1 = device screen, 2 and up = other
 /// screens). Elsewhere: nothing.
 void setStartMonitor(int index);
+/// Android: the screen the running app can move to: "monitor" (it is on the phone), "device" (it
+/// is on an external monitor) or empty (there is only one). Elsewhere: empty.
+QString otherScreen();
+void moveToOtherScreen();
 // PLAYER mode: upright on phones and tablets (Android), landscape again in DJ mode.
 void setPortrait(bool portrait);
 

@@ -2259,9 +2259,9 @@ Item {
         readonly property int noColor: 0x28E214
         readonly property int perRow: 4
         readonly property int gap: Math.round(deck.u * 0.3)
-        // Phone: big enough for a finger, about half of the width.
-        readonly property int cell: deck.phone ? Math.round(Math.min(deck.width * 0.125, deck.height * 0.085)) : Math.round(deck.u * 1.5)
-        readonly property real pf: deck.phone ? 1.3 : 1
+        // Phone: big enough for a finger, about two thirds of the width.
+        readonly property int cell: deck.phone ? Math.round(Math.min(deck.width * 0.16, deck.height * 0.1)) : Math.round(deck.u * 2.2)
+        readonly property real pf: deck.phone ? 1.5 : 1.2
         // Below what was clicked (computer).
         property point below: Qt.point(0, 0)
 
@@ -2388,13 +2388,13 @@ Item {
 
                     color: "#8a8a96"
                     font.letterSpacing: 1
-                    font.pixelSize: Math.round(deck.f * 0.5 * colorPopup.pf)
+                    font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
                     text: "MOVE TO"
                 }
                 Text {
                     anchors.right: parent.right
                     color: sortArea.containsMouse ? "#ffffff" : deck.player.accent
-                    font.pixelSize: Math.round(deck.f * 0.52 * colorPopup.pf)
+                    font.pixelSize: Math.round(deck.f * 0.64 * colorPopup.pf)
                     font.weight: Font.DemiBold
                     text: deck.phone ? "SORT BY TIME" : "SORT"
 
@@ -2431,7 +2431,7 @@ Item {
                         border.color: here ? "#ffffff" : "#3a3a44"
                         border.width: here ? 2 : 1
                         color: there ? colorPopup.hex(there.color) : (moveArea.containsMouse ? "#3a3a46" : "#26262d")
-                        height: Math.round(colorPopup.cell * (deck.phone ? 0.75 : 0.65))
+                        height: Math.round(colorPopup.cell * 0.75)
                         radius: Math.round(deck.u * 0.15)
                         width: (nameField.width - 7 * parent.spacing) / 8
 
@@ -2466,7 +2466,7 @@ Item {
 
                 Text {
                     color: resetArea.containsMouse ? "#d4d4dc" : deck.phone ? "#a8a8b4" : "#6e6e78"
-                    font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
+                    font.pixelSize: Math.round(deck.f * 0.74 * colorPopup.pf)
                     text: "Reset"
                     visible: colorPopup.hotCue
 
@@ -2484,7 +2484,7 @@ Item {
                 }
                 Text {
                     color: "#ff6a5a"
-                    font.pixelSize: Math.round(deck.f * 0.62 * colorPopup.pf)
+                    font.pixelSize: Math.round(deck.f * 0.74 * colorPopup.pf)
                     font.weight: Font.DemiBold
                     text: "DELETE"
                     visible: deck.phone

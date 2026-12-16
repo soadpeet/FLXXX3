@@ -731,6 +731,62 @@ TEST_F(HotcueControlTest, SavedLoopStatus) {
                          .isValid());
 }
 
+#ifdef FLXXX3
+// Like the Pioneer players: making the running loop longer or shorter or moving it does not
+// change the saved loop, and its pad starts the loop as it was saved.
+TEST_F(HotcueControlTest, SavedLoopStaysAsSaved) {
+    TrackPointer pTrack = loadTestTrackWithBpm(120.0);
+    constexpr double loopSize = 4;
+    m_pBeatloopSize->set(loopSize);
+    const mixxx::audio::FrameDiff_t loopLengthFrames = loopSize * getBeatLengthFrames(pTrack);
+    const auto savedEnd = mixxx::audio::kStartFramePos + loopLengthFrames;
+    const auto pLoopStart = std::make_unique<ControlProxy>(m_sGroup1, "loop_start_position");
+    const auto pLoopEnd = std::make_unique<ControlProxy>(m_sGroup1, "loop_end_position");
+
+    m_pBeatloopActivate->set(1);
+    m_pBeatloopActivate->set(0);
+    m_pPlay->set(1);
+    ProcessBuffer();
+    m_pHotcue1SetLoop->set(1);
+    m_pHotcue1SetLoop->set(0);
+    EXPECT_DOUBLE_EQ(static_cast<double>(HotcueControl::Status::Active), m_pHotcue1Status->get());
+
+    const auto expectSavedAndRestart = [&](mixxx::audio::FramePos start,
+                                               mixxx::audio::FramePos end) {
+        ProcessBuffer();
+        // The running loop changed, the saved one did not.
+        EXPECT_FRAMEPOS_EQ_CONTROL(start, pLoopStart);
+        EXPECT_FRAMEPOS_EQ_CONTROL(end, pLoopEnd);
+        EXPECT_TRUE(m_pLoopEnabled->toBool());
+        EXPECT_FRAMEPOS_EQ_CONTROL(mixxx::audio::kStartFramePos, m_pHotcue1Position);
+        EXPECT_FRAMEPOS_EQ_CONTROL(savedEnd, m_pHotcue1EndPosition);
+        // The pad: the loop as it was saved.
+        m_pHotcue1Activate->set(1);
+        m_pHotcue1Activate->set(0);
+        ProcessBuffer();
+        EXPECT_TRUE(m_pLoopEnabled->toBool());
+        EXPECT_FRAMEPOS_EQ_CONTROL(mixxx::audio::kStartFramePos, pLoopStart);
+        EXPECT_FRAMEPOS_EQ_CONTROL(savedEnd, pLoopEnd);
+        EXPECT_DOUBLE_EQ(static_cast<double>(HotcueControl::Status::Active),
+                m_pHotcue1Status->get());
+    };
+
+    m_pLoopDouble->set(1);
+    m_pLoopDouble->set(0);
+    expectSavedAndRestart(mixxx::audio::kStartFramePos,
+            mixxx::audio::kStartFramePos + 2 * loopLengthFrames);
+    m_pLoopHalve->set(1);
+    m_pLoopHalve->set(0);
+    expectSavedAndRestart(mixxx::audio::kStartFramePos,
+            mixxx::audio::kStartFramePos + loopLengthFrames / 2);
+    m_pLoopMove->set(loopSize);
+    expectSavedAndRestart(savedEnd, savedEnd + loopLengthFrames);
+
+    m_pPlay->set(0);
+}
+#endif
+
+#ifndef FLXXX3 // see SavedLoopStaysAsSaved
 TEST_F(HotcueControlTest, SavedLoopScale) {
     // Setup fake track with 120 bpm and calculate loop size
     TrackPointer pTrack = loadTestTrackWithBpm(120.0);
@@ -786,7 +842,9 @@ TEST_F(HotcueControlTest, SavedLoopScale) {
 
     m_pPlay->set(0);
 }
+#endif
 
+#ifndef FLXXX3 // see SavedLoopStaysAsSaved
 TEST_F(HotcueControlTest, SavedLoopMove) {
     // Setup fake track with 120 bpm and calculate loop size
     TrackPointer pTrack = loadTestTrackWithBpm(120.0);
@@ -844,6 +902,7 @@ TEST_F(HotcueControlTest, SavedLoopMove) {
 
     m_pPlay->set(0);
 }
+#endif
 
 TEST_F(HotcueControlTest, SavedLoopNoScaleIfDisabled) {
     // Setup fake track with 120 bpm and calculate loop size
@@ -1487,6 +1546,7 @@ TEST_F(HotcueControlTest, SavedLoopUnloadTrackWhileActive) {
                          .isValid());
 }
 
+#ifndef FLXXX3 // see SavedLoopStaysAsSaved
 TEST_F(HotcueControlTest, SavedLoopUseLoopInOutWhileActive) {
     m_pQuantizeEnabled->set(0);
     std::unique_ptr<ControlProxy> pLoopIn = std::make_unique<ControlProxy>(m_sGroup1, "loop_in");
@@ -1538,3 +1598,4 @@ TEST_F(HotcueControlTest, SavedLoopUseLoopInOutWhileActive) {
     EXPECT_FRAMEPOS_EQ_CONTROL(mixxx::audio::kStartFramePos, m_pHotcue1Position);
     EXPECT_FRAMEPOS_EQ_CONTROL(loopEndPosition, m_pHotcue1EndPosition);
 }
+#endif

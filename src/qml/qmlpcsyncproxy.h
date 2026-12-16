@@ -111,6 +111,8 @@ class QmlPcSyncProxy : public QObject {
             QQmlEngine* pQmlEngine, [[maybe_unused]] QJSEngine* pJsEngine) {
         return new QmlPcSyncProxy(pQmlEngine);
     }
+    /// The one instance QML made (null before QML first used PcSync).
+    static QmlPcSyncProxy* instance();
     static void registerUserSettings(UserSettingsPointer pConfig) {
         s_pConfig = std::move(pConfig);
     }
@@ -345,6 +347,8 @@ class QmlPcSyncProxy : public QObject {
     /// added (to the library), created (the file; both "yyyy-MM-dd…"), url
     /// (local file, empty if not found), match ("name", "tags", "ambiguous", "missing") }.
     Q_INVOKABLE QVariantList playlistTracks(const QString& path) const;
+    /// DJ mode: shows the tracks of playlistTracks() that are on this device in its library.
+    Q_INVOKABLE void showInDjLibrary(const QString& path) const;
 
     /// Small waveforms in the list of the computer (column "Waveform"): true when the one of
     /// this file is ready (or there is none); otherwise it is read in the background and
@@ -473,6 +477,11 @@ class QmlPcSyncProxy : public QObject {
     };
     void installCueLookup();
     void trackLoadedOnPhone(const TrackPointer& pTrack);
+    // DJ mode: BPM, key, stars and texts of the library of the player for its track list.
+    void sendFolderTrackInfo();
+    QTimer* m_pFolderInfoTimer = nullptr;
+    bool m_folderInfoSent = false;
+    bool m_folderInfoNotes = false;
     void compareCues(const TrackPointer& pTrack);
     void restoreNotedCues(const TrackPointer& pTrack, const SyncedCues& synced);
     void comparePlayerCues();

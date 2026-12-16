@@ -3682,6 +3682,8 @@ struct SourceChoice {
     }
 };
 SourceChoice s_sourceChoice;
+// See setFolderTrackInfo() (GUI thread).
+QHash<QString, RekordboxFeature::FolderTrackInfo> s_folderTrackInfo;
 QPointer<RekordboxFeature> s_pSourceFeature;
 } // namespace
 
@@ -3777,6 +3779,7 @@ RekordboxFeature::RekordboxFeature(
         if (m_tracksFuture.isRunning()) {
             m_folderTimer.start();
         } else if (rebuildFolderTracks()) {
+            applyFolderTrackInfo();
             rebuildAllSticksList();
             showCurrentList();
         }
@@ -3922,6 +3925,7 @@ void RekordboxFeature::refreshSources() {
         return; // a stick is being written into the tables: onTracksFound() does it
     }
     rebuildFolderTracks();
+    applyFolderTrackInfo();
     rebuildAllSticksList();
     showCurrentList();
 }
@@ -4080,7 +4084,115 @@ void RekordboxFeature::onLibraryTracksChanged(const QSet<TrackId>& trackIds) {
         LOG_FAILED_QUERY(update);
         return;
     }
+    applyFolderTrackInfo();
     m_trackSource->slotTracksAddedOrChanged(changed);
+}
+
+// static
+void RekordboxFeature::setFolderTrackInfo(QHash<QString, FolderTrackInfo> info) {
+    s_folderTrackInfo = std::move(info);
+    if (s_pSourceFeature && !s_pSourceFeature->m_tracksFuture.isRunning()) {
+        // (While a stick is being written into the tables: refreshSources() does it afterwards.)
+        s_pSourceFeature->applyFolderTrackInfo();
+    }
+}
+
+// Puts setFolderTrackInfo() on the rows of the music folders; only what differs is written.
+// Returns the rows that changed (the list on the screen follows).
+QSet<TrackId> RekordboxFeature::applyFolderTrackInfo() {
+    QSet<TrackId> changed;
+    if (s_folderTrackInfo.isEmpty() || !s_sourceChoice.limited || !s_sourceChoice.folders) {
+        return changed;
+    }
+    QSqlDatabase database = m_pTrackCollection->database();
+    QSqlQuery rows(database);
+    rows.setForwardOnly(true);
+    if (!rows.exec(QStringLiteral("SELECT id, location, title, artist, album, genre, comment, "
+                                  "key, bpm, year, rating, key_id FROM ") +
+                kRekordboxLibraryTable + QStringLiteral(" WHERE analyze_path IS NULL"))) {
+        LOG_FAILED_QUERY(rows);
+        return changed;
+    }
+    struct Row {
+        int id;
+        FolderTrackInfo info;
+        int keyId;
+    };
+    QList<Row> updates;
+    while (rows.next()) {
+        const auto it = s_folderTrackInfo.constFind(localKey(rows.value(1).toString()));
+        if (it == s_folderTrackInfo.cend()) {
+            continue;
+        }
+        Row row{rows.value(0).toInt(), FolderTrackInfo{}, rows.value(11).toInt()};
+        bool differs = false;
+        const auto text = [&](int column, const QString& wanted) {
+            const QString now = rows.value(column).toString();
+            if (wanted.isEmpty() || wanted == now) {
+                return now;
+            }
+            differs = true;
+            return wanted;
+        };
+        row.info.title = text(2, it->title);
+        row.info.artist = text(3, it->artist);
+        row.info.album = text(4, it->album);
+        row.info.genre = text(5, it->genre);
+        row.info.comment = text(6, it->comment);
+        const QString keyNow = rows.value(7).toString();
+        row.info.key = text(7, it->key);
+        if (row.info.key != keyNow) {
+            row.keyId = static_cast<int>(KeyUtils::guessKeyFromText(row.info.key));
+        }
+        row.info.bpm = rows.value(8).toDouble();
+        if (it->bpm > 0 && std::abs(it->bpm - row.info.bpm) >= 0.005) {
+            row.info.bpm = it->bpm;
+            differs = true;
+        }
+        row.info.year = rows.value(9).toInt();
+        if (it->year > 0 && it->year != row.info.year) {
+            row.info.year = it->year;
+            differs = true;
+        }
+        // Stars taken away count as well.
+        row.info.rating = it->rating;
+        differs = differs || it->rating != rows.value(10).toInt();
+        if (differs) {
+            updates.append(row);
+        }
+    }
+    rows.finish();
+    if (updates.isEmpty()) {
+        return changed;
+    }
+    ScopedTransaction transaction(database);
+    QSqlQuery update(database);
+    update.prepare(QStringLiteral("UPDATE ") + kRekordboxLibraryTable +
+            QStringLiteral(" SET title = :title, artist = :artist, album = :album, "
+                           "genre = :genre, comment = :comment, key = :key, key_id = :key_id, "
+                           "bpm = :bpm, year = :year, rating = :rating WHERE id = :id"));
+    for (const Row& row : std::as_const(updates)) {
+        update.bindValue(QStringLiteral(":title"), row.info.title);
+        update.bindValue(QStringLiteral(":artist"), row.info.artist);
+        update.bindValue(QStringLiteral(":album"), row.info.album);
+        update.bindValue(QStringLiteral(":genre"), row.info.genre);
+        update.bindValue(QStringLiteral(":comment"), row.info.comment);
+        update.bindValue(QStringLiteral(":key"), row.info.key);
+        update.bindValue(QStringLiteral(":key_id"), row.keyId);
+        update.bindValue(QStringLiteral(":bpm"), row.info.bpm);
+        update.bindValue(QStringLiteral(":year"),
+                row.info.year > 0 ? QVariant(row.info.year) : QVariant());
+        update.bindValue(QStringLiteral(":rating"), row.info.rating);
+        update.bindValue(QStringLiteral(":id"), row.id);
+        if (!update.exec()) {
+            LOG_FAILED_QUERY(update);
+            return changed;
+        }
+        changed.insert(TrackId(QVariant(row.id)));
+    }
+    transaction.commit();
+    m_trackSource->slotTracksAddedOrChanged(changed);
+    return changed;
 }
 
 // One list with the tracks of all sources that are switched on.
@@ -4352,9 +4464,125 @@ void RekordboxFeature::activateChild(const QModelIndex& index) {
 }
 
 #ifdef FLXXX3
+// static
+void RekordboxFeature::showOwnPlaylist(const QString& key, const QVariantList& tracks) {
+    RekordboxFeature* const pFeature = s_pSourceFeature;
+    if (!pFeature) {
+        return;
+    }
+    const QString name = QStringLiteral("FLXXX3 ") + key;
+    if (pFeature->m_userPlaylist == name && pFeature->m_ownPlaylist == name &&
+            pFeature->m_ownTracks == tracks) {
+        return;
+    }
+    pFeature->m_ownPlaylist = name;
+    pFeature->m_ownTracks = tracks;
+    pFeature->m_userPlaylist = name;
+    pFeature->m_shown = true;
+    if (pFeature->m_tracksFuture.isRunning()) {
+        return; // a stick is being written into the tables: onTracksFound() shows it
+    }
+    pFeature->showCurrentList();
+}
+
+// Writes the opened playlist of the player into the tables. Its tracks are the rows of the music
+// folders (or of a folder with a Rekordbox export); files elsewhere get a row of their own, which
+// is only in this playlist.
+bool RekordboxFeature::fillOwnPlaylist() {
+    QSqlDatabase database = m_pTrackCollection->database();
+    ScopedTransaction transaction(database);
+    QSqlQuery add(database);
+    add.prepare(QStringLiteral("INSERT OR IGNORE INTO ") + kRekordboxPlaylistsTable +
+            QStringLiteral(" (name) VALUES (:name)"));
+    add.bindValue(QStringLiteral(":name"), m_ownPlaylist);
+    QSqlQuery find(database);
+    find.prepare(QStringLiteral("SELECT id FROM ") + kRekordboxPlaylistsTable +
+            QStringLiteral(" WHERE name = :name"));
+    find.bindValue(QStringLiteral(":name"), m_ownPlaylist);
+    if (!add.exec() || !find.exec() || !find.next()) {
+        LOG_FAILED_QUERY(find);
+        return false;
+    }
+    const int playlistId = find.value(0).toInt();
+    find.finish();
+    QSqlQuery clear(database);
+    clear.prepare(QStringLiteral("DELETE FROM ") + kRekordboxPlaylistTracksTable +
+            QStringLiteral(" WHERE playlist_id = :id"));
+    clear.bindValue(QStringLiteral(":id"), playlistId);
+    if (!clear.exec()) {
+        LOG_FAILED_QUERY(clear);
+        return false;
+    }
+    // By localKey(): rekordbox and the library may write the same path differently (Windows).
+    QHash<QString, int> rowOfFile;
+    QSqlQuery rows(database);
+    if (!rows.exec(QStringLiteral("SELECT id, location FROM ") + kRekordboxLibraryTable)) {
+        LOG_FAILED_QUERY(rows);
+        return false;
+    }
+    while (rows.next()) {
+        rowOfFile.insert(localKey(rows.value(1).toString()), rows.value(0).toInt());
+    }
+    QSqlQuery outside(database);
+    outside.prepare(QStringLiteral("INSERT INTO ") + kRekordboxLibraryTable +
+            QStringLiteral(" (rb_id, artist, title, album, year, genre, location, comment, "
+                           "duration, bpm, key, filetype, rating, analyze_path, device) "
+                           "VALUES ((SELECT library.id FROM library JOIN track_locations "
+                           "ON library.location = track_locations.id "
+                           "WHERE track_locations.location = :known), :artist, :title, :album, "
+                           ":year, :genre, :location, :comment, :duration, :bpm, :key, "
+                           ":filetype, :rating, NULL, '')"));
+    QSqlQuery insert(database);
+    insert.prepare(QStringLiteral("INSERT INTO ") + kRekordboxPlaylistTracksTable +
+            QStringLiteral(" (playlist_id, track_id, position) VALUES (:id, :track, :position)"));
+    int position = 0;
+    for (const QVariant& value : std::as_const(m_ownTracks)) {
+        const QVariantMap track = value.toMap();
+        const QString location = track.value(QStringLiteral("location")).toString();
+        const QString key = localKey(location);
+        int row = rowOfFile.value(key, -1);
+        if (row < 0) {
+            outside.bindValue(QStringLiteral(":known"), location);
+            outside.bindValue(QStringLiteral(":location"), location);
+            outside.bindValue(QStringLiteral(":filetype"), QFileInfo(location).suffix().toLower());
+            for (const char* pField : {"artist",
+                         "title",
+                         "album",
+                         "year",
+                         "genre",
+                         "comment",
+                         "duration",
+                         "bpm",
+                         "key",
+                         "rating"}) {
+                const QString field = QString::fromLatin1(pField);
+                outside.bindValue(QLatin1Char(':') + field, track.value(field));
+            }
+            if (!outside.exec()) {
+                LOG_FAILED_QUERY(outside);
+                continue;
+            }
+            row = outside.lastInsertId().toInt();
+            rowOfFile.insert(key, row);
+        }
+        insert.bindValue(QStringLiteral(":id"), playlistId);
+        insert.bindValue(QStringLiteral(":track"), row);
+        insert.bindValue(QStringLiteral(":position"), ++position);
+        if (!insert.exec()) {
+            LOG_FAILED_QUERY(insert);
+        }
+    }
+    transaction.commit();
+    return true;
+}
+
 // The list on the screen after a rescan: the playlist the user opened, as long as it exists
 // (its stick may have been pulled), else all tracks of the sticks.
 void RekordboxFeature::showCurrentList() {
+    // Its rows may have gone with those of the music folders.
+    if (!m_userPlaylist.isEmpty() && m_userPlaylist == m_ownPlaylist) {
+        fillOwnPlaylist();
+    }
     if (!m_userPlaylist.isEmpty()) {
         QSqlQuery query(m_pTrackCollection->database());
         query.prepare("SELECT id FROM " + kRekordboxPlaylistsTable + " WHERE name=:name");

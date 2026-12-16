@@ -2772,9 +2772,18 @@ void CueControl::slotLoopUpdated(mixxx::audio::FramePos startPosition,
     }
 
     DEBUG_ASSERT(pSavedLoopControl->getStatus() == HotcueControl::Status::Active);
+#ifdef FLXXX3
+    // FLXXX3 (like the Pioneer players): a saved loop stays as it was saved. Made shorter or
+    // longer, or moved, the running loop is a loop of its own; the pad starts the saved one again.
+    const Cue::StartAndEndPositions saved = pCue->getStartAndEndPosition();
+    if (startPosition != saved.startPosition || endPosition != saved.endPosition) {
+        slotLoopReset();
+    }
+#else
     pCue->setStartPosition(startPosition);
     pCue->setEndPosition(endPosition);
     DEBUG_ASSERT(pSavedLoopControl->getStatus() == HotcueControl::Status::Active);
+#endif
 }
 
 void CueControl::setHotcueFocusIndex(int hotcueIndex) {

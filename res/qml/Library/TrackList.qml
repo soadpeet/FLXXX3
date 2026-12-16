@@ -865,6 +865,18 @@ Rectangle {
                         liteCell.waveReady = true;
                 }
             }
+            // Cues changed on a deck or by the sync, or new waveforms (no url): drawn again.
+            Connections {
+                function onListCuesChanged(url) {
+                    if (url !== "" && (!view.model || String(view.model.getUrl(liteCell.row)) !== url))
+                        return;
+                    liteCell.waveReady = false;
+                    liteCell.showWave();
+                }
+
+                enabled: liteCell.isTitle
+                target: Mixxx.PcSync
+            }
             TableView.onPooled: {
                 liteCell.waveReady = false;
                 waveTimer.stop();

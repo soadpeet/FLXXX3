@@ -214,6 +214,14 @@ void QmlDeviceStatusProxy::setStartMonitor(int index) {
     platform::setStartMonitor(index);
 }
 
+QString QmlDeviceStatusProxy::otherScreen() const {
+    return platform::otherScreen();
+}
+
+void QmlDeviceStatusProxy::moveToOtherScreen() {
+    platform::moveToOtherScreen();
+}
+
 void QmlDeviceStatusProxy::shareLog() {
     Logging::flushLogFile();
     const QString path = Logging::logFilePath();

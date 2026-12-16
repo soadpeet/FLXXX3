@@ -11,9 +11,9 @@ import "../Theme"
 // the top bar button (library.mode):
 //   BROWSE    categories (TRACK, ARTIST, ALBUM, GENRE, KEY, BPM, STARS, FOLDER, HISTORY),
 //             values of a category, tracks, SORT, alphabet jump, INFO
-//   PLAYLIST  the playlists of the source (tree) and MY LISTS, tracks on the right
+//   PLAYLIST  the playlists of the source (tree), tracks on the right
 //   SEARCH    touch keyboard, NARROW DOWN, results
-//   TAG LIST  the tagged tracks (max 100 per stick), check, remove, save as playlist
+//   TAG LIST  the tagged tracks (max 100 per stick), check, remove
 // Tapping the header goes one level back (like BACK on the player).
 Rectangle {
     id: root
@@ -163,8 +163,6 @@ Rectangle {
     // ---- PLAYLIST state ----
     property var treeStack: []
     property var treeItems: []
-    property bool inMyLists: false
-    property int myListShown: -1
 
     // ---- SEARCH state ----
     property var terms: []
@@ -175,7 +173,7 @@ Rectangle {
     property var confirmAction: null
 
     readonly property bool tracksVisible: root.browseTracks ||
-            (root.mode === "PLAYLIST" && root.myListShown < 0) || root.mode === "SEARCH"
+            root.mode === "PLAYLIST" || root.mode === "SEARCH"
 
 
     // ================= TRACK FILTER (BROWSE) =================
@@ -474,9 +472,53 @@ Rectangle {
         const items = [];
         for (let r = 0; parentIdx && r < sb.rowCount(parentIdx); ++r) {
             const idx = sb.index(r, 0, parentIdx);
-            items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, path: path.concat([r]), kind: "node", indent: indent });
+            items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, path: path.concat([r]), folder: sb.rowCount(idx) > 0, kind: "node", indent: indent });
         }
         return items;
+    }
+    // DJ mode, source FOLDERS: the playlists of the PLAYER mode / PREPARATION. Their path in the
+    // tree is ["own", key], the key is "id:<id>" (or the place in the tree without an id).
+    function ownKey(node) {
+        return node.id ? "id:" + node.id : node.path;
+    }
+    function ownNode(key) {
+        const wanted = String(key).startsWith("id:") ? "id:" + Mixxx.PcSync.resolvePlaylistId(String(key).substring(3)) : key;
+        const find = nodes => {
+            for (const node of nodes) {
+                const hit = root.ownKey(node) === wanted || root.ownKey(node) === key ? node : find(node.children || []);
+                if (hit)
+                    return hit;
+            }
+            return null;
+        };
+        return find(Mixxx.PcSync.playlistTree());
+    }
+    function ownItems(nodes, indent) {
+        return nodes.map(node => ({ label: node.name, idx: null, path: ["own", root.ownKey(node)], folder: !!node.folder, kind: "node", indent: indent }));
+    }
+    function isOwn(path) {
+        return !!path && path[0] === "own";
+    }
+    function treeExists(path) {
+        return root.isOwn(path) ? !!root.ownNode(path[1]) : !!root.treeResolve(path);
+    }
+    // They were changed (PLAYER mode, rekordbox, the sync): the tree and the open one follow.
+    property string ownSeen: ""
+    Connections {
+        function onLibraryChanged() {
+            if (!root.library.sourceGroups)
+                return;
+            if (root.openedList && !root.allTracks && root.isOwn(root.openedList.path)) {
+                if (root.treeExists(root.openedList.path))
+                    Mixxx.PcSync.showInDjLibrary(root.openedList.path[1]);
+                else
+                    root.showScope(true);
+            }
+            if (root.mode === "PLAYLIST" && JSON.stringify(Mixxx.PcSync.playlistTree()) !== root.ownSeen)
+                root.treeBuild();
+        }
+
+        target: Mixxx.PcSync
     }
     // Sources whose playlists are folded up (several sources: each has a heading).
     property var closedGroups: ({})
@@ -484,9 +526,27 @@ Rectangle {
         const sb = root.library.sidebar;
         const groups = root.library.sourceGroups;
         const items = [];
+        const own = Mixxx.PcSync.playlistTree();
+        root.ownSeen = JSON.stringify(own);
+        const sections = [];
         groups.forEach(group => {
-            const several = groups.length > 1;
-            const key = group.kind === "stick" ? group.id : "folders";
+            if (group.kind === "stick") {
+                sections.push(group);
+                return;
+            }
+            // The music folders themselves are in BROWSE > FOLDER. Only one with a Rekordbox
+            // export has playlists.
+            if (own.length > 0)
+                sections.push({ kind: "own", title: "PLAYLISTS" });
+            group.folders.forEach(folder => {
+                const idx = root.treeResolve([folder.path]);
+                if (idx && sb.rowCount(idx) > 0)
+                    sections.push({ kind: "export", title: folder.title, id: folder.path });
+            });
+        });
+        sections.forEach(group => {
+            const several = sections.length > 1;
+            const key = group.id || group.kind;
             const open = !root.closedGroups[key];
             if (several)
                 items.push({ label: group.title, kind: "group", key: key, open: open });
@@ -498,14 +558,10 @@ Rectangle {
                 if (idx && sb.rowCount(idx) === 0 && Mixxx.Config.androidSetting("adv_stick_auto", "1") === "0")
                     sb.activate(idx);
                 root.treeChildren([group.id], several).forEach(item => items.push(item));
+            } else if (group.kind === "own") {
+                root.ownItems(own, several).forEach(item => items.push(item));
             } else {
-                // Every music folder is like a playlist (with a Rekordbox export: its playlists
-                // are inside).
-                group.folders.forEach(folder => {
-                    const idx = root.treeResolve([folder.path]);
-                    if (idx)
-                        items.push({ label: folder.title, idx: idx, path: [folder.path], kind: "node", indent: several });
-                });
+                root.treeChildren([group.id], several).forEach(item => items.push(item));
             }
         });
         return items;
@@ -515,19 +571,22 @@ Rectangle {
         const sb = root.library.sidebar;
         const grouped = !!root.library.sourceGroups;
         // The folder that is open went with its stick.
-        if (grouped && root.treeStack.length > 0 && !root.treeResolve(root.treeStack[root.treeStack.length - 1].path))
+        if (grouped && root.treeStack.length > 0 && !root.treeExists(root.treeStack[root.treeStack.length - 1].path))
             root.treeStack = [];
-        if (root.inMyLists) {
-            for (let i = 0; i < root.store.myLists.length; ++i)
-                items.push({ label: root.store.myLists[i].name + "  (" + root.store.myLists[i].tracks.length + ")", kind: "mylist", listIndex: i });
-        } else if (sb && grouped) {
-            items = root.treeStack.length > 0 ? root.treeChildren(root.treeStack[root.treeStack.length - 1].path, false) : root.treeGroups();
+        if (sb && grouped) {
+            const open = root.treeStack.length > 0 ? root.treeStack[root.treeStack.length - 1].path : null;
+            if (root.isOwn(open)) {
+                root.ownSeen = JSON.stringify(Mixxx.PcSync.playlistTree());
+                items = root.ownItems(root.ownNode(open[1]).children || [], false);
+            } else {
+                items = open ? root.treeChildren(open, false) : root.treeGroups();
+            }
         } else if (sb && root.treeStack.length > 0) {
             const parentIdx = root.treeStack[root.treeStack.length - 1].idx;
             const n = sb.rowCount(parentIdx);
             for (let r = 0; r < n; ++r) {
                 const idx = sb.index(r, 0, parentIdx);
-                items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, kind: "node" });
+                items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, folder: sb.rowCount(idx) > 0, kind: "node" });
             }
         } else if (sb) {
             // Top level: the playlists and folders of all sticks, without the
@@ -552,12 +611,10 @@ Rectangle {
                 }
                 for (let r = 0; r < n; ++r) {
                     const idx = sb.index(r, 0, stickIdx);
-                    items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, kind: "node" });
+                    items.push({ label: String(sb.data(idx, Qt.DisplayRole)), idx: idx, folder: sb.rowCount(idx) > 0, kind: "node" });
                 }
             }
         }
-        if (!root.inMyLists && root.treeStack.length === 0)
-            items.push({ label: "MY LISTS", kind: "mylists" });
         root.treeItems = items;
     }
     // The playlist that is shown (path of the tree + name), highlighted in the tree.
@@ -578,9 +635,13 @@ Rectangle {
             return;
         root.allTracks = all;
         if (root.library.sourceGroups) {
-            const opened = root.treeResolve(root.openedList.path);
+            const own = root.isOwn(root.openedList.path);
+            const opened = own ? root.treeExists(root.openedList.path) : root.treeResolve(root.openedList.path);
             if (!all && opened) {
-                sb.activate(opened);
+                if (own)
+                    Mixxx.PcSync.showInDjLibrary(root.openedList.path[1]);
+                else
+                    sb.activate(opened);
                 root.library.sourceTitle = root.openedList.label;
             } else {
                 sb.activate(sb.index(1, 0));
@@ -618,26 +679,23 @@ Rectangle {
             closed[item.key] = item.open;
             root.closedGroups = closed;
             root.treeBuild();
-        } else if (item.kind === "mylists") {
-            root.inMyLists = true;
-            root.myListShown = -1;
-            root.treeBuild();
-        } else if (item.kind === "mylist") {
-            root.myListShown = item.listIndex;
         } else if (sb) {
-            const idx = item.path ? root.treeResolve(item.path) : item.idx;
-            if (!idx) {
+            const own = root.isOwn(item.path);
+            const idx = item.path && !own ? root.treeResolve(item.path) : item.idx;
+            if (own ? !root.treeExists(item.path) : !idx) {
                 root.treeBuild();
                 return;
             }
-            root.myListShown = -1;
             root.treeSelected = root.treeKey(item.path ? item : item.label);
             const sourceTitle = root.openedList ? root.openedList.sourceTitle : root.library.sourceTitle;
-            sb.activate(idx);
+            if (own)
+                Mixxx.PcSync.showInDjLibrary(item.path[1]);
+            else
+                sb.activate(idx);
             root.library.sourceTitle = item.label;
             root.openedList = { idx: idx, path: item.path, label: item.label, sourceTitle: sourceTitle };
             root.allTracks = false;
-            if (sb.rowCount(idx) > 0) {
+            if (own ? item.folder : sb.rowCount(idx) > 0) {
                 const stack = root.treeStack.slice();
                 stack.push({ idx: idx, path: item.path, label: item.label });
                 root.treeStack = stack;
@@ -646,12 +704,7 @@ Rectangle {
         }
     }
     function treeBack() {
-        if (root.myListShown >= 0) {
-            root.myListShown = -1;
-        } else if (root.inMyLists) {
-            root.inMyLists = false;
-            root.treeBuild();
-        } else if (root.treeStack.length > 0) {
+        if (root.treeStack.length > 0) {
             const stack = root.treeStack.slice();
             stack.pop();
             root.treeStack = stack;
@@ -710,7 +763,6 @@ Rectangle {
             // BROWSE opens the list that was accessed last (playlist or folder).
             root.selectCategory(root.category);
         } else if (root.mode === "PLAYLIST") {
-            root.myListShown = -1;
             if (root.tracklist)
                 root.runSearch("");
             root.treeBuild();
@@ -813,10 +865,8 @@ Rectangle {
                 if (root.mode === "BROWSE")
                     return "›  " + root.category + (root.drillValue !== "" ? "  ›  " + root.valueText(root.drillValue) : "");
                 if (root.mode === "PLAYLIST") {
-                    let path = root.inMyLists ? "MY LISTS" : "";
+                    let path = "";
                     root.treeStack.forEach(e => path += (path !== "" ? "  ›  " : "") + e.label);
-                    if (root.myListShown >= 0 && root.store.myLists[root.myListShown])
-                        path += "  ›  " + root.store.myLists[root.myListShown].name;
                     return path !== "" ? "›  " + path : "";
                 }
                 if (root.mode === "SEARCH")
@@ -1160,6 +1210,29 @@ Rectangle {
         }
     }
 
+    // A drawn folder in amber, the same as in the lists of the player.
+    component FolderIcon: Item {
+        height: Math.round(28 * root.s)
+        width: height
+
+        Rectangle {
+            color: "#c98a1e"
+            height: parent.height * 0.22
+            radius: height * 0.3
+            width: parent.width * 0.45
+            x: parent.width * 0.04
+            y: parent.height * 0.14
+        }
+        Rectangle {
+            color: "#ff7a1a"
+            height: parent.height * 0.62
+            radius: parent.height * 0.08
+            width: parent.width * 0.92
+            x: parent.width * 0.04
+            y: parent.height * 0.26
+        }
+    }
+
     // ---- Values of a category ----
     ListView {
         id: valueList
@@ -1191,10 +1264,20 @@ Rectangle {
             height: Math.round(56 * root.s)
             width: ListView.view.width
 
-            Text {
+            FolderIcon {
+                id: valueFolder
+
                 anchors {
                     left: parent.left
-                    leftMargin: 16
+                    leftMargin: 14
+                    verticalCenter: parent.verticalCenter
+                }
+                visible: root.category === "FOLDER" && !parent.modelData.tracksHere
+            }
+            Text {
+                anchors {
+                    left: valueFolder.visible ? valueFolder.right : parent.left
+                    leftMargin: valueFolder.visible ? 10 : 16
                     right: countText.left
                     rightMargin: 10
                     verticalCenter: parent.verticalCenter
@@ -1258,7 +1341,7 @@ Rectangle {
 
         color: "transparent"
         visible: root.mode === "PLAYLIST"
-        width: Math.round(root.width * 0.2)
+        width: Math.round(root.width * 0.25)
 
         anchors {
             bottom: parent.bottom
@@ -1271,7 +1354,7 @@ Rectangle {
             anchors.centerIn: parent
             color: "#6a6a6a"
             font.pixelSize: Math.round(18 * root.s)
-            text: root.inMyLists ? "No saved lists" : "No playlists"
+            text: "No playlists"
             visible: root.treeItems.length === 0
         }
         ListView {
@@ -1291,30 +1374,39 @@ Rectangle {
                 required property int index
 
                 // same look as the categories of BROWSE
-                readonly property bool chosen: (modelData.kind === "mylist" && root.myListShown === modelData.listIndex)
-                        || (modelData.kind === "node" && root.myListShown < 0 && root.treeSelected === root.treeKey(modelData.path ? modelData : modelData.label))
+                readonly property bool chosen: modelData.kind === "node" && root.treeSelected === root.treeKey(modelData.path ? modelData : modelData.label)
                 // The name of a source above its playlists; a tap folds them.
                 readonly property bool heading: modelData.kind === "group"
 
                 border.color: chosen ? "#1fb0f0" : "#2a2a2a"
                 border.width: chosen ? 2 : 1
                 color: chosen ? "#10293f" : (heading ? "#26262a" : "#161616")
-                height: Math.round((heading ? 36 : 42) * root.s)
+                height: Math.round((heading ? 42 : 54) * root.s)
                 // narrower than the list: the marking stays left of the scroll bar
                 width: ListView.view.width - Math.round(16 * root.s)
 
-                Text {
+                FolderIcon {
+                    id: treeFolder
+
                     anchors {
                         left: parent.left
-                        leftMargin: parent.modelData.indent ? Math.round(26 * root.s) : 14
+                        leftMargin: parent.modelData.indent ? Math.round(22 * root.s) : 12
+                        verticalCenter: parent.verticalCenter
+                    }
+                    visible: !!parent.modelData.folder
+                }
+                Text {
+                    anchors {
+                        left: treeFolder.visible ? treeFolder.right : parent.left
+                        leftMargin: treeFolder.visible ? Math.round(8 * root.s) : parent.modelData.indent ? Math.round(26 * root.s) : 14
                         right: arrow.left
                         rightMargin: 6
                         verticalCenter: parent.verticalCenter
                     }
-                    color: parent.modelData.kind === "mylists" || parent.chosen ? "#1fb0f0" : "#ffffff"
+                    color: parent.chosen ? "#1fb0f0" : "#ffffff"
                     elide: Text.ElideRight
-                    font.bold: parent.modelData.kind === "mylists" || parent.chosen || parent.heading
-                    font.pixelSize: Math.round((parent.heading ? 15 : 16) * root.s)
+                    font.bold: parent.chosen || parent.heading
+                    font.pixelSize: Math.round((parent.heading ? 18 : 22) * root.s)
                     text: (parent.heading ? (parent.modelData.open ? "\u25BE  " : "\u25B8  ") : "") + parent.modelData.label
                 }
                 Text {
@@ -1327,49 +1419,12 @@ Rectangle {
                     }
                     color: "#6a6a6a"
                     font.pixelSize: Math.round(22 * root.s)
-                    text: parent.modelData.kind === "mylists" ? "›" : ""
+                    text: parent.modelData.folder ? "›" : ""
                 }
                 TapHandler {
-                    longPressThreshold: 0.6
-
-                    onLongPressed: {
-                        // delete a saved list
-                        if (parent.modelData.kind === "mylist") {
-                            const at = parent.modelData.listIndex;
-                            root.confirmText = "Delete the list \"" + root.store.myLists[at].name + "\"?";
-                            root.confirmAction = function() {
-                                root.myListShown = -1;
-                                root.store.deleteList(at);
-                                root.treeBuild();
-                            };
-                            confirmPopup.open();
-                        }
-                    }
                     onTapped: root.treeTap(parent.modelData)
                 }
             }
-        }
-    }
-    LibraryComponent.InfoTrackList {
-        id: myListTracks
-
-        entries: root.myListShown >= 0 && root.store.myLists[root.myListShown]
-                ? root.store.myLists[root.myListShown].tracks : []
-        formatKey: trackList.formatKey
-        keyMatches: trackList.keyMatches
-        matchActive: trackList.matchKeyId > 0
-        scrollEnabled: root.library.scrollEnabled
-        store: root.store
-        uiScale: root.s
-        visible: root.mode === "PLAYLIST" && root.myListShown >= 0
-
-        anchors {
-            bottom: parent.bottom
-            left: treePanel.right
-            leftMargin: 6
-            right: parent.right
-            top: header.bottom
-            topMargin: 4
         }
     }
 
@@ -1538,7 +1593,6 @@ Rectangle {
                 { label: "ALL", action: "all" },
                 { label: "NONE", action: "none" },
                 { label: "REMOVE TAG", action: "remove" },
-                { label: "SAVE AS PLAYLIST", action: "save" },
                 { label: "DELETE ALL", action: "clear" }
             ]
 
@@ -1574,9 +1628,6 @@ Rectangle {
                         case "remove":
                             root.store.removeTags(tagList.checkedUrls());
                             tagList.setAllChecked(false);
-                            break;
-                        case "save":
-                            root.store.saveTagsAsList("TAGS " + Qt.formatDateTime(new Date(), "dd.MM. HH:mm"));
                             break;
                         case "clear":
                             root.confirmText = "Remove all tags?";
@@ -1649,7 +1700,7 @@ Rectangle {
         readonly property var letters: ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
             "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "#"]
 
-        visible: (root.mode === "BROWSE" && !root.historyView) || (root.mode === "PLAYLIST" && root.myListShown < 0)
+        visible: (root.mode === "BROWSE" && !root.historyView) || root.mode === "PLAYLIST"
         width: visible ? Math.round(34 * root.s) : 0
 
         anchors {

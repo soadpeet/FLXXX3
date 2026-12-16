@@ -6,7 +6,6 @@ import QtQuick 2.12
 // Lists that the app keeps itself (FLXXX3, like the XDJ-RX3):
 //   tags     TAG LIST, at most 100 tracks per USB stick
 //   history  the last 100 tracks that were loaded into a deck
-//   myLists  tag lists that were saved as playlists ({ name, tracks })
 // A track is a map { url, title, artist, album, genre, key, bpm, duration }.
 // The lists are stored in the settings; `version` changes with every change.
 Item {
@@ -14,7 +13,6 @@ Item {
 
     property var tags: []
     property var history: []
-    property var myLists: []
     property int version: 0
     readonly property int maxTagsPerStick: 100
     readonly property int maxHistory: 100
@@ -30,7 +28,6 @@ Item {
         try {
             Mixxx.Config.setAndroidSetting("lists_tags", JSON.stringify(root.tags));
             Mixxx.Config.setAndroidSetting("lists_history", JSON.stringify(root.history));
-            Mixxx.Config.setAndroidSetting("lists_my", JSON.stringify(root.myLists));
         } catch (e) {
         }
         root.version++;
@@ -92,26 +89,10 @@ Item {
         root.history = [];
         root.persist();
     }
-    function saveTagsAsList(name) {
-        if (root.tags.length === 0) {
-            return;
-        }
-        const lists = root.myLists.slice();
-        lists.push({ name: name, tracks: root.tags.slice() });
-        root.myLists = lists;
-        root.persist();
-    }
-    function deleteList(index) {
-        const lists = root.myLists.slice();
-        lists.splice(index, 1);
-        root.myLists = lists;
-        root.persist();
-    }
 
     Component.onCompleted: {
         root.tags = root.parse(Mixxx.Config.androidSetting("lists_tags", "[]"));
         root.history = root.parse(Mixxx.Config.androidSetting("lists_history", "[]"));
-        root.myLists = root.parse(Mixxx.Config.androidSetting("lists_my", "[]"));
         root.version++;
     }
 

@@ -499,7 +499,7 @@ Item {
             return;
         const opened = lib.browse ? lib.browse.openedList : null;
         const gone = !!opened && !(opened.path && root.sourceGroups.some(g =>
-            g.kind === "stick" ? g.id === opened.path[0] : g.folders.some(f => f.path === opened.path[0])));
+            g.kind === "stick" ? g.id === opened.path[0] : opened.path[0] === "own" || g.folders.some(f => f.path === opened.path[0])));
         if (all || gone)
             root.activeSourceRow = -1;
         root.applySource();

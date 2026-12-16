@@ -49,7 +49,7 @@
 
         <activity
             android:name="de.biggo.flxxx3.MainActivity"
-            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density|touchscreen|colorMode"
             android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape"
             android:exported="true">
@@ -87,7 +87,7 @@
              mode (see MainActivityPortrait.java). -->
         <activity
             android:name="de.biggo.flxxx3.MainActivityPortrait"
-            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density|touchscreen|colorMode"
             android:launchMode="singleTop"
             android:screenOrientation="sensorPortrait"
             android:exported="false">

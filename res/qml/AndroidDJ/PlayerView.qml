@@ -1002,7 +1002,6 @@ Rectangle {
             root.showAllTracks();
             root.lib.mode = "PLAYLIST";
             root.browse.treeStack = [];
-            root.browse.inMyLists = false;
             root.browse.treeBuild();
         } else {
             root.showAllTracks();
@@ -1221,8 +1220,8 @@ Rectangle {
             const trackY = pcTrackView.contentY;
             root.listRevision++;
             Qt.callLater(() => {
-                entryView.contentY = Math.max(entryView.originY, Math.min(entryY, entryView.originY + Math.max(0, entryView.contentHeight - entryView.height)));
-                pcTrackView.contentY = Math.max(pcTrackView.originY, Math.min(trackY, pcTrackView.originY + Math.max(0, pcTrackView.contentHeight - pcTrackView.height)));
+                entryView.contentY = Math.max(entryView.originY, Math.min(entryY, entryView.originY + Math.max(0, entryView.contentHeight + entryView.bottomMargin - entryView.height)));
+                pcTrackView.contentY = Math.max(pcTrackView.originY, Math.min(trackY, pcTrackView.originY + Math.max(0, pcTrackView.contentHeight + pcTrackView.bottomMargin - pcTrackView.height)));
             });
         }
 
@@ -1897,6 +1896,9 @@ Rectangle {
     // The free room below the lists.
     readonly property real bottomRoom: root.selecting ? selectBar.height + root.u
         : (miniPlayer.visible ? miniPlayer.height + root.u : root.u) + root.navInset
+    // PREPARATION on the phone: the lists end above the Android keys (there is no mini player
+    // below them), so the last song never lies under the keys.
+    readonly property real listInset: root.prep && !root.desktop ? root.navInset : 0
     function selectRow(index, extend, keep) {
         const list = root.simpleList;
         if (!list[index] || list[index].url === "")
@@ -3510,7 +3512,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : root.bottomRoom
+        bottomMargin: root.desktop ? root.u : root.bottomRoom - root.listInset
         clip: true
         // Phone: not while a playlist is dragged (it scrolls at the edges then).
         interactive: !root.desktop && !root.treeDrag
@@ -3542,7 +3544,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: root.barHeight
+            bottomMargin: root.barHeight + root.listInset
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
@@ -3782,7 +3784,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : root.bottomRoom
+        bottomMargin: root.desktop ? root.u : root.bottomRoom - root.listInset
         cacheBuffer: Math.round(root.u * 20)
         clip: true
         interactive: !root.desktop
@@ -3796,7 +3798,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: root.barHeight
+            bottomMargin: root.barHeight + root.listInset
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
@@ -4254,7 +4256,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : root.bottomRoom
+        bottomMargin: root.desktop ? root.u : root.bottomRoom - root.listInset
         // While a track is moved: all rows stay (the dragged one must not go while it scrolls).
         cacheBuffer: root.reorderMode || root.reorderId !== "" ? 1000000 : Math.round(root.u * 20)
         clip: true
@@ -4269,7 +4271,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: root.barHeight
+            bottomMargin: root.barHeight + root.listInset
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
@@ -4646,7 +4648,7 @@ Rectangle {
         // Hidden under the song screen: no clicks either.
         enabled: !root.libraryBlocked
 
-        bottomMargin: root.desktop ? root.u : root.bottomRoom
+        bottomMargin: root.desktop ? root.u : root.bottomRoom - root.listInset
         clip: true
         interactive: !root.desktop
         model: root.queueTab ? root.queueShown : []
@@ -4654,7 +4656,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: root.barHeight
+            bottomMargin: root.barHeight + root.listInset
             left: parent.left
             leftMargin: root.sideWidth + (root.desktop ? Math.round(root.u * 0.8) : 0)
             right: parent.right
@@ -4911,7 +4913,7 @@ Rectangle {
 
         anchors {
             bottom: parent.bottom
-            bottomMargin: root.barHeight
+            bottomMargin: root.barHeight + root.listInset
             left: parent.left
             leftMargin: root.sideWidth + Math.round(root.u * 0.8)
             right: parent.right
@@ -5080,7 +5082,7 @@ Rectangle {
         ListView {
             id: checkList
 
-            bottomMargin: root.desktop ? root.u : root.bottomRoom
+            bottomMargin: root.desktop ? root.u : root.bottomRoom - root.listInset
             clip: true
             // Phone: scrolls by touch; computer: wheel and scroll bar.
             interactive: !root.desktop

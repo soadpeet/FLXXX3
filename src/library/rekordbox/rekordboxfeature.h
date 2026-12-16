@@ -223,6 +223,25 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     /// The sources of the combined list. limited = false: all sticks (PLAYER mode).
     /// true (DJ mode): the sticks whose id is not in `off`, and the music folders if `folders`.
     static void chooseSources(bool limited, const QStringList& off, bool folders);
+    /// DJ mode: shows a playlist of the library of the player (PLAYER / PREPARATION) in the
+    /// track list. `tracks`: { location, title, artist, album, genre, comment, key, bpm,
+    /// duration, rating, year } in its order. Nothing happens when it is shown like that already.
+    static void showOwnPlaylist(const QString& key, const QVariantList& tracks);
+    /// What the library of the player knows about the files of the music folders (rekordbox,
+    /// the sync, own analysis), by localKey(): shown in the list of the DJ mode like the export
+    /// of a stick. Empty or 0: the value of the library of FLXXX3 stays.
+    struct FolderTrackInfo {
+        QString title;
+        QString artist;
+        QString album;
+        QString genre;
+        QString comment;
+        QString key;
+        double bpm = 0.0;
+        int year = 0;
+        int rating = 0;
+    };
+    static void setFolderTrackInfo(QHash<QString, FolderTrackInfo> info);
 
     /// Waveform previews of the list rows for files of the computer (not a stick): from the
     /// analysis file of rekordbox on this computer, else from the own stored analysis.
@@ -301,9 +320,14 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     // The playlist the user opened (empty: all tracks); kept across rescans.
     QString m_userPlaylist;
     void showCurrentList();
+    // The playlist of the player that was opened last (its name in the tables, its tracks).
+    QString m_ownPlaylist;
+    QVariantList m_ownTracks;
+    bool fillOwnPlaylist();
     void refreshSources();
     bool isSourceActive(const QString& devicePath) const;
     bool rebuildFolderTracks();
+    QSet<TrackId> applyFolderTrackInfo();
     void onLibraryTracksChanged(const QSet<TrackId>& trackIds);
     // Music folders without a Rekordbox export.
     QStringList m_plainFolders;

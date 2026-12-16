@@ -318,8 +318,24 @@ QString localFile(const QString& url) {
 }
 } // namespace
 
+namespace {
+QPointer<QmlPcSyncProxy> s_pPcSync;
+} // namespace
+
+QmlPcSyncProxy* QmlPcSyncProxy::instance() {
+    return s_pPcSync;
+}
+
 QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         : QObject(parent) {
+    s_pPcSync = this;
+    // (Several changes in a row: once.)
+    m_pFolderInfoTimer = new QTimer(this);
+    m_pFolderInfoTimer->setSingleShot(true);
+    m_pFolderInfoTimer->setInterval(100);
+    connect(m_pFolderInfoTimer, &QTimer::timeout, this, &QmlPcSyncProxy::sendFolderTrackInfo);
+    connect(this, &QmlPcSyncProxy::libraryChanged, m_pFolderInfoTimer, qOverload<>(&QTimer::start));
+    m_pFolderInfoTimer->start();
     loadClient();
     loadLibrary();
     loadChanges();
@@ -2485,6 +2501,93 @@ QVariantList QmlPcSyncProxy::playlistTracks(const QString& path) const {
         }
     }
     return list;
+}
+
+void QmlPcSyncProxy::sendFolderTrackInfo() {
+    const QmlTrackNotesProxy* pNotes = QmlTrackNotesProxy::instance();
+    if (pNotes && !m_folderInfoNotes) {
+        m_folderInfoNotes = true;
+        connect(pNotes,
+                &QmlTrackNotesProxy::changed,
+                m_pFolderInfoTimer,
+                qOverload<>(&QTimer::start));
+    }
+    QHash<QString, RekordboxFeature::FolderTrackInfo> list;
+    const QJsonArray tracks = m_library.value(QStringLiteral("tracks")).toArray();
+    for (const QJsonValue& value : tracks) {
+        const QJsonObject track = value.toObject();
+        const QString url = m_matches.value(track.value(QStringLiteral("id")).toString())
+                                    .value(QStringLiteral("url"))
+                                    .toString();
+        if (url.isEmpty()) {
+            continue;
+        }
+        const QVariantMap note = pNotes ? pNotes->note(url) : QVariantMap();
+        const QVariantMap fields = note.value(QStringLiteral("fields")).toMap();
+        // As the lists of the player show it: what was changed there comes first.
+        const auto text = [&](const QString& name) {
+            return fields.contains(name) ? fields.value(name).toString()
+                                         : track.value(name).toString();
+        };
+        RekordboxFeature::FolderTrackInfo info;
+        info.title = text(QStringLiteral("title"));
+        info.artist = text(QStringLiteral("artist"));
+        info.album = text(QStringLiteral("album"));
+        info.genre = text(QStringLiteral("genre"));
+        info.comment = note.contains(QStringLiteral("comment"))
+                ? note.value(QStringLiteral("comment")).toString()
+                : track.value(QStringLiteral("comment")).toString();
+        info.rating = note.contains(QStringLiteral("rating"))
+                ? note.value(QStringLiteral("rating")).toInt()
+                : track.value(QStringLiteral("rating")).toInt();
+        info.year = track.value(QStringLiteral("year")).toInt();
+        // Analysed again in FLXXX3: its values (as playlistTracks()).
+        const double ownBpm = track.value(QStringLiteral("ownBpm")).toDouble();
+        const QString ownKey = track.value(QStringLiteral("ownKey")).toString();
+        info.bpm = ownBpm > 0 ? ownBpm : track.value(QStringLiteral("bpm")).toDouble();
+        info.key = !ownKey.isEmpty() ? ownKey : track.value(QStringLiteral("key")).toString();
+        list.insert(RekordboxFeature::localKey(QUrl(url).toLocalFile()), info);
+    }
+    if (list.isEmpty()) {
+        return;
+    }
+    RekordboxFeature::setFolderTrackInfo(std::move(list));
+    if (!m_folderInfoSent) {
+        // The list can be on the screen before the library was read: its small waveforms once
+        // more, now with the analysis and the cues of rekordbox.
+        m_folderInfoSent = true;
+        RekordboxFeature::forgetOwnPreviews();
+        emit listCuesChanged(QString());
+    }
+}
+
+void QmlPcSyncProxy::showInDjLibrary(const QString& path) const {
+    QVariantList list;
+    const QVariantList tracks = playlistTracks(path);
+    for (const QVariant& value : tracks) {
+        const QVariantMap track = value.toMap();
+        const QString location = QUrl(track.value(QStringLiteral("url")).toString()).toLocalFile();
+        if (location.isEmpty()) {
+            continue;
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("location"), location);
+        for (const char* pField : {"artist",
+                     "title",
+                     "album",
+                     "year",
+                     "genre",
+                     "comment",
+                     "duration",
+                     "bpm",
+                     "key",
+                     "rating"}) {
+            const QString field = QString::fromLatin1(pField);
+            entry.insert(field, track.value(field));
+        }
+        list.append(entry);
+    }
+    RekordboxFeature::showOwnPlaylist(path, list);
 }
 
 // ============================== playlist changes ==============================

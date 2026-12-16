@@ -7,7 +7,7 @@ import QtQuick.Controls 2.15
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
-// List of tracks that the app stores itself (TAG LIST, HISTORY, MY LISTS): an
+// List of tracks that the app stores itself (TAG LIST, HISTORY): an
 // array of maps { url, title, artist, key, bpm, duration }. A tap selects a row,
 // a long press opens the track menu (load to a deck, tag). In the TAG LIST rows
 // can be checked.
