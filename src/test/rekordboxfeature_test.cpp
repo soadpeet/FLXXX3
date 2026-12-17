@@ -6,12 +6,15 @@
 
 #include <QColor>
 #include <QDir>
+#include <QFile>
 #include <QMap>
+#include <QSqlError>
 #include <tuple>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtConcurrentRun>
 
+#include "library/dao/cuedao.h"
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/treeitem.h"
 #include "test/mixxxdbtest.h"
@@ -29,11 +32,10 @@ class RekordboxFeatureTest : public MixxxDbTest {
     }
 
     // Reads the demo export into the temporary tables (on a worker thread, like the app).
-    void parseDemoExport(TreeItem* pDeviceItem) {
+    void parseDemoExport(TreeItem* pDeviceItem, const QString& path = demoExportPath()) {
         QSqlDatabase database = dbConnection();
         mixxx::rekordboxtest::createTables(database);
         // Without a slash at the end, like the paths of sticks and folders in the app.
-        const QString path = demoExportPath();
         const auto pool = dbConnectionPooler();
         const QString result = QtConcurrent::run([pool, path, pDeviceItem]() {
             return mixxx::rekordboxtest::parseDevice(pool, QStringLiteral("DEMO"), path, pDeviceItem);
@@ -95,6 +97,37 @@ TEST_F(RekordboxFeatureTest, ReadsTracks) {
     // Every track is in the playlist of the whole device.
     EXPECT_EQ(2, count(QStringLiteral("SELECT COUNT(*) FROM rekordbox_playlist_tracks")));
     EXPECT_GE(count(QStringLiteral("SELECT COUNT(*) FROM rekordbox_playlists")), 1);
+}
+
+// Tracks that share an analysis file (or have none) were missing in the playlists.
+TEST_F(RekordboxFeatureTest, KeepsTracksWithTheSameAnalysisFile) {
+    QFile demo(demoExportPath() + QStringLiteral("/PIONEER/rekordbox/export.pdb"));
+    ASSERT_TRUE(demo.open(QIODevice::ReadOnly));
+    QByteArray data = demo.readAll();
+    const QByteArray folder("/PIONEER/USBANLZ/");
+    const QByteArray same("P000/00000000");
+    int changed = 0;
+    for (qsizetype i = data.indexOf(folder); i >= 0; i = data.indexOf(folder, i + 1)) {
+        data.replace(i + folder.size(), same.size(), same);
+        ++changed;
+    }
+    ASSERT_GE(changed, 2);
+    QTemporaryDir stick;
+    const QString path = QDir::cleanPath(stick.path());
+    ASSERT_TRUE(QDir(path).mkpath(QStringLiteral("PIONEER/rekordbox")));
+    QFile copy(path + QStringLiteral("/PIONEER/rekordbox/export.pdb"));
+    ASSERT_TRUE(copy.open(QIODevice::WriteOnly));
+    ASSERT_EQ(data.size(), copy.write(data));
+    copy.close();
+
+    TreeItem device(QStringLiteral("DEMO"));
+    parseDemoExport(&device, path);
+    EXPECT_EQ(2, count(QStringLiteral("SELECT COUNT(*) FROM rekordbox_library")));
+    EXPECT_EQ(0, count(QStringLiteral(
+                         "SELECT COUNT(*) FROM rekordbox_playlist_tracks WHERE track_id NOT IN "
+                         "(SELECT id FROM rekordbox_library)")));
+    EXPECT_EQ(trackValue(QStringLiteral("Demo Track 1"), QStringLiteral("analyze_path")),
+            trackValue(QStringLiteral("Demo Track 2"), QStringLiteral("analyze_path")));
 }
 
 TEST_F(RekordboxFeatureTest, ReadsAnalysis) {
@@ -181,6 +214,54 @@ TEST_F(RekordboxFeatureTest, ReadsCuesAndLoops) {
         EXPECT_FALSE(byIndex[index]->getEndPosition().isValid()) << index;
         EXPECT_EQ(mixxx::RgbColor(0xe03030), byIndex[index]->getColor()) << index;
     }
+}
+
+// A hot cue a few milliseconds before the start of the file was taken for a loop (its "no end"
+// is -1, which is more than -3), stored without a length and thrown away at the next load.
+TEST_F(RekordboxFeatureTest, KeepsHotCueAtTheStart) {
+    TrackPointer pTrack = Track::newTemporary();
+    pTrack->setAudioProperties(mixxx::audio::ChannelCount(2),
+            mixxx::audio::SampleRate(48000),
+            mixxx::audio::Bitrate(1411),
+            mixxx::Duration::fromSeconds(300));
+    const QList<RekordboxFeature::LocalCue> cues = RekordboxFeature::cuesFromText(
+            QStringLiteral("[[1,-3,-1,\"\",18],[2,0,-1,\"\",18],[3,-5,1500,\"\",18]]"));
+    ASSERT_EQ(3, cues.size());
+    EXPECT_FALSE(cues[0].isLoop());
+    EXPECT_FALSE(cues[1].isLoop());
+    EXPECT_TRUE(cues[2].isLoop());
+    ASSERT_TRUE(RekordboxFeature::setTrackCues(pTrack, 0.0, cues));
+    QMap<int, CuePointer> byIndex;
+    for (const CuePointer& pCue : pTrack->getCuePoints()) {
+        byIndex.insert(pCue->getHotCue(), pCue);
+    }
+    ASSERT_EQ((QList<int>{0, 1, 2}), byIndex.keys());
+    EXPECT_EQ(mixxx::CueType::HotCue, byIndex[0]->getType());
+    EXPECT_EQ(mixxx::CueType::HotCue, byIndex[1]->getType());
+    EXPECT_EQ(mixxx::CueType::Loop, byIndex[2]->getType());
+    EXPECT_GT(byIndex[2]->getLengthFrames(), 0.0);
+}
+
+// The ones stored like that before are read as hot cues.
+TEST_F(RekordboxFeatureTest, ReadsStoredLoopWithoutLengthAsHotCue) {
+    QSqlQuery query(dbConnection());
+    // (The test database is empty.)
+    ASSERT_TRUE(query.exec(QStringLiteral(
+            "CREATE TABLE cues (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER, "
+            "type INTEGER, position INTEGER, length INTEGER, hotcue INTEGER, label TEXT, "
+            "color INTEGER)")))
+            << query.lastError().text().toStdString();
+    ASSERT_TRUE(query.exec(QStringLiteral(
+            "INSERT INTO cues (track_id, type, position, length, hotcue, label, color) "
+            "VALUES (4711, 4, 96, 0, 0, '', 2679316)")))
+            << query.lastError().text().toStdString();
+    CueDAO dao;
+    dao.initialize(dbConnection());
+    const QList<CuePointer> cues = dao.getCuesForTrack(TrackId(QVariant(4711)));
+    ASSERT_EQ(1, cues.size());
+    EXPECT_EQ(mixxx::CueType::HotCue, cues[0]->getType());
+    EXPECT_EQ(0, cues[0]->getHotCue());
+    EXPECT_EQ(48.0, cues[0]->getPosition().value());
 }
 
 TEST_F(RekordboxFeatureTest, MissingAnalysisFile) {

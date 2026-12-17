@@ -183,7 +183,7 @@ Database::Cue cueOfRow(const QJsonObject& row) {
     const qint64 outMs = number(row, "OutMsec");
     Database::Cue cue;
     cue.positionMs = static_cast<double>(inMs);
-    cue.lengthMs = outMs > inMs ? static_cast<double>(outMs - inMs) : 0.0;
+    cue.lengthMs = outMs > 0 && outMs > inMs ? static_cast<double>(outMs - inMs) : 0.0;
     cue.name = text(row, "Comment");
     // The colour of rekordbox (its code; 0: none).
     cue.color = RekordboxFeature::hotCueColorOfCode(static_cast<int>(number(row, "ColorTableIndex")));

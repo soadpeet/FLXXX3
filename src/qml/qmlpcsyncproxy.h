@@ -48,6 +48,8 @@ class QmlPcSyncProxy : public QObject {
     Q_PROPERTY(bool serverAvailable READ serverAvailable CONSTANT)
     Q_PROPERTY(bool serverEnabled READ serverEnabled WRITE setServerEnabled NOTIFY serverChanged)
     Q_PROPERTY(bool serverRunning READ serverRunning NOTIFY serverChanged)
+    /// Computer: a deck plays in the DJ mode, the library is not read again meanwhile.
+    Q_PROPERTY(bool onAir MEMBER m_onAir NOTIFY onAirChanged FINAL)
     Q_PROPERTY(QString serverError READ serverError NOTIFY serverChanged)
     Q_PROPERTY(QStringList addresses READ addresses NOTIFY serverChanged)
     Q_PROPERTY(QString pairingCode READ pairingCode NOTIFY serverChanged)
@@ -363,6 +365,7 @@ class QmlPcSyncProxy : public QObject {
     void listCuesChanged(const QString& url);
     void serverChanged();
     void clientChanged();
+    void onAirChanged();
     void libraryChanged();
     void changesChanged();
     /// Files were moved by moveFiles: old url -> new url.
@@ -529,6 +532,8 @@ class QmlPcSyncProxy : public QObject {
 
     // client
     QNetworkAccessManager* m_pNetwork = nullptr;
+    bool m_onAir = false;
+    void askForComputers();
     QUdpSocket* m_pSearch = nullptr;
     QTimer* m_pSearchTimer = nullptr;
     QString m_host;

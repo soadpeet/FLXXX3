@@ -154,7 +154,9 @@ bool createLibraryTable(QSqlDatabase& database, const QString& tableName) {
             "    year INTEGER,"
             "    genre TEXT,"
             "    tracknumber TEXT,"
-            "    location TEXT UNIQUE,"
+            // Not unique: on a stick two entries can share a file or an analysis file, and
+            // tracks that were not analysed have none. Those were missing in the playlists.
+            "    location TEXT,"
             "    comment TEXT,"
             "    duration INTEGER,"
             "    bitrate TEXT,"
@@ -163,7 +165,7 @@ bool createLibraryTable(QSqlDatabase& database, const QString& tableName) {
             "    key_id INTEGER,"
             "    filetype TEXT,"
             "    rating INTEGER,"
-            "    analyze_path TEXT UNIQUE,"
+            "    analyze_path TEXT,"
             "    device TEXT,"
             "    color INTEGER"
             ");");
@@ -171,6 +173,20 @@ bool createLibraryTable(QSqlDatabase& database, const QString& tableName) {
     if (!query.exec()) {
         LOG_FAILED_QUERY(query);
         return false;
+    }
+    // A track of a stick is there once by its Rekordbox id, a file of a music folder (no
+    // analyze_path) once by its location.
+    for (const QString& index : {
+                 QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS ") + tableName +
+                         QStringLiteral("_stick ON ") + tableName +
+                         QStringLiteral(" (device, rb_id) WHERE analyze_path IS NOT NULL"),
+                 QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS ") + tableName +
+                         QStringLiteral("_folder ON ") + tableName +
+                         QStringLiteral(" (location) WHERE analyze_path IS NULL")}) {
+        if (!query.exec(index)) {
+            LOG_FAILED_QUERY(query);
+            return false;
+        }
     }
 
     return true;
@@ -854,6 +870,9 @@ void buildPlaylistTree(
 
                 if (finderQuery.next()) {
                     trackID = finderQuery.value(finderQuery.record().indexOf("id")).toInt();
+                } else {
+                    qWarning() << "Rekordbox: entry" << trackIndex << "of the playlist"
+                               << currentPath << "is missing, track" << rbTrackID;
                 }
 
                 queryInsertIntoPlaylistTracks.bindValue(":playlist_id", playlistID);
@@ -1018,6 +1037,13 @@ void setHotCue(TrackPointer track,
     }
 
     mixxx::CueType type = mixxx::CueType::HotCue;
+#ifdef FLXXX3
+    // A loop without a length (start and end moved to the start of the file) would not
+    // survive the database.
+    if (endPosition.isValid() && endPosition <= startPosition) {
+        endPosition = mixxx::audio::kInvalidFramePos;
+    }
+#endif
     if (endPosition.isValid()) {
         type = mixxx::CueType::Loop;
     }
@@ -1354,7 +1380,8 @@ void readAnalyze(TrackPointer track,
         bool ignoreCues,
         const QString& anlzPath,
         const RekordboxWaveformColumns& threeBand = RekordboxWaveformColumns()) {
-    if (!QFile(anlzPath).exists()) {
+    // (A track that was not analysed has only the path of the stick here.)
+    if (!QFileInfo(anlzPath).isFile()) {
         return;
     }
 
@@ -2553,8 +2580,8 @@ bool sameLocalCues(QList<RekordboxFeature::LocalCue> a, QList<RekordboxFeature::
     for (int i = 0; i < a.size(); ++i) {
         const auto& x = a.at(i);
         const auto& y = b.at(i);
-        const bool loopX = x.outMs > x.inMs;
-        const bool loopY = y.outMs > y.inMs;
+        const bool loopX = x.isLoop();
+        const bool loopY = y.isLoop();
         if (x.kind != y.kind || std::abs(x.inMs - y.inMs) > 2 || loopX != loopY ||
                 (loopX && std::abs(x.outMs - y.outMs) > 2) || x.comment != y.comment ||
                 (x.kind != 0 && x.colorCode != y.colorCode)) {
@@ -2590,7 +2617,7 @@ bool putLocalCues(const TrackPointer& pTrack,
         }
         setHotCue(pTrack,
                 positionOf(cue.inMs),
-                cue.outMs > cue.inMs ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
+                cue.isLoop() ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
                 index,
                 cue.comment,
                 cue.colorCode > 0 ? mixxx::RgbColor::optional_t(mixxx::RgbColor(
@@ -2608,7 +2635,7 @@ bool putLocalCues(const TrackPointer& pTrack,
         }
         setHotCue(pTrack,
                 positionOf(cue.inMs),
-                cue.outMs > cue.inMs ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
+                cue.isLoop() ? positionOf(cue.outMs) : mixxx::audio::kInvalidFramePos,
                 memoryIndex++,
                 cue.comment,
                 mixxx::RgbColor::optional_t(mixxx::RgbColor(0xe03030)));
@@ -2804,7 +2831,7 @@ QString RekordboxFeature::cuesToText(QList<LocalCue> cues) {
     for (const LocalCue& cue : std::as_const(cues)) {
         list.append(QJsonArray{cue.kind,
                 cue.inMs,
-                cue.outMs > cue.inMs ? cue.outMs : -1,
+                cue.isLoop() ? cue.outMs : -1,
                 cue.comment,
                 cue.kind == 0 ? 0 : cue.colorCode});
     }
@@ -3559,8 +3586,8 @@ QList<RekordboxFeature::LocalCue> RekordboxFeature::trackCues(const TrackPointer
     for (LocalCue& cue : cues) {
         for (qsizetype i = 0; i < left.size(); ++i) {
             const LocalCue& other = left.at(i);
-            const bool loop = cue.outMs > cue.inMs;
-            if (other.kind == cue.kind && loop == (other.outMs > other.inMs) &&
+            const bool loop = cue.isLoop();
+            if (other.kind == cue.kind && loop == other.isLoop() &&
                     isNear(other.inMs, cue.inMs) && (!loop || isNear(other.outMs, cue.outMs))) {
                 cue.inMs = other.inMs;
                 cue.outMs = other.outMs;

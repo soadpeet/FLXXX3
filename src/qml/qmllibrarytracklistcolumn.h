@@ -16,13 +16,13 @@ namespace qml {
 
 class QmlLibraryTrackListColumn : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QString label MEMBER m_label FINAL)
-    Q_PROPERTY(int fillSpan MEMBER m_fillSpan FINAL)
-    Q_PROPERTY(int columnIdx MEMBER m_columnIdx FINAL)
-    Q_PROPERTY(double preferredWidth MEMBER m_preferredWidth FINAL)
-    Q_PROPERTY(double autoHideWidth MEMBER m_autoHideWidth FINAL)
+    Q_PROPERTY(QString label MEMBER m_label NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(int fillSpan MEMBER m_fillSpan NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(int columnIdx MEMBER m_columnIdx NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(double preferredWidth MEMBER m_preferredWidth NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(double autoHideWidth MEMBER m_autoHideWidth NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QQmlComponent* delegate READ delegate WRITE setDelegate FINAL)
-    Q_PROPERTY(Role role MEMBER m_role FINAL)
+    Q_PROPERTY(Role role MEMBER m_role NOTIFY definitionChanged FINAL)
     QML_NAMED_ELEMENT(TrackListColumn)
   public:
     enum class SQLColumns {
@@ -81,6 +81,10 @@ class QmlLibraryTrackListColumn : public QObject {
     void setDelegate(QQmlComponent* delegate) {
         m_pDelegate = qml_owned_ptr(delegate);
     }
+
+  signals:
+    // Without it every cell of the list wrote warnings to the log.
+    void definitionChanged();
 
   private:
     QString m_label;

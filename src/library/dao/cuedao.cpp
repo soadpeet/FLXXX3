@@ -51,9 +51,14 @@ CuePointer cueFromRow(const QSqlRecord& row) {
         return CuePointer();
     }
     if (type == mixxx::CueType::Loop && lengthFrames == 0.0) {
+#ifdef FLXXX3
+        // Hot cues at the very start were stored like this by mistake: they are cues.
+        type = mixxx::CueType::HotCue;
+#else
         // These entries are likely added via issue #11283
         qWarning() << "Discard loop cue" << hotcue << "found in database with length of 0";
         return CuePointer();
+#endif
     }
     if (type == mixxx::CueType::HotCue &&
             position == mixxx::audio::FramePos(0) &&

@@ -500,9 +500,9 @@ Rectangle {
             Column {
                 spacing: 3
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "HEADPHONES" }
+                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: headSplit.value > 0 ? "HEADPHONES: 1 EAR CUE, 1 MASTER" : "HEADPHONES" }
                 DJ.Segmented {
-                    // MONO SPLIT: master on the left ear, cue on the right.
+                    // MONO SPLIT: the cue on one ear, the master on the other (see enginemixer.cpp).
                     currentIndex: headSplit.value > 0 ? 0 : 1
                     fontSize: root.u * 0.8
                     height: root.u * 2.5

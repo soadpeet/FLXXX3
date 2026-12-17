@@ -178,9 +178,17 @@ PioneerDDJFLX10._OUTPUT_LEDS = [
     {key: "keylock",        note: 0x4A},
     {key: "pfl",            note: 0x54},
     {key: "reverse",        note: 0x15},
-    {key: "sync_enabled",   note: 0x58},
     {key: "slip_enabled",   note: 0x40}
 ];
+// FLXXX3: BEAT SYNC is lit while the user has it on, not when the engine only needs it for the
+// MASTER of a following deck (sync_helper, see MainWindow.qml).
+PioneerDDJFLX10.userSync = function(deck) {
+    return engine.getValue("[Channel" + deck + "]", "sync_enabled") > 0 &&
+        !(engine.getValue("[AndroidDJ]", "sync_helper" + deck) > 0);
+};
+PioneerDDJFLX10.updateSyncLed = function(deck) {
+    midi.sendShortMsg(0x90 + deck - 1, 0x58, PioneerDDJFLX10.userSync(deck) ? 0x7F : 0x00);
+};
 PioneerDDJFLX10._refreshOutputLeds = function() {
     for (var deck = 1; deck <= PioneerDDJFLX10.numDecks; deck++) {
         var status = 0x90 + (deck - 1);
@@ -190,6 +198,7 @@ PioneerDDJFLX10._refreshOutputLeds = function() {
             midi.sendShortMsg(status, led.note,
                 engine.getValue(group, led.key) > 0.5 ? 0x7F : 0x00);
         }
+        PioneerDDJFLX10.updateSyncLed(deck);
         // Re-render hot-cue pad LEDs (same startup-timing vulnerability).
         if (PioneerDDJFLX10._hotcue && PioneerDDJFLX10._hotcue[deck]) {
             for (var pad = 1; pad <= 8; pad++) {
@@ -220,6 +229,13 @@ PioneerDDJFLX10._refreshOutputLeds = function() {
 PioneerDDJFLX10.init = function(id) {
     PioneerDDJFLX10.numDecks = engine.getValue("[App]", "num_decks") >= 4 ? 4 : 2;
     PioneerDDJFLX10.HID_SCREENS = engine.getValue("[AndroidDJ]", "hid_screens") === 1;
+    for (let deck = 1; deck <= PioneerDDJFLX10.numDecks; deck++) {
+        const render = function() {
+            PioneerDDJFLX10.updateSyncLed(deck);
+        };
+        engine.makeConnection("[Channel" + deck + "]", "sync_enabled", render);
+        engine.makeConnection("[AndroidDJ]", "sync_helper" + deck, render);
+    }
     PioneerDDJFLX10.masterCueOn = false;
     midi.sendShortMsg(0x96, 0x63, 0x00);
     PioneerDDJFLX10.applyHeadMix();
@@ -569,16 +585,18 @@ PioneerDDJFLX10._slipRejoin = function(group) {
 
 // FLXXX3: BEAT SYNC and SLIP toggle (like rekordbox, the button stays lit). Before they were
 // plain controls: the button set the control while pressed and cleared it on release, so a
-// short tap did nothing. A deck cannot follow itself: the MASTER deck ignores BEAT SYNC.
+// short tap did nothing. A deck cannot follow itself: on the MASTER deck BEAT SYNC can only be
+// switched off.
 PioneerDDJFLX10.syncToggle = function(channel, control, value, status, group) {
     if (value !== 0x7F) {
         return;
     }
     var deck = PioneerDDJFLX10._getDeckFromGroup(group);
-    if (engine.getValue("[AndroidDJ]", "master_deck") === deck) {
+    var on = PioneerDDJFLX10.userSync(deck);
+    if (!on && engine.getValue("[AndroidDJ]", "master_deck") === deck) {
         return;
     }
-    engine.setValue(group, "sync_enabled", engine.getValue(group, "sync_enabled") > 0 ? 0 : 1);
+    engine.setValue(group, "sync_enabled", on ? 0 : 1);
 };
 // FLXXX3: BEAT SYNC held (note 0x78): sync off, like Pioneer players.
 PioneerDDJFLX10.syncLong = function(channel, control, value, status, group) {
@@ -1519,10 +1537,11 @@ PioneerDDJFLX10.rb.state = function(deck) {
     // Tempo, as rekordbox sends it (read from a capture with moves of the tempo fader):
     // b21 = BPM (whole), b22 = tenth << 4, b23 + 256 * b24 = tempo in 1/100 % (signed),
     // b4 high nibble = tempo range (1 = 6 %, 2 = 10 %, 3 = 16 %, 4 = WIDE).
-    var bpm = Math.max(0, engine.getValue(group, "bpm"));
-    var whole = Math.min(255, Math.floor(bpm + 1e-6));
+    // Rounded to one decimal like on the screen of the app (159.98 = 160.0, not 159.9).
+    var tenths = Math.max(0, Math.round(engine.getValue(group, "bpm") * 10));
+    var whole = Math.min(255, Math.floor(tenths / 10));
     p[21] = whole;
-    p[22] = Math.min(9, Math.floor((bpm - whole) * 10 + 1e-6)) << 4;
+    p[22] = (tenths % 10) << 4;
     var hundredths = Math.max(-32768, Math.min(32767, Math.round((rate - 1) * 10000)));
     if (hundredths < 0) {
         hundredths += 65536;

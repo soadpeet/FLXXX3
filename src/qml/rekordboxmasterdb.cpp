@@ -1264,7 +1264,7 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                     return ms * 150 / 1000;
                 };
                 const auto isLoop = [](qint64 inMs, qint64 outMs) {
-                    return outMs > inMs;
+                    return outMs > 0 && outMs > inMs;
                 };
                 bool changedCues = false;
                 for (const QJsonValue& value : change.value(QStringLiteral("cues")).toArray()) {

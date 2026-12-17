@@ -363,6 +363,11 @@ void BaseSqlTableModel::setTable(QString tableName,
     if (sDebug) {
         qDebug() << this << "setTable" << tableName << tableColumns << idColumn;
     }
+#ifdef FLXXX3
+    // The sorting stays, but it names the column with its table: with the name of the list
+    // before the query failed and the old list stayed on the screen.
+    m_tableOrderBy.replace(m_tableName + QLatin1Char('.'), tableName + QLatin1Char('.'));
+#endif
     m_tableName = std::move(tableName);
     m_idColumn = std::move(idColumn);
     m_tableColumns = std::move(tableColumns);

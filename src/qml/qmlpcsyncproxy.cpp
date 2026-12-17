@@ -107,7 +107,7 @@ constexpr int kMaxRequestBytes = 64 * 1024;
 constexpr double kLengthTolerance = 2.0; // seconds
 constexpr int kPingSeconds = 3;           // the connected phone says hello this often
 constexpr int kConnectedSeconds = 10;     // the computer counts a phone as connected so long
-constexpr int kSearchSeconds = 8;         // the phone looks for its computer so long
+constexpr int kSearchSeconds = 15;        // the phone looks for its computer so long
 
 QJsonObject readJsonFile(const QString& path) {
     QFile file(path);
@@ -364,6 +364,8 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         m_pConnectTimer->setSingleShot(true);
         connect(m_pConnectTimer, &QTimer::timeout, this, [this]() {
             if (m_connectState == QLatin1String("searching")) {
+                kLogger.warning() << "Search: the computer did not answer, last address" << m_host
+                                  << ", others found" << m_found.size();
                 setConnectState(QStringLiteral("failed"));
             }
         });
@@ -397,7 +399,7 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
                     for (const RekordboxFeature::LocalCue& cue : cues) {
                         list.append(QJsonArray{cue.kind,
                                 cue.inMs,
-                                cue.outMs > cue.inMs ? cue.outMs : -1,
+                                cue.isLoop() ? cue.outMs : -1,
                                 cue.comment,
                                 cue.colorCode});
                     }
@@ -450,7 +452,7 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         auto* pPollTimer = new QTimer(this);
         pPollTimer->setInterval(10000);
         connect(pPollTimer, &QTimer::timeout, this, [this]() {
-            if (usesMasterDb()) {
+            if (!m_onAir && usesMasterDb()) {
                 loadLocalCollection();
             }
         });
@@ -1114,6 +1116,7 @@ void QmlPcSyncProxy::onDiscoveryDatagram() {
         if (!data.startsWith(kDiscoverAsk)) {
             continue;
         }
+        kLogger.info() << "A phone is looking for this computer:" << sender.toString();
         const QByteArray answer = kDiscoverAnswer + ' ' + QByteArray::number(kTcpPort) + ' ' +
                 computerName().toUtf8();
         m_pDiscovery->writeDatagram(answer, sender, senderPort);
@@ -1548,26 +1551,47 @@ void QmlPcSyncProxy::setStatus(const QString& status, bool busy) {
 }
 
 void QmlPcSyncProxy::discover() {
-    if (!m_pSearch) {
-        m_pSearch = new QUdpSocket(this);
-        connect(m_pSearch, &QUdpSocket::readyRead, this, &QmlPcSyncProxy::onDiscoveryAnswer);
+    if (!m_pSearchTimer) {
         m_pSearchTimer = new QTimer(this);
         m_pSearchTimer->setSingleShot(true);
         connect(m_pSearchTimer, &QTimer::timeout, this, [this]() {
+            if (m_connectState == QLatin1String("searching")) {
+                // Nothing yet: ask again until the search ends (kSearchSeconds).
+                tryHost(m_host, m_port);
+                askForComputers();
+                return;
+            }
             m_searching = false;
             emit clientChanged();
         });
     }
-    if (m_pSearch->state() != QAbstractSocket::BoundState &&
-            !m_pSearch->bind(QHostAddress::AnyIPv4, 0)) {
-        setStatus(QStringLiteral("Search not possible: ") + m_pSearch->errorString(), false);
-        return;
-    }
     m_found.clear();
     m_searching = true;
     emit clientChanged();
-    // To every network of the phone (WLAN and the general broadcast address).
+    askForComputers();
+}
+
+void QmlPcSyncProxy::askForComputers() {
+    // A new socket each time: an old one can belong to a network the phone has left (Android),
+    // nothing is answered on it any more.
+    if (m_pSearch) {
+        m_pSearch->disconnect(this);
+        m_pSearch->deleteLater();
+    }
+    m_pSearch = new QUdpSocket(this);
+    connect(m_pSearch, &QUdpSocket::readyRead, this, &QmlPcSyncProxy::onDiscoveryAnswer);
+    if (!m_pSearch->bind(QHostAddress::AnyIPv4, 0)) {
+        m_searching = false;
+        setStatus(QStringLiteral("Search not possible: ") + m_pSearch->errorString(), false);
+        return;
+    }
+    // To every network of the phone (WLAN and the general broadcast address) and to the
+    // computer at its last address.
     QList<QHostAddress> targets{QHostAddress::Broadcast};
+    const QHostAddress lastHost(m_host);
+    if (!lastHost.isNull()) {
+        targets.append(lastHost);
+    }
     const auto interfaces = QNetworkInterface::allInterfaces();
     for (const QNetworkInterface& interface : interfaces) {
         if (!(interface.flags() & QNetworkInterface::IsUp) ||
@@ -1585,7 +1609,10 @@ void QmlPcSyncProxy::discover() {
     for (int round = 0; round < 3; ++round) {
         QTimer::singleShot(round * 400, this, [this, targets]() {
             for (const QHostAddress& target : targets) {
-                m_pSearch->writeDatagram(kDiscoverAsk, target, kUdpPort);
+                if (m_pSearch->writeDatagram(kDiscoverAsk, target, kUdpPort) < 0) {
+                    kLogger.warning() << "Search: cannot send to" << target.toString()
+                                      << m_pSearch->errorString();
+                }
             }
         });
     }
@@ -2118,6 +2145,10 @@ void QmlPcSyncProxy::connectToPc() {
     }
     ++m_connectAttempt;
     m_pPingTimer->stop();
+    if (m_pNetwork) {
+        // Kept connections can belong to a network that is gone.
+        m_pNetwork->clearConnectionCache();
+    }
     setStatus(QString(), false);
     setConnectState(QStringLiteral("searching"));
     // The last address first (quick), the home network at the same time (new address).
@@ -2620,7 +2651,9 @@ void QmlPcSyncProxy::refreshAnalysis() {
     }
     RekordboxFeature::forgetOwnPreviews();
     m_foldersStamp = -1;
-    loadLocalCollection();
+    if (!m_onAir) { // else once the music stopped (the poll timer sees the stamp)
+        loadLocalCollection();
+    }
 }
 
 // ---- computer: small waveforms in the list ----
@@ -2790,7 +2823,7 @@ QmlTrackProxy* QmlPcSyncProxy::listWave(const QString& url) {
             const int index = cue.kind == 0 ? memory++ : (cue.kind <= 3 ? cue.kind - 1 : cue.kind - 2);
             add(index,
                     cue.inMs / 1000.0,
-                    cue.outMs / 1000.0,
+                    (cue.isLoop() ? cue.outMs : cue.inMs) / 1000.0,
                     mixxx::RgbColor(static_cast<mixxx::RgbColor::code_t>(
                             cue.kind != 0 && color.isValid() ? color.toInt() : 0xff8c00)));
         }

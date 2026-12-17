@@ -195,6 +195,80 @@ Rectangle {
     readonly property int preloadMax: 120
     onModelChanged: preloadRow = 0
 
+    // ---- Every list opens where it was left ----
+    // Name of the list that is shown (playlist, folder, search); "" = not remembered. Set by the
+    // BROWSE screen. listPlaces: name -> { row, offset, url, selected }.
+    property string listKey: ""
+    property var listPlaces: ({})
+    // True from the moment the list is changed or hidden until it is back at its place: the view
+    // jumps to the top in between.
+    property bool placeHeld: true
+    function notePlace() {
+        if (!Mixxx.Product.ui || root.placeHeld || root.listKey === "" || !view.model || view.rows <= 0)
+            return;
+        const step = view.rowHeightProvider(0) + view.rowSpacing;
+        const top = Math.max(0, view.contentY);
+        const selected = view.selectionModel.selectedIndexes;
+        const row = selected.length > 0 ? selected[0].row : -1;
+        root.listPlaces[root.listKey] = {
+            "row": Math.floor(top / step),
+            "offset": top % step,
+            "selected": row,
+            "url": row >= 0 ? String(view.model.getUrl(row)) : ""
+        };
+    }
+    function holdPlace() {
+        if (!Mixxx.Product.ui)
+            return;
+        root.placeHeld = true;
+        placeTimer.restart();
+    }
+    // The order was changed by hand: from the top.
+    function forgetPlace() {
+        delete root.listPlaces[root.listKey];
+        root.holdPlace();
+    }
+    onListKeyChanged: root.holdPlace()
+    Timer {
+        id: placeTimer
+
+        // Once all changes of this moment are done (source, search, sorting).
+        interval: 0
+        onTriggered: {
+            if (!root.visible || !view.model)
+                return;
+            const rows = view.model.rowCount();
+            const place = root.listPlaces[root.listKey];
+            if (place && rows > 0) {
+                let row = place.selected;
+                if (place.url !== "" && (row >= rows || String(view.model.getUrl(row)) !== place.url)) {
+                    row = -1;
+                    for (let r = 0; r < rows && row < 0; ++r) {
+                        if (String(view.model.getUrl(r)) === place.url)
+                            row = r;
+                    }
+                }
+                view.forceLayout();
+                view.positionViewAtRow(Math.min(place.row, rows - 1), TableView.AlignTop, place.offset);
+                if (place.url !== "" && row >= 0)
+                    view.selectionModel.select(view.model.index(row, 0), ItemSelectionModel.Rows | ItemSelectionModel.Select | ItemSelectionModel.Clear | ItemSelectionModel.Current);
+            } else if (rows > 0) {
+                view.forceLayout();
+                view.positionViewAtRow(0, TableView.AlignTop);
+            }
+            root.placeHeld = false;
+        }
+    }
+    Connections {
+        function onModelAboutToBeReset() { root.holdPlace(); }
+        function onModelReset() { root.holdPlace(); }
+        function onRowsAboutToBeRemoved() { root.holdPlace(); }
+        function onRowsInserted() { root.holdPlace(); }
+
+        ignoreUnknownSignals: true
+        target: Mixxx.Product.ui ? root.model : null
+    }
+
     Timer {
         interval: 80
         repeat: true
@@ -1063,7 +1137,10 @@ Rectangle {
 
         // Not further than the first / last row and column (no black area beyond the list).
         boundsBehavior: Flickable.StopAtBounds
-        onContentYChanged: root.lastScrollMs = Date.now()
+        onContentYChanged: {
+            root.lastScrollMs = Date.now();
+            root.notePlace();
+        }
         // Sideways only as far as the columns reach (the width of the content can be stale right
         // after the list was shown in a new width).
         // The real width of all columns: view.contentWidth can still be the one of an earlier,
@@ -1205,6 +1282,7 @@ Rectangle {
             onSelectionChanged: {
                 const selection = this.selectedIndexes;
                 root.selectedRow = selection.length > 0 ? selection[0].row : -1;
+                root.notePlace();
             }
             function moveSelectionVertical(value) {
                 if (value == 0)
@@ -1246,7 +1324,10 @@ Rectangle {
         Keys.onEnterPressed: this.loadSelectedTrackIntoNextAvailableDeck(false)
         Keys.onReturnPressed: this.loadSelectedTrackIntoNextAvailableDeck(false)
         Keys.onUpPressed: this.selectionModel.moveSelectionVertical(-1)
-        onModelChanged: this.updateColumnSize()
+        onModelChanged: {
+            this.updateColumnSize();
+            root.holdPlace();
+        }
         onWidthChanged: {
             // The list is not shown (a track was loaded and it closed, the width went back to
             // the full one): no layout now - it is done when the list is shown again (see

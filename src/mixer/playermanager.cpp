@@ -173,6 +173,12 @@ PlayerManager::PlayerManager(UserSettingsPointer pConfig,
                  JogControl{"beat_fx_pos13", 14.0},
                  JogControl{"beat_fx_pos14", 15.0},
                  JogControl{"controller_activity", 0.0},
+                 // 1: SYNC of the deck is only on because it is the MASTER of another deck
+                 // (the engine wants it on there); the user did not switch it on.
+                 JogControl{"sync_helper1", 0.0},
+                 JogControl{"sync_helper2", 0.0},
+                 JogControl{"sync_helper3", 0.0},
+                 JogControl{"sync_helper4", 0.0},
                  JogControl{"wave_size_low", 1.0},
                  JogControl{"wave_size_mid", 1.0},
                  JogControl{"wave_size_brown", 1.0},

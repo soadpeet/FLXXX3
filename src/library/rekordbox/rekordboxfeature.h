@@ -102,7 +102,12 @@ class RekordboxFeature : public BaseExternalLibraryFeature {
     struct LocalCue {
         int kind = 0; // 0 memory cue, 1-3 hot cue A-C, 5-11 hot cue D-J (as rekordbox)
         int inMs = 0;
-        int outMs = -1; // > inMs: a loop
+        int outMs = -1; // of a loop, else -1
+        // (A cue right at the start can lie a few milliseconds before 0: the -1 of "no end" is
+        // then the larger one, and the cue became a loop without a length, which got lost.)
+        bool isLoop() const {
+            return outMs > 0 && outMs > inMs;
+        }
         QString comment;
         int colorCode = 0; // hot cues: colour of rekordbox (ColorTableIndex), 0 = none
     };

@@ -273,9 +273,11 @@ Rectangle {
     // Runs a search; in BROWSE, SEARCH and PLAYLIST only the chosen source is shown (the stick or
     // the ACTIVE folders of the tablet; the
     // search syntax has no brackets: every OR part gets its own copy of the folder condition).
+    property string searchText: ""
     function runSearch(text) {
         if (!root.tracklist)
             return;
+        root.searchText = String(text);
         const folders = root.library.folderFilter || [];
         if ((root.mode !== "BROWSE" && root.mode !== "SEARCH" && root.mode !== "PLAYLIST")
                 || folders.length === 0) {
@@ -429,8 +431,10 @@ Rectangle {
             root.sortColumn = column;
             root.sortOrder = Qt.AscendingOrder;
         }
-        if (root.tracklist)
+        if (root.tracklist) {
             root.tracklist.sort(root.sortColumn, root.sortOrder);
+            trackList.forgetPlace();
+        }
     }
     function jumpToLetter(letter) {
         if (root.tracksVisible && !(root.mode === "BROWSE" && !root.browseTracks)) {
@@ -615,8 +619,15 @@ Rectangle {
                 }
             }
         }
+        const key = JSON.stringify([root.treeStack.map(e => e.path || e.label), root.library.stickFilter || ""]);
+        const top = key === root.treeShown ? treeView.contentY : 0;
+        root.treeShown = key;
         root.treeItems = items;
+        // The same folder of the tree as before: it stays where it was.
+        treeView.forceLayout();
+        treeView.contentY = Math.max(0, Math.min(top, treeView.contentHeight - treeView.height));
     }
+    property string treeShown: ""
     // The playlist that is shown (path of the tree + name), highlighted in the tree.
     property string treeSelected: ""
     // label: an entry of the tree (DJ mode) or a name.
@@ -1358,6 +1369,8 @@ Rectangle {
             visible: root.treeItems.length === 0
         }
         ListView {
+            id: treeView
+
             anchors.fill: parent
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
@@ -1683,6 +1696,9 @@ Rectangle {
         keyCamelot: root.library.keyCamelot
         listStore: root.store
         matchKeyId: root.library.matchKeyId
+        // The list that is open: it is shown again where it was left.
+        listKey: JSON.stringify([root.openedList && !root.allTracks ? root.openedList.path || root.treeSelected : "",
+            root.library.stickFilter || "", root.library.folderFilter || [], root.searchText])
         model: root.tracklist
         scrollEnabled: root.library.scrollEnabled
         // Several sources in one list: where each track comes from (an open playlist has only one).

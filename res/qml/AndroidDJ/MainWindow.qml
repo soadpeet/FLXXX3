@@ -221,12 +221,38 @@ Item {
     // master is made the leader of the engine while the other deck has SYNC on.
     // PREPARATION with DUAL on the phone: SYNC is on for both decks, the engine chooses the leader.
     readonly property bool prepDual: !!playerLoader.item && playerLoader.item.prepDual
+    // The engine switches SYNC on at its leader and never off again. So it is noted when SYNC is
+    // only on for that (sync_helper): it goes off as soon as the deck is not needed as leader,
+    // else the deck stayed in SYNC for good and followed the next MASTER.
+    property bool syncUpdating: false
     function updateSyncLeader() {
+        if (root.syncUpdating)
+            return;
+        root.runSyncLeader();
+        // The engine answers with changes of its own (it chooses a leader): looked at once more.
+        syncAgain.restart();
+    }
+    function runSyncLeader() {
         if (root.prepDual)
             return;
+        root.syncUpdating = true;
+        try {
+            root.applySyncLeader();
+        } finally {
+            root.syncUpdating = false;
+        }
+    }
+    Timer {
+        id: syncAgain
+
+        interval: 60
+        onTriggered: root.runSyncLeader()
+    }
+    function applySyncLeader() {
         const master = root.masterDeck;
         if (master < 1 || master > root.deckCount)
             return;
+        const helpers = [syncHelper1, syncHelper2, syncHelper3, syncHelper4];
         const leaders = [masterLeader1, masterLeader2, masterLeader3, masterLeader4];
         const syncs = [syncEnabled1, syncEnabled2, syncEnabled3, syncEnabled4];
         let otherSync = false;
@@ -235,14 +261,38 @@ Item {
                 continue;
             if (leaders[d - 1].value > 0)
                 leaders[d - 1].value = 0;
-            if (syncs[d - 1].value > 0)
+            if (helpers[d - 1].value > 0) {
+                helpers[d - 1].value = 0;
+                syncs[d - 1].value = 0;
+            } else if (syncs[d - 1].value > 0) {
                 otherSync = true;
+            }
         }
         const masterLeader = leaders[master - 1];
-        if (otherSync && masterLeader.value <= 0)
-            masterLeader.value = 1;
-        else if (!otherSync && masterLeader.value > 0)
-            masterLeader.value = 0;
+        if (otherSync) {
+            if (syncs[master - 1].value <= 0)
+                helpers[master - 1].value = 1;
+            if (syncs[master - 1].value <= 0 || masterLeader.value <= 0)
+                masterLeader.value = 1;
+        } else {
+            if (masterLeader.value > 0)
+                masterLeader.value = 0;
+            if (helpers[master - 1].value > 0) {
+                helpers[master - 1].value = 0;
+                syncs[master - 1].value = 0;
+            }
+        }
+    }
+    Mixxx.ControlProxy { id: syncHelper1; group: "[AndroidDJ]"; key: "sync_helper1" }
+    Mixxx.ControlProxy { id: syncHelper2; group: "[AndroidDJ]"; key: "sync_helper2" }
+    Mixxx.ControlProxy { id: syncHelper3; group: "[AndroidDJ]"; key: "sync_helper3" }
+    Mixxx.ControlProxy { id: syncHelper4; group: "[AndroidDJ]"; key: "sync_helper4" }
+    // While a deck plays in the DJ mode the computer does not read its library again after every
+    // loaded track (the screen stood still for about 0.4 s each time).
+    Binding {
+        property: "onAir"
+        target: Mixxx.PcSync
+        value: !AdvSettings.playerMode && [1, 2, 3, 4].some(d => root.deckPlaying(d))
     }
     onMasterDeckChanged: updateSyncLeader()
     Mixxx.ControlProxy { id: masterLeader1; group: "[Channel1]"; key: "sync_leader" }
@@ -538,9 +588,12 @@ Item {
         if (!lib)
             return;
         if (!root.playerMode) {
-            lib.folderFilter = [];
+            // Only on a change: each one builds the list again.
+            if (!lib.folderFilter || lib.folderFilter.length > 0)
+                lib.folderFilter = [];
             lib.stickFilter = "";
-            lib.sourceGroups = root.sourceGroups;
+            if (JSON.stringify(lib.sourceGroups) !== JSON.stringify(root.sourceGroups))
+                lib.sourceGroups = root.sourceGroups;
             root.activateSource(1);
             return;
         }
