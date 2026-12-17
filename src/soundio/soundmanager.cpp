@@ -612,6 +612,25 @@ SoundDeviceStatus SoundManager::setupFallbackDevices() {
     return status;
 }
 
+void SoundManager::reopenSystemOutput() {
+#ifdef __ANDROID__
+    // (Not while the app starts: it opens the devices itself.)
+    if (m_pControlObjectSoundStatusCO->get() != SOUNDMANAGER_CONNECTED) {
+        return;
+    }
+    const auto outputs = m_config.getOutputs();
+    for (auto it = outputs.cbegin(); it != outputs.cend(); ++it) {
+        if (it.key().name == QLatin1String(SoundManagerConfig::kAndroidSystemOutput)) {
+            qInfo() << "FLXXX3: the output of the system changed, opened again";
+            const bool sleepAfterClosing = false;
+            closeDevices(sleepAfterClosing);
+            setupDevices();
+            return;
+        }
+    }
+#endif
+}
+
 void SoundManager::applyPreferredRoutingAgain() {
 #ifndef __ANDROID__
     // PortAudio knows only the devices of its start: close the devices, restart it and

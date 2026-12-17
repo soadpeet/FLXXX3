@@ -66,6 +66,9 @@ void updateMediaPlayer(const QString& title,
         bool playing);
 void stopMediaPlayer();
 void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler);
+/// Android: the handler is called (on the GUI thread) when Android Auto connects or leaves, the
+/// sound then has to go somewhere else. Elsewhere: nothing.
+void setSystemOutputHandler(std::function<void()> handler);
 
 /// Root of the device's own storage, where own music folders live (the folder picker starts
 /// here), and its name on the SOURCE screen.

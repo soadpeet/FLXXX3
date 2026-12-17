@@ -170,6 +170,8 @@ Item {
         onOwnBpmChanged: if (dual.inUse) masterSoon.restart()
         // The BPM of the track itself (positions in the track do not depend on the tempo).
         readonly property real ownBpm: fileBpm.value
+        // Seconds of the track in one second.
+        readonly property real speed: ownBpm > 0 && bpm > 0 ? bpm / ownBpm : 1
         readonly property bool synced: syncControl.value > 0
         readonly property bool looping: loopEnabled.value > 0
         readonly property real loopBeats: loopSize.value
@@ -507,13 +509,32 @@ Item {
         Finger {
             id: padArea
 
+            // While it plays the jump comes with the touch (see CueCell in PrepDeck); a long
+            // press goes back to where the track was.
+            property bool jumped: false
+            property real beforeSeconds: 0
+            property real beforeTime: 0
+
             enabled: pad.side.loaded
+            onDown: {
+                padArea.jumped = cue.isSet && pad.side.playing;
+                if (!padArea.jumped)
+                    return;
+                padArea.beforeSeconds = pad.side.seconds;
+                padArea.beforeTime = Date.now();
+                cue.activate = 1;
+                cue.activate = 0;
+            }
             onTapped: {
+                if (padArea.jumped)
+                    return;
                 pad.askColour = !cue.isSet;
                 cue.activate = 1;
                 cue.activate = 0;
             }
             onHeld: {
+                if (padArea.jumped)
+                    pad.side.goTo(padArea.beforeSeconds + (Date.now() - padArea.beforeTime) / 1000 * pad.side.speed);
                 if (cue.isSet)
                     dual.prep.openCue(pad.side.group, pad, pad.index);
             }

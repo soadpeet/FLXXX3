@@ -564,10 +564,11 @@ Item {
             id: backTimer
 
             interval: 50
-            onTriggered: {
-                const passed = cell.beforePlaying && durationControl.value > 0 ? (Date.now() - cell.beforeTime) / 1000 / durationControl.value : 0;
-                positionControl.value = cell.beforePosition + passed;
-            }
+            onTriggered: cell.jumpBack()
+        }
+        function jumpBack() {
+            const passed = cell.beforePlaying && durationControl.value > 0 ? (Date.now() - cell.beforeTime) / 1000 / durationControl.value : 0;
+            positionControl.value = cell.beforePosition + passed;
         }
         z: dragging ? 5 : 0
 
@@ -661,9 +662,13 @@ Item {
             anchors.fill: parent
             enabled: deck.loadedOf(cell.cellGroup)
             hoverEnabled: !deck.phone
-            // Phone: a tap sets / jumps, a long press opens colour, name and DELETE.
+            // Phone: a tap sets / jumps, a long press opens colour, name and DELETE. While it
+            // plays the jump comes with the touch, not when the finger leaves: QUANTIZE takes the
+            // nearest beat, and the length of the tap was enough to make it the next one. A long
+            // press goes back to where the track was.
+            property bool jumped: false
             onClicked: {
-                if (!deck.phone)
+                if (!deck.phone || jumped)
                     return;
                 deck.chooseDeck(cell.cellGroup);
                 cell.askColour = !cue.isSet;
@@ -673,12 +678,24 @@ Item {
             onPressAndHold: {
                 if (!deck.phone || !cue.isSet)
                     return;
+                if (jumped)
+                    cell.jumpBack();
                 deck.chooseDeck(cell.cellGroup);
                 colorPopup.openFor(cell, cell.index);
             }
             onPressed: mouse => {
-                if (deck.phone)
+                jumped = false;
+                if (deck.phone) {
+                    if (!cue.isSet || playControl.value <= 0 || !cell.ownDeck)
+                        return;
+                    jumped = true;
+                    cell.beforePosition = positionControl.value;
+                    cell.beforeTime = Date.now();
+                    cell.beforePlaying = true;
+                    cue.activate = 1;
+                    cue.activate = 0;
                     return;
+                }
                 deck.chooseDeck(cell.cellGroup);
                 if (mouse.button === Qt.LeftButton) {
                     cell.dragStart(mouse.x, mouse.y);

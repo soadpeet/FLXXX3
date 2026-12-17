@@ -43,6 +43,7 @@
 #include "mixer/playerinfo.h"
 #include "mixer/playermanager.h"
 #include "moc_coreservices.cpp"
+#include "platform/platformservices.h"
 #include "preferences/dialog/dlgpreferences.h"
 #include "preferences/settingsmanager.h"
 #ifdef __MODPLUG__
@@ -550,6 +551,14 @@ void CoreServices::initialize() {
     // Although m_pSoundManager is created here, m_pSoundManager->setupDevices()
     // needs to be called after m_pPlayerManager registers sound IO for each EngineChannel.
     m_pSoundManager = std::make_shared<SoundManager>(pConfig, m_pEngine.get());
+#ifdef FLXXX3
+    mixxx::platform::setSystemOutputHandler(
+            [pSoundManager = std::weak_ptr<SoundManager>(m_pSoundManager)]() {
+                if (const auto pManager = pSoundManager.lock()) {
+                    pManager->reopenSystemOutput();
+                }
+            });
+#endif
     m_pEngine->registerNonEngineChannelSoundIO(gsl::make_not_null(m_pSoundManager.get()));
 
     m_pRecordingManager = std::make_shared<RecordingManager>(pConfig, m_pEngine.get());

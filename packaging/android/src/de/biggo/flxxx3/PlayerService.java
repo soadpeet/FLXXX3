@@ -12,13 +12,17 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -91,6 +95,97 @@ public class PlayerService extends Service {
 
     // Headphones gone: pause, do not go on loud through the speaker.
     private static BroadcastReceiver sNoisy;
+
+    // ---- Android Auto ----
+    // The fast output is wired to the speaker of the phone and does not follow when the sound
+    // of the system moves to the car: it is opened again ("output" -> SoundManager). Twice, the
+    // car takes a few seconds until it takes the sound. Bluetooth and headphones move by
+    // themselves.
+    private static boolean sWatching = false;
+    private static final Handler sHandler = new Handler(Looper.getMainLooper());
+    private static final Runnable sReopen = new Runnable() {
+        @Override
+        public void run() {
+            send("output", 0);
+        }
+    };
+    private static final Runnable sReopenLater = new Runnable() {
+        @Override
+        public void run() {
+            send("output", 0);
+        }
+    };
+
+    private static void outputChanged(String why) {
+        Log.i("FLXXX3", "output changed: " + why);
+        sHandler.removeCallbacks(sReopen);
+        sHandler.removeCallbacks(sReopenLater);
+        sHandler.postDelayed(sReopen, 800);
+        sHandler.postDelayed(sReopenLater, 4000);
+    }
+
+    private static boolean isCar(AudioDeviceInfo[] devices) {
+        for (AudioDeviceInfo d : devices) {
+            if (d.isSink() && (d.getType() == AudioDeviceInfo.TYPE_BUS
+                    || d.getType() == 25 /* TYPE_REMOTE_SUBMIX, API 31 */)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Called from native code once, at the start.
+    public static void watchOutput() {
+        final MainActivity activity = MainActivity.sInstance;
+        if (activity == null || sWatching) {
+            return;
+        }
+        sWatching = true;
+        final Context context = activity.getApplicationContext();
+        sHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    BroadcastReceiver car = new BroadcastReceiver() {
+                        @Override
+                        public void onReceive(Context c, Intent intent) {
+                            outputChanged("Android Auto");
+                        }
+                    };
+                    IntentFilter filter = new IntentFilter(
+                            "androidx.car.app.connection.action.CAR_CONNECTION_UPDATED");
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        context.registerReceiver(car, filter, Context.RECEIVER_EXPORTED);
+                    } else {
+                        context.registerReceiver(car, filter);
+                    }
+                    context.getSystemService(AudioManager.class).registerAudioDeviceCallback(
+                            new AudioDeviceCallback() {
+                                // The first call lists what is there already.
+                                private boolean mFirst = true;
+
+                                @Override
+                                public void onAudioDevicesAdded(AudioDeviceInfo[] devices) {
+                                    boolean first = mFirst;
+                                    mFirst = false;
+                                    if (!first && isCar(devices)) {
+                                        outputChanged("device added");
+                                    }
+                                }
+
+                                @Override
+                                public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) {
+                                    if (isCar(devices)) {
+                                        outputChanged("device removed");
+                                    }
+                                }
+                            }, sHandler);
+                } catch (Exception e) {
+                    Log.w("FLXXX3", "output not watched: " + e);
+                }
+            }
+        });
+    }
 
     private static void requestFocus(Context context) {
         if (sHasFocus) {

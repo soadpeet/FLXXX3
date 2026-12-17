@@ -95,6 +95,10 @@ class SoundManager : public QObject {
     /// The controller came after the start (desktop): lists the sound devices again and
     /// routes main and headphones to it (applyPreferredRouting()).
     void applyPreferredRoutingAgain();
+    /// Android: the system sends the sound somewhere else now (Android Auto). The fast output
+    /// is wired to the speaker it was opened on and stays there: opened again it goes where
+    /// the system wants it. Does nothing when the sound goes to a controller.
+    void reopenSystemOutput();
     /// Desktop: the configured devices could not be opened. Tries every WASAPI and
     /// DirectSound output, one after the other (not saved: the configured devices are tried
     /// again at the next start). Ok when one of them runs.

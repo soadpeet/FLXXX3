@@ -150,6 +150,10 @@ void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler)
     Q_UNUSED(handler);
 }
 
+void setSystemOutputHandler(std::function<void()> handler) {
+    Q_UNUSED(handler);
+}
+
 void setStartMonitor(int index) {
     Q_UNUSED(index);
 }

@@ -1129,6 +1129,9 @@ Rectangle {
             sourceMenu.close();
         } else if (sortMenu.opened) {
             sortMenu.close();
+        } else if (playlistCompare.opened) {
+            if (!playlistCompare.back())
+                playlistCompare.close();
         } else if (checkMenu.opened || checkDetails.opened || removeDialog.opened || trackMenu.opened || infoDialog.opened) {
             checkMenu.close();
             checkDetails.close();
@@ -1177,9 +1180,26 @@ Rectangle {
         searchField.text = "";
         searchField.forceActiveFocus();
     }
+    function clearSearch() {
+        // (The word being typed is not part of the text yet.)
+        Qt.inputMethod.reset();
+        searchField.clear();
+        searchField.forceActiveFocus();
+        Qt.inputMethod.show();
+    }
+    // A song was chosen or the list is scrolled: the keyboard of the phone goes away, the
+    // search stays.
+    function closeKeyboard() {
+        if (!root.searchOpen || !searchField.activeFocus)
+            return;
+        Qt.inputMethod.commit();
+        searchField.focus = false;
+        Qt.inputMethod.hide();
+    }
     function closeSearch() {
         root.searchOpen = false;
         searchField.focus = false;
+        Qt.inputMethod.hide();
         root.selectTab(root.tab);
     }
     function headerTitle() {
@@ -1195,12 +1215,51 @@ Rectangle {
     }
 
     onVisibleChanged: {
-        if (visible)
+        if (!visible)
+            return;
+        if (root.pcSource)
+            root.listRevision++;
+        else
             Qt.callLater(() => root.selectTab(root.tab));
     }
+    // ---- the lists keep their place when their content is built anew ----
+    // Which list is on the screen.
+    function placeKey() {
+        return [root.tab, root.pcSource, root.pcPlaylist, root.pcValue, root.detail, root.searchOpen ? "?" + root.pcSearch : "",
+            root.sortState, root.pcStack.map(n => n.id || n.name).join("/")].join("\n");
+    }
+    function setRows(view, rows, keep) {
+        const y = view.contentY - view.originY;
+        view.model = rows;
+        if (keep)
+            root.scrollTo(view, y);
+    }
+    // y: from the top of the list.
+    function scrollTo(view, y) {
+        view.forceLayout();
+        const end = Math.max(0, view.contentHeight + view.bottomMargin - view.height);
+        view.contentY = view.originY + Math.max(-view.topMargin, Math.min(y, end));
+    }
     Connections {
+        // A reset puts the list at its top: the same tracks keep their place.
+        property real keptY: 0
+        property string keptKey: ""
+
+        function keyOfRows() {
+            const n = root.tracklist ? root.tracklist.rowCount() : 0;
+            return n === 0 ? "" : [n, root.tracklist.getUrl(0), root.tracklist.getUrl(n - 1)].join("\n");
+        }
         function onLayoutChanged() { root.listRevision++; }
-        function onModelReset() { root.listRevision++; }
+        function onModelAboutToBeReset() {
+            keptKey = trackView.visible ? keyOfRows() : "";
+            keptY = trackView.contentY - trackView.originY;
+        }
+        function onModelReset() {
+            root.listRevision++;
+            const y = keptY;
+            if (keptKey !== "" && keptKey === keyOfRows())
+                Qt.callLater(() => root.scrollTo(trackView, y));
+        }
 
         target: root.tracklist
         ignoreUnknownSignals: true
@@ -1214,16 +1273,7 @@ Rectangle {
     }
     // A new sync or a new search for the files on this device: the PC lists again.
     Connections {
-        // The lists keep their place (a playlist change is written and read back).
-        function onLibraryChanged() {
-            const entryY = entryView.contentY;
-            const trackY = pcTrackView.contentY;
-            root.listRevision++;
-            Qt.callLater(() => {
-                entryView.contentY = Math.max(entryView.originY, Math.min(entryY, entryView.originY + Math.max(0, entryView.contentHeight + entryView.bottomMargin - entryView.height)));
-                pcTrackView.contentY = Math.max(pcTrackView.originY, Math.min(trackY, pcTrackView.originY + Math.max(0, pcTrackView.contentHeight + pcTrackView.bottomMargin - pcTrackView.height)));
-            });
-        }
+        function onLibraryChanged() { root.listRevision++; }
 
         target: Mixxx.PcSync
     }
@@ -1416,12 +1466,14 @@ Rectangle {
     function playRow(row) {
         if (!root.tracklist)
             return;
+        root.closeKeyboard();
         if (root.askBeforeLoad(() => root.playRow(row)))
             return;
         // The song screen opens at once and the track loads first; the queue of the
         // whole list is built right after (it takes a moment with long lists).
         const firstInfo = root.tracklist.rowInfo(row);
         firstInfo.url = String(root.tracklist.getUrl(row));
+        root.startedUrl = firstInfo.url;
         root.setList([{ url: firstInfo.url, info: firstInfo, row: row }], 0);
         // Computer: the track shows in the bar, the library stays.
         if (!root.desktop)
@@ -1431,6 +1483,7 @@ Rectangle {
     }
     // Source PC: the queue is the open list without the tracks that are not on this device.
     function playPc(index) {
+        root.closeKeyboard();
         if (root.askBeforeLoad(() => root.playPc(index)))
             return;
         const list = [];
@@ -1445,6 +1498,7 @@ Rectangle {
         if (start < 0)
             return;
         root.setList(list, start);
+        root.startedUrl = list[start].url;
         // Where the track was started: swiping the song screen down goes back there.
         root.pcOrigin = root.searchOpen ? null : {
             tab: root.tab, stack: root.pcStack, playlist: root.pcPlaylist, value: root.pcValue,
@@ -1455,6 +1509,7 @@ Rectangle {
         root.playIndex(start);
     }
     property var pcOrigin: null
+    property string startedUrl: ""
     // Computer: the song screen is open over the whole library (the library is hidden then,
     // the see-through song screen would show it).
     readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
@@ -1463,7 +1518,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened
-        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened
+        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened
         || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
@@ -1486,6 +1541,7 @@ Rectangle {
     // Back from the song screen: the list the track was started from, at the track.
     function returnToOrigin() {
         const o = root.pcOrigin;
+        let moved = false;
         if (root.pcSource && o && !root.searchOpen) {
             if (root.tab !== o.tab || root.pcStack !== o.stack || root.pcPlaylist !== o.playlist
                     || root.pcValue !== o.value) {
@@ -1495,10 +1551,12 @@ Rectangle {
                 root.pcValue = o.value;
                 root.detail = o.detail;
                 root.listRevision++;
+                moved = true;
             }
         }
         const url = root.current ? root.current.url : "";
-        if (!url)
+        // Still the song that was tapped (or PREPARATION): the list stays where it is.
+        if (!url || (!moved && (root.prep || url === root.startedUrl)))
             return;
         if (root.pcSource || root.historyTab) {
             const i = root.simpleList.findIndex(t => t.url === url);
@@ -1545,10 +1603,11 @@ Rectangle {
         root.setList(list, start);
         root.queueIndex = start;
     }
-    function playIndex(i, noPlay) {
+    // play: also in PREPARATION (it only loads there).
+    function playIndex(i, noPlay, play) {
         if (i < 0 || i >= root.queue.length)
             return;
-        if (root.askBeforeLoad(() => root.playIndex(i, noPlay)))
+        if (root.askBeforeLoad(() => root.playIndex(i, noPlay, play)))
             return;
         const entry = root.queue[i];
         if (!root.prep)
@@ -1564,7 +1623,7 @@ Rectangle {
         // it is then there at once.
         prepareNext.restart();
         playProxy.value = 0;
-        root.deck.loadTrackFromLocationUrl(entry.url, !root.prep && !noPlay);
+        root.deck.loadTrackFromLocationUrl(entry.url, play || (!root.prep && !noPlay));
     }
     // Tracks put in with "Play next" / "Add to queue": they come right after the current one,
     // in this order, also with SHUFFLE, and stay when a track of another list is started.
@@ -1845,7 +1904,10 @@ Rectangle {
             root.checkKind = kind;
         if (root.searchOpen)
             root.closeSearch();
+        // The list must not open below the settings or (phone) the deck.
+        settingsDialog.close();
         root.nowPlayingOpen = false;
+        root.prepDeckShown = false;
         root.refreshCheck();
         root.selectTab("check");
     }
@@ -2117,17 +2179,17 @@ Rectangle {
         root.reorderList = root.pcTracks.slice();
         root.reorderMoves = [];
         root.reorderMode = true;
-        pcTrackView.forceLayout();
-        pcTrackView.contentY = pcTrackView.originY + top * root.tableRowHeight;
-        pcTrackView.returnToBounds();
+        root.scrollTo(pcTrackView, top * root.tableRowHeight);
     }
     function endReorder() {
         if (!root.reorderMode)
             return;
+        const top = (pcTrackView.contentY - pcTrackView.originY) / root.tableRowHeight;
         root.dragCancel();
         root.reorderMode = false;
         root.reorderList = [];
         root.reorderMoves = [];
+        root.scrollTo(pcTrackView, top * root.tableRowHeight);
     }
     function finishReorder() {
         const id = root.pcPlaylist.slice(3);
@@ -2136,11 +2198,7 @@ Rectangle {
         root.endReorder();
         if (moves.length > 0)
             Mixxx.PcSync.moveTracksInPlaylist(id, moves);
-        Qt.callLater(() => {
-            pcTrackView.forceLayout();
-            pcTrackView.contentY = pcTrackView.originY + top * root.tableRowHeight;
-            pcTrackView.returnToBounds();
-        });
+        Qt.callLater(() => root.scrollTo(pcTrackView, top * root.tableRowHeight));
     }
     function handleBegin(index, label) {
         root.reorderFrom = index;
@@ -2826,26 +2884,31 @@ Rectangle {
                 placeholderTextColor: root.textDim
                 verticalAlignment: TextInput.AlignVCenter
 
-                onTextChanged: {
-                    if (root.searchOpen && root.pcSource) {
-                        root.pcSearch = text;
-                        searchDebounce.restart();
-                        return;
-                    }
-                    if (!root.searchOpen || !root.browse)
-                        return;
-                    root.browse.input = text;
-                    searchDebounce.restart();
-                }
+                // With the word that is being typed: the keyboard of the phone hands it over
+                // (text) only when it is finished.
+                readonly property string typed: preeditText === "" ? text
+                    : text.slice(0, cursorPosition) + preeditText + text.slice(cursorPosition)
+                onTypedChanged: searchDebounce.restart()
+                onAccepted: root.closeKeyboard()
+                Keys.onEscapePressed: root.closeSearch()
             }
             Timer {
                 id: searchDebounce
 
-                interval: 300
+                interval: 120
                 onTriggered: {
-                    if (root.browse && !root.pcSource)
+                    if (!root.searchOpen)
+                        return;
+                    if (root.pcSource) {
+                        if (root.pcSearch === searchField.typed)
+                            return;
+                        root.pcSearch = searchField.typed;
+                        pcTrackView.positionViewAtBeginning();
+                    } else if (root.browse) {
+                        root.browse.input = searchField.typed;
                         root.browse.applySearch();
-                    root.listRevision++;
+                        root.listRevision++;
+                    }
                 }
             }
         }
@@ -2993,11 +3056,13 @@ Rectangle {
                 color: root.textMain
                 height: Math.round(root.u * 2.1)
                 name: root.searchOpen ? "close" : "search"
+                // X: empties the search, it stays open (back arrow, BACK, ESC: closes it).
+                opacity: root.searchOpen && searchField.typed === "" ? 0.3 : 1
                 width: height
 
                 TapHandler {
                     margin: root.u * 0.5
-                    onTapped: root.searchOpen ? root.closeSearch() : root.openSearch()
+                    onTapped: root.searchOpen ? root.clearSearch() : root.openSearch()
                 }
             }
             DJ.PlayerIcon {
@@ -3520,7 +3585,14 @@ Rectangle {
         clip: true
         // Phone: not while a playlist is dragged (it scrolls at the edges then).
         interactive: !root.desktop && !root.treeDrag
-        model: root.entries
+        // The same list keeps its place (see pcTrackView).
+        readonly property var rows: root.entries
+        property string shownKey: ""
+        onRowsChanged: {
+            const key = root.placeKey();
+            root.setRows(entryView, rows, key === shownKey);
+            shownKey = key;
+        }
         visible: !root.showTracks && !root.specialTab
 
         WheelHandler {
@@ -3528,6 +3600,21 @@ Rectangle {
             onWheel: event => root.wheelScroll(entryView, event)
         }
 
+        // Phone: above the playlists.
+        header: Item {
+            height: comparePill.visible ? Math.round(root.u * 3.2) : 0
+            width: ListView.view ? ListView.view.width : 0
+
+            ToolChip {
+                id: comparePill
+
+                text: "Compare playlists …"
+                visible: !root.desktop && root.canCompare && !root.searchOpen
+                x: Math.round(root.u * 1.0)
+                y: Math.round(root.u * 0.4)
+                onClicked: playlistCompare.openFor("")
+            }
+        }
         // Free space below the list: hold / right click for a new playlist or folder at the
         // top level (rekordbox library).
         footer: Item {
@@ -3798,6 +3885,7 @@ Rectangle {
             enabled: root.desktop
             onWheel: event => root.wheelScroll(trackView, event)
         }
+        onMovementStarted: root.closeKeyboard()
         visible: root.showTracks && !root.pcSource && !root.historyTab && !root.specialTab
 
         anchors {
@@ -3822,7 +3910,7 @@ Rectangle {
             readonly property var texts: Mixxx.TrackNotes.revision >= 0 ? root.rowTexts(info, "") : ["", ""]
 
             color: root.desktop ? root.rowColor(isCurrent, rowHover.hovered, index, selected)
-                                : selected ? "#3a2a20" : rowTap.pressed ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+                                : selected ? "#3a2a20" : rowTap.pressed ? "#24242c" : (isCurrent ? "#3a2412" : "transparent")
             height: root.tableRowHeight
             // Phone: the texts are above the waveform.
             readonly property bool strip: root.waveStrip
@@ -3835,6 +3923,14 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
             }
             width: ListView.view.width
+
+            // Phone: the song that is loaded.
+            Rectangle {
+                color: root.accent
+                height: parent.height
+                visible: !root.desktop && trackRow.isCurrent
+                width: Math.max(3, Math.round(root.u * 0.35))
+            }
 
             // Phone: the number of the track.
             Text {
@@ -4265,13 +4361,22 @@ Rectangle {
         cacheBuffer: root.reorderMode || root.reorderId !== "" ? 1000000 : Math.round(root.u * 20)
         clip: true
         interactive: !root.desktop
-        model: root.specialTab ? [] : root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? (root.reorderMode ? root.reorderList : root.pcTracks) : [])
+        // Built anew with every change of the library (also when a track is loaded): the same
+        // list keeps its place.
+        readonly property var rows: root.specialTab ? [] : root.historyTab ? root.historyTracks : (root.showTracks && root.pcSource ? (root.reorderMode ? root.reorderList : root.pcTracks) : [])
+        property string shownKey: ""
+        onRowsChanged: {
+            const key = root.placeKey();
+            root.setRows(pcTrackView, rows, key === shownKey);
+            shownKey = key;
+        }
         visible: !root.specialTab && (root.historyTab || (root.showTracks && root.pcSource))
 
         WheelHandler {
             enabled: root.desktop
             onWheel: event => root.wheelScroll(pcTrackView, event)
         }
+        onMovementStarted: root.closeKeyboard()
 
         anchors {
             bottom: parent.bottom
@@ -4352,7 +4457,7 @@ Rectangle {
                  here ? "" : (modelData.match === "ambiguous" ? "ambiguous" : "not on this device")].filter(t => t !== "").join("  ·  ")) : ["", ""]
 
             color: root.desktop ? root.rowColor(isCurrent, pcHover.hovered && here, index, selected)
-                                : pcHandleArea.pressed ? "#34343e" : selected ? "#3a2a20" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#1a1420" : "transparent")
+                                : pcHandleArea.pressed ? "#34343e" : selected ? "#3a2a20" : pcTap.pressed && here ? "#24242c" : (isCurrent ? "#3a2412" : "transparent")
             height: root.tableRowHeight
             // Phone: the texts are above the waveform.
             readonly property bool strip: root.waveStrip && pcRow.here
@@ -4366,6 +4471,14 @@ Rectangle {
             }
             opacity: here || root.reorderMode ? 1 : 0.38
             width: ListView.view.width
+
+            // Phone: the song that is loaded.
+            Rectangle {
+                color: root.accent
+                height: parent.height
+                visible: !root.desktop && pcRow.isCurrent
+                width: Math.max(3, Math.round(root.u * 0.35))
+            }
 
             // Phone: the number of the track.
             Text {
@@ -4729,7 +4842,7 @@ Rectangle {
             readonly property bool isCurrent: qi === root.queueIndex
             readonly property bool past: false
 
-            color: root.desktop ? root.rowColor(isCurrent, queueHover.hovered, index, false) : (isCurrent ? "#1a1420" : "transparent")
+            color: root.desktop ? root.rowColor(isCurrent, queueHover.hovered, index, false) : (isCurrent ? "#3a2412" : "transparent")
             height: Math.round(root.lu * (root.desktop ? 2.4 : 3.4) * shrink)
             clip: !root.desktop
             // Phone: swiped to the left it goes (the row closes, then it leaves the queue).
@@ -5293,21 +5406,23 @@ Rectangle {
         policy: ScrollBar.AlwaysOn
         position: view.visibleArea.yPosition
         size: view.visibleArea.heightRatio
-        visible: root.desktop && view.visible && size < 0.999
-        width: Math.round(root.u * 0.6)
+        // Phone: only shows where you are (over the edge of the list).
+        interactive: root.desktop
+        visible: view.visible && size < (root.desktop ? 0.999 : 0.8) && (root.desktop || (!root.reorderMode && view.height > root.u * 6))
+        width: Math.round(root.u * (root.desktop ? 0.6 : 0.4))
 
         anchors {
             bottom: view.bottom
             left: view.right
-            leftMargin: Math.round(root.u * 0.1)
+            leftMargin: root.desktop ? Math.round(root.u * 0.1) : -libBar.width - Math.round(root.u * 0.1)
             top: view.top
         }
         background: Rectangle {
-            color: Qt.rgba(1, 1, 1, 0.05)
+            color: Qt.rgba(1, 1, 1, root.desktop ? 0.05 : 0.08)
             radius: width / 2
         }
         contentItem: Rectangle {
-            color: libBar.pressed ? root.accent : (libBar.hovered ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.32))
+            color: libBar.pressed || !root.desktop ? root.accent : (libBar.hovered ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(1, 1, 1, 0.32))
             implicitWidth: Math.round(root.u * 0.6)
             radius: width / 2
         }
@@ -6281,6 +6396,12 @@ Rectangle {
                             root.selectTab(sideSection.modelData.id);
                         }
                     }
+                    SideItem {
+                        icon: "check"
+                        text: "Compare playlists …"
+                        visible: root.sideTree && sideSection.modelData.id === "playlists" && root.sideTreeShown && root.canCompare && !root.searchOpen
+                        onClicked: playlistCompare.openFor("")
+                    }
                     // Computer, rekordbox library: the playlists as a tree right here; a click
                     // shows the songs on the right, a folder opens / closes.
                     Repeater {
@@ -6743,6 +6864,13 @@ Rectangle {
 
         player: root
     }
+    // Which songs are in more than one playlist.
+    DJ.PlaylistCompare {
+        id: playlistCompare
+
+        player: root
+    }
+    readonly property bool canCompare: root.pcSource && root.tab === "playlists" && Mixxx.PcSync.playlistCount > 1
     // Files were moved: the queue finds them at their new place.
     Connections {
         function onFilesMoved(urls) {
@@ -7287,6 +7415,14 @@ Rectangle {
                 onClicked: {
                     playlistActions.close();
                     root.toggleFavourite(playlistActions.entry.id);
+                }
+            }
+            MenuRow {
+                text: "Compare with …"
+                visible: !playlistActions.isFolder
+                onClicked: {
+                    playlistActions.close();
+                    playlistCompare.openFor(playlistActions.entry.id);
                 }
             }
             // New: inside a folder, else right below this playlist (no entry: top level).

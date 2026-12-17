@@ -243,6 +243,7 @@ void moveToBackground() {
 
 namespace {
 std::function<void(const QString&, qint64)> s_mediaCommandHandler;
+std::function<void()> s_systemOutputHandler;
 
 // Called by PlayerService on the Android UI thread: on to the GUI thread.
 void mediaCommand(JNIEnv*, jclass, jstring command, jlong value) {
@@ -251,6 +252,12 @@ void mediaCommand(JNIEnv*, jclass, jstring command, jlong value) {
     QMetaObject::invokeMethod(
             qApp,
             [cmd, ms]() {
+                if (cmd == QLatin1String("output")) {
+                    if (s_systemOutputHandler) {
+                        s_systemOutputHandler();
+                    }
+                    return;
+                }
                 if (s_mediaCommandHandler) {
                     s_mediaCommandHandler(cmd, ms);
                 }
@@ -298,6 +305,12 @@ void stopMediaPlayer() {
 
 void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler) {
     s_mediaCommandHandler = std::move(handler);
+}
+
+void setSystemOutputHandler(std::function<void()> handler) {
+    s_systemOutputHandler = std::move(handler);
+    registerMediaCommand();
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService", "watchOutput", "()V");
 }
 
 void setStartMonitor(int index) {
