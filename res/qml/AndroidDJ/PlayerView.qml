@@ -1338,8 +1338,26 @@ Rectangle {
     }
     Connections {
         function onMediaCommand(command, positionMs) {
+            // Android Auto asks for a list (also in the DJ view: it gets a note).
+            if (command.startsWith("browse\n")) {
+                Mixxx.DeviceStatus.mediaBrowseReply(positionMs, JSON.stringify(root.carBrowse(command.slice(7))));
+                return;
+            }
             if (!root.active)
                 return;
+            if (command.startsWith("playid\n")) {
+                root.carPlay(command.slice(7));
+                return;
+            }
+            if (command === "shuffle" || command === "repeat") {
+                if (!root.prep) {
+                    if (command === "shuffle")
+                        root.shuffle = !root.shuffle;
+                    else
+                        root.repeat = !root.repeat;
+                }
+                return;
+            }
             // DUAL: both decks stop (a call, the headphones pulled out).
             if (root.prepDual && (command === "pause" || (command === "toggle" && prepDeck.anyPlaying)))
                 prepDeck.pauseBoth();
@@ -1364,6 +1382,151 @@ Rectangle {
             mediaUpdate.restart();
         }
         target: durationProxy
+    }
+
+    // ---- Android Auto: the lists of the car (FlxBrowserService.java) ----
+    // Entries: { id, t (title), s (line below), b: opens a list, p: plays }. Ids: "root", "pl"
+    // and "pl/<folder>" (playlists), "list/<playlist>", "all" and "all/<letter>", "queue",
+    // "hist"; tracks "t\n<list>\n<url>", "s\n<list>" (shuffle the list), "q\n<queue index>".
+    function carNote(title, below) {
+        return [{ id: "note", t: title, s: below || "" }];
+    }
+    function carLetter(t) {
+        const c = String(t.artist || t.title || "").trim().charAt(0).toUpperCase();
+        return c >= "A" && c <= "Z" ? c : "#";
+    }
+    function carAll() {
+        return root.pcAll.filter(t => t.url !== "").sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title));
+    }
+    // The playable tracks of a list of the car.
+    function carTracks(list) {
+        if (list.startsWith("list/"))
+            return Mixxx.PcSync.playlistTracks("id:" + list.slice(5)).filter(t => t.url !== "");
+        if (list.startsWith("all/"))
+            return root.carAll().filter(t => root.carLetter(t) === list.slice(4));
+        if (list === "hist")
+            return Mixxx.TrackNotes.history().filter(t => t.url !== "");
+        return [];
+    }
+    function carTrackItems(list) {
+        return root.carTracks(list).map(t => ({ id: "t\n" + list + "\n" + t.url, t: root.fieldOf(t, "title") || t.title || "?", s: String(root.fieldOf(t, "artist") || t.artist || "").trim(), p: true }));
+    }
+    function carBrowse(parent) {
+        if (!root.active)
+            return root.carNote("FLXXX3 shows the DJ view", "switch to PLAYER on the phone");
+        if (root.prep)
+            return root.carNote("FLXXX3 is in PREPARATION", "switch to PLAYER on the phone");
+        const library = root.pcSource;
+        if (parent === "root") {
+            return [
+                { id: "pl", t: "Playlists", s: library ? Mixxx.PcSync.playlistList().filter(l => !l.folder).length + " playlists" : "", b: true },
+                { id: "all", t: "All Tracks", s: library ? root.pcAll.filter(t => t.url !== "").length + " tracks" : "", b: true },
+                { id: "queue", t: "Queue", s: root.queueShown.length > 0 ? root.queueShown.length + " next" : "", b: true },
+                { id: "hist", t: "History", b: true }
+            ];
+        }
+        if (parent === "queue") {
+            if (!root.current)
+                return root.carNote("Nothing in the queue");
+            const out = [{ id: "q\n" + root.queueIndex, t: root.fieldOf(root.current, "title"), s: "now · " + root.fieldOf(root.current, "artist"), p: true }];
+            root.queueShown.forEach((e, i) => out.push({ id: "q\n" + (root.queueStart + i), t: root.fieldOf(e.info, "title") || e.info.title, s: root.fieldOf(e.info, "artist") || e.info.artist || "", p: true }));
+            return out;
+        }
+        if (parent === "hist") {
+            const items = root.carTrackItems("hist");
+            return items.length > 0 ? items : root.carNote("Nothing heard yet");
+        }
+        if (!library)
+            return root.carNote("Choose the library as source", "on the phone (SOURCE)");
+        if (parent === "all") {
+            const counts = {};
+            for (const t of root.carAll())
+                counts[root.carLetter(t)] = (counts[root.carLetter(t)] || 0) + 1;
+            return Object.keys(counts).sort().map(c => ({ id: "all/" + c, t: c, s: counts[c] + " tracks", b: true }));
+        }
+        if (parent.startsWith("all/"))
+            return root.carTrackItems(parent);
+        if (parent === "pl" || parent.startsWith("pl/")) {
+            let nodes = Mixxx.PcSync.playlistTree();
+            if (parent !== "pl") {
+                const find = list => {
+                    for (const n of list) {
+                        if (n.id === parent.slice(3))
+                            return n;
+                        const inside = n.folder ? find(n.children || []) : null;
+                        if (inside)
+                            return inside;
+                    }
+                    return null;
+                };
+                const folder = find(nodes);
+                nodes = folder ? folder.children || [] : [];
+            }
+            return nodes.filter(n => !!n.id).map(n => n.folder
+                ? { id: "pl/" + n.id, t: n.name, s: (n.children || []).length + " entries", b: true }
+                : { id: "list/" + n.id, t: n.name, s: (n.count || 0) + " tracks", b: true });
+        }
+        if (parent.startsWith("list/")) {
+            const items = root.carTrackItems(parent);
+            if (items.length === 0)
+                return root.carNote("No track of this playlist is on the phone");
+            return [{ id: "s\n" + parent, t: "Shuffle", s: items.length + " tracks", p: true }].concat(items);
+        }
+        return [];
+    }
+    function carPlay(id) {
+        if (root.prep)
+            return;
+        const parts = id.split("\n");
+        if (parts[0] === "q") {
+            root.jumpTo(Number(parts[1]));
+            return;
+        }
+        if (parts[0] !== "t" && parts[0] !== "s")
+            return;
+        const tracks = root.carTracks(parts[1]);
+        let start = parts[0] === "t" ? tracks.findIndex(t => t.url === parts.slice(2).join("\n")) : Math.floor(Math.random() * tracks.length);
+        if (start < 0 || tracks.length === 0)
+            return;
+        if (parts[0] === "s")
+            root.shuffle = true;
+        root.setList(tracks.map(t => ({ url: t.url, info: t, row: -1 })), start);
+        root.startedUrl = tracks[start].url;
+        root.pcOrigin = null;
+        root.playIndex(start);
+    }
+    // The car is told when a list changes ("" = all of them).
+    property var carChanged: ({})
+    function carTell(list) {
+        const c = Object.assign({}, root.carChanged);
+        c[list] = true;
+        root.carChanged = c;
+        carTimer.restart();
+    }
+    Timer {
+        id: carTimer
+
+        interval: 500
+        onTriggered: {
+            const lists = root.carChanged[""] ? [""] : Object.keys(root.carChanged);
+            root.carChanged = {};
+            for (const list of lists)
+                Mixxx.DeviceStatus.mediaListsChanged(list);
+        }
+    }
+    onQueueIndexChanged: root.carTell("queue")
+    onPcSourceChanged: root.carTell("")
+    onShuffleChanged: Mixxx.DeviceStatus.setMediaModes(root.shuffle, root.repeat)
+    onRepeatChanged: Mixxx.DeviceStatus.setMediaModes(root.shuffle, root.repeat)
+    Connections {
+        function onHistoryChanged() { root.carTell("hist"); }
+
+        target: Mixxx.TrackNotes
+    }
+    Connections {
+        function onLibraryChanged() { root.carTell(""); }
+
+        target: Mixxx.PcSync
     }
 
     // ---- the player and the DJ view are kept apart ----
@@ -1398,6 +1561,7 @@ Rectangle {
         }
     }
     onActiveChanged: {
+        root.carTell("");
         if (!root.active) {
             Mixxx.DeviceStatus.stopMediaPlayer();
             root.nowPlayingOpen = false;
@@ -1439,6 +1603,7 @@ Rectangle {
     readonly property var queueShown: queueDone || queueIndex < 0 ? [] : queue.slice(queueStart, queueStart + queuedAhead)
     property bool nowPlayingOpen: false
     onPrepChanged: {
+        root.carTell("");
         root.stopPreview();
         root.clearSelection();
         if (root.prep) {
@@ -2458,6 +2623,7 @@ Rectangle {
         root.queueScrollBack(top);
     }
     onQueueChanged: {
+        root.carTell("queue");
         if (root.queueUndo && root.queueUndo.after !== root.queue)
             root.queueUndo = null;
     }
@@ -2651,7 +2817,11 @@ Rectangle {
         if (root.desktop && Window.window && Window.window.setPlayerOpacity)
             Window.window.setPlayerOpacity(root.windowOpacity);
     }
-    Component.onCompleted: applyWindowOpacity()
+    Component.onCompleted: {
+        applyWindowOpacity();
+        root.carTell("");
+        Mixxx.DeviceStatus.setMediaModes(root.shuffle, root.repeat);
+    }
     function saveSettings() {
         Mixxx.Config.setAndroidSetting("player_show_lib", root.showLib.join(","));
         Mixxx.Config.setAndroidSetting("player_show_song", root.showSongOwn.join(","));
@@ -5339,8 +5509,9 @@ Rectangle {
                             root.playCheck(checkRow.modelData);
                     }
                     onSingleTapped: eventPoint => {
-                        // Phone: the box ticks, the rest of the row shows the whole path.
-                        if (!root.desktop && !checkRow.isGroup && !(checkRow.canTick && eventPoint.position.x < checkView.cols.box + root.u * (checkRow.isFile ? 0.9 : 0.4))) {
+                        // Phone: the box ticks, the rest of the row shows the whole path (in
+                        // the duplicates the whole row ticks: the path is on the row already).
+                        if (!root.desktop && !checkRow.isGroup && root.checkKind !== "dupes" && !(checkRow.canTick && eventPoint.position.x < checkView.cols.box + root.u * (checkRow.isFile ? 0.9 : 0.4))) {
                             checkDetails.openFor(checkRow.modelData);
                             return;
                         }

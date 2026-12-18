@@ -56,7 +56,7 @@ Geprüft: alle 103 Bibliotheken der APK gegen die API-29-Systembibliotheken des 
 
 ```bash
 # in WSL
-cd /mnt/x/Dev/FLXXX3
+cd /mnt/c/Dev/FLXXX3
 bash docs/android-port/build-install.sh --no-install     # nur bauen + signieren
 bash docs/android-port/build-install.sh                  # zusätzlich per adb installieren
 ```

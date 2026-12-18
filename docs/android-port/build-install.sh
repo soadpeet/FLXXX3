@@ -13,7 +13,7 @@ set -euo pipefail
 # entsprechen dem bisherigen Verhalten (siehe docs/android-port/build/README.md).
 BASE="${MIXXX_ANDROID_BASE:-$HOME/mixxx-android}"
 BUILD="${BUILD_DIR:-$BASE/build-flxxx3}"
-TOOLS_DIR="${ANDROID_TOOLS_DIR:-/mnt/x/Dev/android-tools}"
+TOOLS_DIR="${ANDROID_TOOLS_DIR:-/mnt/c/Dev/android-tools}"
 if [ -z "${KEYSTORE:-}" ] && [ -f "$TOOLS_DIR/flxxx3-release.jks" ]; then
   KEYSTORE="$TOOLS_DIR/flxxx3-release.jks"
   ALIAS="${KEYSTORE_ALIAS:-flxxx3}"

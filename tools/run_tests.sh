@@ -12,16 +12,16 @@
 #   tools/run_tests.sh <tst_*.qml>   one QML test file
 #
 # The test build (once, then again after changes):
-#   cmd.exe /c "set FLXXX3_BUILD_DIR=X:\Dev\FLXXX3-win\build-test&& set FLXXX3_BUILD_TESTING=ON&&
-#               X:\Dev\FLXXX3\tools\windows\build.bat configure mixxx-test"
+#   cmd.exe /c "set FLXXX3_BUILD_DIR=C:\Dev\FLXXX3-win\build-test&& set FLXXX3_BUILD_TESTING=ON&&
+#               C:\Dev\FLXXX3\tools\windows\build.bat configure mixxx-test"
 # Exit code 0 when all tests pass.
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
-WIN=/mnt/x/Dev/FLXXX3-win
+WIN=/mnt/c/Dev/FLXXX3-win
 RESULT="$WIN/qml-test-results.txt"
 TEST_EXE="$WIN/build-test/mixxx-test.exe"
-DEPS_WIN='X:\Dev\FLXXX3-win\buildenv\mixxx-deps-2.7-x64-windows-1c20f84a\installed\x64-windows'
+DEPS_WIN='C:\Dev\FLXXX3-win\buildenv\mixxx-deps-2.7-x64-windows-1c20f84a\installed\x64-windows'
 
 all=0
 input=""
@@ -32,7 +32,7 @@ case "${1:-}" in
 esac
 
 # cmd.exe needs a Windows folder as working directory.
-cd /mnt/x || exit 1
+cd /mnt/c || exit 1
 
 echo "=== QML tests (tests/flxxx3)"
 rm -f "$RESULT"

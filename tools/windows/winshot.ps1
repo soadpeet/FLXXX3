@@ -2,7 +2,7 @@
 # other windows cover it (PrintWindow with PW_RENDERFULLCONTENT).
 # Usage: powershell -File winshot.ps1 <processName> <outFile.png>
 # AI disclaimer: this file was written autonomously by an AI agent (Claude).
-param([string]$Name = "mixxx", [string]$Out = "X:\Dev\Screenshots\win_1.png")
+param([string]$Name = "mixxx", [string]$Out = "C:\Dev\Screenshots\win_1.png")
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;

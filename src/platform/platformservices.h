@@ -69,6 +69,12 @@ void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler)
 /// Android: the handler is called (on the GUI thread) when Android Auto connects or leaves, the
 /// sound then has to go somewhere else. Elsewhere: nothing.
 void setSystemOutputHandler(std::function<void()> handler);
+/// Android Auto: the entries of a list the car asked for ("browse" command of the handler
+/// above, value = id), as JSON; a list changed ("" = all); SHUFFLE / REPEAT for its buttons.
+/// Elsewhere: nothing.
+void mediaBrowseReply(int id, const QString& json);
+void mediaListsChanged(const QString& parentId);
+void setMediaModes(bool shuffle, bool repeat);
 
 /// Root of the device's own storage, where own music folders live (the folder picker starts
 /// here), and its name on the SOURCE screen.

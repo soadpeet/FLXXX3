@@ -20,6 +20,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -53,6 +54,9 @@ public class PlayerService extends Service {
     private static long sDurationMs = 0;
     private static long sPositionMs = 0;
     private static boolean sPlaying = false;
+    // Android Auto: SHUFFLE and REPEAT of the player (buttons in the car).
+    private static boolean sShuffle = false;
+    private static boolean sRepeat = false;
     // The small player was swiped away: it stays away until music is started again.
     private static boolean sDismissed = false;
     private static boolean sDismissPaused = false; // the pause that goes with it has arrived
@@ -306,15 +310,59 @@ public class PlayerService extends Service {
             sInstance.stopForeground(true);
             sInstance.stopSelf();
         }
+        // Kept (not released): Android Auto (FlxBrowserService) holds on to its token.
         if (sSession != null) {
             sSession.setActive(false);
-            sSession.release();
-            sSession = null;
         }
     }
 
-    private static void ensureSession(Context context) {
+    static MediaSession.Token sessionToken() {
+        return sSession != null ? sSession.getSessionToken() : null;
+    }
+
+    // ---- Android Auto: the lists come from the QML player ----
+    // False: the native side is not there (the app does not run).
+    static boolean browse(int id, String parentId) {
+        try {
+            mediaCommand("browse\n" + parentId, id);
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
+    // Called from native code (any thread).
+    public static void browseReply(final int id, final String json) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                FlxBrowserService.answer(id, json);
+            }
+        });
+    }
+
+    // Called from native code: "" = everything again (the app started, the mode changed).
+    public static void listsChanged(String parentId) {
+        FlxBrowserService.changed(parentId != null ? parentId : "");
+    }
+
+    // Called from native code: SHUFFLE / REPEAT of the player.
+    public static void setModes(final boolean shuffle, final boolean repeat) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                sShuffle = shuffle;
+                sRepeat = repeat;
+                updateSession();
+            }
+        });
+    }
+
+    static void ensureSession(Context context) {
         if (sSession != null) {
+            if (!sSession.isActive() && MainActivity.sInstance != null) {
+                sSession.setActive(true);
+            }
             return;
         }
         sSession = new MediaSession(context, "FLXXX3");
@@ -348,11 +396,29 @@ public class PlayerService extends Service {
             public void onStop() {
                 send("pause", 0);
             }
+
+            @Override
+            public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                send("playid\n" + mediaId, 0);
+            }
+
+            @Override
+            public void onCustomAction(String action, Bundle extras) {
+                if (ACTION_SHUFFLE.equals(action)) {
+                    send("shuffle", 0);
+                } else if (ACTION_REPEAT.equals(action)) {
+                    send("repeat", 0);
+                }
+            }
         });
         // Tapping the small player opens the app.
         sSession.setSessionActivity(openAppIntent(context));
         sSession.setActive(true);
+        updateSession();
     }
+
+    private static final String ACTION_SHUFFLE = "de.biggo.flxxx3.SHUFFLE";
+    private static final String ACTION_REPEAT = "de.biggo.flxxx3.REPEAT";
 
     private static void send(String command, long value) {
         try {
@@ -375,9 +441,16 @@ public class PlayerService extends Service {
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                         | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
                         | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                        | PlaybackState.ACTION_STOP)
-                .setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        | PlaybackState.ACTION_STOP | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)
+                .setState(sTitle.isEmpty() ? PlaybackState.STATE_NONE
+                        : sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
                         sPositionMs, sPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
+                .addCustomAction(new PlaybackState.CustomAction.Builder(ACTION_SHUFFLE,
+                        sShuffle ? "Shuffle off" : "Shuffle on",
+                        sShuffle ? R.drawable.ic_car_shuffle_on : R.drawable.ic_car_shuffle).build())
+                .addCustomAction(new PlaybackState.CustomAction.Builder(ACTION_REPEAT,
+                        sRepeat ? "Repeat off" : "Repeat on",
+                        sRepeat ? R.drawable.ic_car_repeat_on : R.drawable.ic_car_repeat).build())
                 .build());
     }
 

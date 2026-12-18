@@ -125,11 +125,16 @@ class QmlDeviceStatusProxy : public QObject {
             double positionSeconds,
             bool playing);
     Q_INVOKABLE void stopMediaPlayer();
+    // Android Auto, see platform::mediaBrowseReply().
+    Q_INVOKABLE void mediaBrowseReply(int id, const QString& json);
+    Q_INVOKABLE void mediaListsChanged(const QString& parentId);
+    Q_INVOKABLE void setMediaModes(bool shuffle, bool repeat);
 
   signals:
     void changed();
     // A button of the system player: "play", "pause", "toggle", "next", "previous", "seek"
-    // (positionMs).
+    // (positionMs); Android Auto: "browse\n<list>" (positionMs = id of the request),
+    // "playid\n<entry>", "shuffle", "repeat".
     void mediaCommand(const QString& command, double positionMs);
 
   private slots:

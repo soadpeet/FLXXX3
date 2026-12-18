@@ -45,6 +45,7 @@
 #include <QUrl>
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <functional>
 #include <utility>
@@ -2409,6 +2410,26 @@ void QmlPcSyncProxy::match() {
             match.insert(QStringLiteral("match"), how);
             ++m_matched;
         } else if (paths.size() > 1) {
+            // The same song more than once on this device: play the file with the closest
+            // length (then the first by path), the others show up in "Find duplicates".
+            QString best;
+            double bestGap = std::numeric_limits<double>::max();
+            std::sort(paths.begin(), paths.end(), [](const QString& a, const QString& b) {
+                return a.compare(b, Qt::CaseInsensitive) < 0;
+            });
+            for (const QString& path : std::as_const(paths)) {
+                double gap = 0;
+                for (const Local& local : std::as_const(found)) {
+                    if (local.path == path && duration > 0 && local.duration > 0) {
+                        gap = std::abs(local.duration - duration);
+                    }
+                }
+                if (gap < bestGap) {
+                    bestGap = gap;
+                    best = path;
+                }
+            }
+            match.insert(QStringLiteral("url"), QUrl::fromLocalFile(best).toString());
             match.insert(QStringLiteral("match"), QStringLiteral("ambiguous"));
             match.insert(QStringLiteral("candidates"), paths);
             ++m_ambiguous;
@@ -3547,6 +3568,20 @@ QVariantList QmlPcSyncProxy::duplicates() const {
                     track.value(QStringLiteral("title")).toString(),
                     track.value(QStringLiteral("artist")).toString(),
                     !track.value(QStringLiteral("own")).toBool()});
+            // The same song more than once on this device: the other files too.
+            const QStringList candidates = m_matches.value(track.value(QStringLiteral("id")).toString())
+                                                   .value(QStringLiteral("candidates"))
+                                                   .toStringList();
+            for (const QString& other : candidates) {
+                if (other.isEmpty() || seenPaths.contains(other) || !QFileInfo::exists(other)) {
+                    continue;
+                }
+                seenPaths.insert(other);
+                files.append({other,
+                        track.value(QStringLiteral("title")).toString(),
+                        track.value(QStringLiteral("artist")).toString(),
+                        false});
+            }
         }
         for (const QJsonValue& value : std::as_const(m_phoneOnly)) {
             const QJsonObject track = value.toObject();

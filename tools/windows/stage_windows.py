@@ -2,11 +2,11 @@
 # AI disclaimer: this file was written autonomously by an AI agent (Claude).
 """Puts together the folder that the Windows installer of FLXXX3 installs.
 
-Run in WSL after tools/windows/build.bat (the build folder X:\\Dev\\FLXXX3-win\\build):
+Run in WSL after tools/windows/build.bat (the build folder C:\\Dev\\FLXXX3-win\\build):
 
     python3 tools/windows/stage_windows.py
 
-The result is X:\\Dev\\FLXXX3-win\\stage\\FLXXX3 (made new every time):
+The result is C:\\Dev\\FLXXX3-win\\stage\\FLXXX3 (made new every time):
 
     FLXXX3.exe, qt.conf     the program; qt.conf makes Qt find its parts next to it
     *.dll                   only the libraries the program and its plugins load
@@ -31,13 +31,13 @@ import sys
 
 # Defaults: the development computer (WSL). The GitHub workflow (Windows) sets the folders
 # with FLXXX3_SRC, FLXXX3_BUILD_DIR, FLXXX3_STAGE, FLXXX3_DEPS_BIN and VC_REDIST.
-SRC = os.environ.get("FLXXX3_SRC", "/mnt/x/Dev/FLXXX3")
-BUILD = os.environ.get("FLXXX3_BUILD_DIR", "/mnt/x/Dev/FLXXX3-win/build")
-STAGE = os.environ.get("FLXXX3_STAGE", "/mnt/x/Dev/FLXXX3-win/stage/FLXXX3")
+SRC = os.environ.get("FLXXX3_SRC", "/mnt/c/Dev/FLXXX3")
+BUILD = os.environ.get("FLXXX3_BUILD_DIR", "/mnt/c/Dev/FLXXX3-win/build")
+STAGE = os.environ.get("FLXXX3_STAGE", "/mnt/c/Dev/FLXXX3-win/stage/FLXXX3")
 # Libraries the build folder does not have (some QML modules of Qt need them).
 DEPS_BIN = os.environ.get(
     "FLXXX3_DEPS_BIN",
-    "/mnt/x/Dev/FLXXX3-win/buildenv/mixxx-deps-2.7-x64-windows-1c20f84a/installed/x64-windows/bin")
+    "/mnt/c/Dev/FLXXX3-win/buildenv/mixxx-deps-2.7-x64-windows-1c20f84a/installed/x64-windows/bin")
 VC_REDIST = os.environ.get(
     "VC_REDIST", "/mnt/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Redist/MSVC")
 

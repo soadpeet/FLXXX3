@@ -43,6 +43,10 @@ QmlDeviceStatusProxy::QmlDeviceStatusProxy(QObject* parent)
             &QmlDeviceStatusProxy::onVolumeIdsRead);
     m_timer.start(kUpdateIntervalMs);
     update();
+    // At once (Android Auto asks for its lists before anything plays).
+    platform::setMediaCommandHandler([this](const QString& command, qint64 positionMs) {
+        emit mediaCommand(command, static_cast<double>(positionMs));
+    });
 }
 
 QVariantMap QmlDeviceStatusProxy::stickInfo(int slot) const {
@@ -204,6 +208,18 @@ void QmlDeviceStatusProxy::updateMediaPlayer(const QString& title,
             static_cast<qint64>(durationSeconds * 1000),
             static_cast<qint64>(positionSeconds * 1000),
             playing);
+}
+
+void QmlDeviceStatusProxy::mediaBrowseReply(int id, const QString& json) {
+    platform::mediaBrowseReply(id, json);
+}
+
+void QmlDeviceStatusProxy::mediaListsChanged(const QString& parentId) {
+    platform::mediaListsChanged(parentId);
+}
+
+void QmlDeviceStatusProxy::setMediaModes(bool shuffle, bool repeat) {
+    platform::setMediaModes(shuffle, repeat);
 }
 
 void QmlDeviceStatusProxy::stopMediaPlayer() {

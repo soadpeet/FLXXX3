@@ -307,6 +307,29 @@ void setMediaCommandHandler(std::function<void(const QString&, qint64)> handler)
     s_mediaCommandHandler = std::move(handler);
 }
 
+void mediaBrowseReply(int id, const QString& json) {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService",
+            "browseReply",
+            "(ILjava/lang/String;)V",
+            static_cast<jint>(id),
+            QJniObject::fromString(json).object<jstring>());
+}
+
+void mediaListsChanged(const QString& parentId) {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService",
+            "listsChanged",
+            "(Ljava/lang/String;)V",
+            QJniObject::fromString(parentId).object<jstring>());
+}
+
+void setMediaModes(bool shuffle, bool repeat) {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/PlayerService",
+            "setModes",
+            "(ZZ)V",
+            static_cast<jboolean>(shuffle),
+            static_cast<jboolean>(repeat));
+}
+
 void setSystemOutputHandler(std::function<void()> handler) {
     s_systemOutputHandler = std::move(handler);
     registerMediaCommand();

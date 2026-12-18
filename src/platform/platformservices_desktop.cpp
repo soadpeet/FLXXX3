@@ -154,6 +154,20 @@ void setSystemOutputHandler(std::function<void()> handler) {
     Q_UNUSED(handler);
 }
 
+void mediaBrowseReply(int id, const QString& json) {
+    Q_UNUSED(id);
+    Q_UNUSED(json);
+}
+
+void mediaListsChanged(const QString& parentId) {
+    Q_UNUSED(parentId);
+}
+
+void setMediaModes(bool shuffle, bool repeat) {
+    Q_UNUSED(shuffle);
+    Q_UNUSED(repeat);
+}
+
 void setStartMonitor(int index) {
     Q_UNUSED(index);
 }
