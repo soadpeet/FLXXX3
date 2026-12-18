@@ -2858,10 +2858,9 @@ Rectangle {
     function keyTextOf(info) {
         return info ? String(info.keyText || info.key || "") : "";
     }
-    // As shown: a key FLXXX3 is not sure about has a question mark.
+    // As shown (no mark for a key FLXXX3 is not sure about: user wish).
     function keyShownOf(info) {
-        const text = root.keyTextOf(info);
-        return text !== "" && info.keyUnsure ? text + " ?" : text;
+        return root.keyTextOf(info);
     }
     // The two lines of a track in the lists, after the settings.
     function rowTexts(info, extra) {
@@ -6620,7 +6619,7 @@ Rectangle {
             // PREPARATION on the computer: playlists onto a stick for the CDJs.
             SideItem {
                 icon: "usb"
-                text: "Export for CDJ"
+                text: "EXPORT"
                 visible: root.prep && Mixxx.PcSync.serverAvailable
                 onClicked: cdjExport.open()
             }

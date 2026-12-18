@@ -16,6 +16,7 @@
 #undef interface
 #endif
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -55,6 +56,7 @@
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
+#include "waveform/waveformfactory.h"
 #include "mixer/playerinfo.h"
 #include "track/cue.h"
 #include "track/track.h"
@@ -3327,6 +3329,170 @@ QString QmlPcSyncProxy::exportTargetKind(const QString& root) const {
     }
 }
 
+mixxx::flxxx3db::CdjExport::ListContents QmlPcSyncProxy::cdjListContents(
+        mixxx::flxxx3db::Database* pDb) const {
+    using mixxx::flxxx3db::CdjExport;
+    using mixxx::flxxx3db::Database;
+    CdjExport::ListContents contents;
+    // The lists of flxxx3.db that came from rekordbox: the library shows them with the changes
+    // made since (songs added in FLXXX3, also ones only in the music folders).
+    QHash<qint64, QString> rekordboxIds;
+    {
+        QSqlQuery query(pDb->database());
+        if (query.exec(QStringLiteral(
+                    "SELECT playlist_id, source_id FROM playlist_sources WHERE source = 'rekordbox'"))) {
+            while (query.next()) {
+                rekordboxIds.insert(query.value(0).toLongLong(), query.value(1).toString());
+            }
+        }
+    }
+    const QJsonArray tracks = m_library.value(QStringLiteral("tracks")).toArray();
+    QHash<QString, QString> pathOfId;
+    for (const QJsonValue& value : tracks) {
+        const QJsonObject track = value.toObject();
+        pathOfId.insert(track.value(QStringLiteral("id")).toString(),
+                track.value(QStringLiteral("path")).toString());
+    }
+    QSet<qint64> mixxxIds;
+    for (auto it = rekordboxIds.constBegin(); it != rekordboxIds.constEnd(); ++it) {
+        QJsonArray playlists = m_library.value(QStringLiteral("playlists")).toArray();
+        QJsonObject node;
+        editPlaylistNode(playlists, resolvePlaylistId(it.value()), [&](QJsonArray& nodes, int index) {
+            node = nodes.at(index).toObject();
+        });
+        if (node.isEmpty() || node.value(QStringLiteral("folder")).toBool()) {
+            continue;
+        }
+        QStringList ids;
+        collectTracks(node, &ids);
+        QStringList paths;
+        for (const QString& id : std::as_const(ids)) {
+            const QString path = pathOfId.value(id);
+            if (!path.isEmpty()) {
+                paths.append(path);
+            }
+            if (id.startsWith(QLatin1String("fx:"))) {
+                mixxxIds.insert(id.mid(3).toLongLong());
+            }
+        }
+        contents.paths.insert(it.key(), paths);
+    }
+    Library* pMixxxLibrary = QmlLibraryProxy::get();
+    if (!pMixxxLibrary || !pMixxxLibrary->trackCollectionManager() ||
+            !pMixxxLibrary->trackCollectionManager()->internalCollection()) {
+        return contents;
+    }
+    const QSqlDatabase database =
+            pMixxxLibrary->trackCollectionManager()->internalCollection()->database();
+    // The waveforms of FLXXX3 (for songs that rekordbox did not analyse): read by the export.
+    if (s_pConfig) {
+        const QDir analysis(s_pConfig->getSettingsPath() + QStringLiteral("/analysis"));
+        QSqlQuery waveforms(database);
+        waveforms.setForwardOnly(true);
+        waveforms.prepare(QStringLiteral(
+                "SELECT track_locations.location, track_analysis.id FROM track_analysis "
+                "JOIN library ON library.id = track_analysis.track_id "
+                "JOIN track_locations ON track_locations.id = library.location "
+                "WHERE track_analysis.type = 1 AND track_analysis.version = ?"));
+        waveforms.addBindValue(QStringLiteral(WAVEFORM_FLXXX3_VERSION));
+        if (waveforms.exec()) {
+            while (waveforms.next()) {
+                contents.waveformFiles.insert(CdjExport::looseKey(waveforms.value(0).toString()),
+                        analysis.absoluteFilePath(waveforms.value(1).toString()));
+            }
+        }
+    }
+    if (mixxxIds.isEmpty()) {
+        return contents;
+    }
+    // Songs only in the music folders: what Mixxx knows about them (tags, grid, cues).
+    QSqlQuery query(database);
+    query.setForwardOnly(true);
+    if (!query.exec(QStringLiteral(
+                "SELECT library.id, library.title, library.artist, library.album, library.genre, "
+                "library.composer, library.year, library.bpm, library.key, library.duration, "
+                "library.rating, library.comment, library.color, library.bitrate, "
+                "library.samplerate, library.datetime_added, library.timesplayed, library.beats, "
+                "library.beats_version, track_locations.location FROM library JOIN "
+                "track_locations ON library.location = track_locations.id"))) {
+        return contents;
+    }
+    while (query.next()) {
+        const qint64 id = query.value(0).toLongLong();
+        if (!mixxxIds.contains(id)) {
+            continue;
+        }
+        CdjExport::LooseTrack loose;
+        loose.path = QDir::toNativeSeparators(query.value(19).toString());
+        Database::Track& t = loose.track;
+        t.uuid = QStringLiteral("file-") +
+                QString::fromLatin1(QCryptographicHash::hash(
+                        CdjExport::looseKey(loose.path).toUtf8(), QCryptographicHash::Md5)
+                                .toHex());
+        t.title = query.value(1).toString();
+        if (t.title.isEmpty()) {
+            t.title = QFileInfo(loose.path).completeBaseName();
+        }
+        t.artist = query.value(2).toString();
+        t.album = query.value(3).toString();
+        t.genre = query.value(4).toString();
+        t.composer = query.value(5).toString();
+        t.year = query.value(6).toString().left(4).toInt();
+        t.bpm = query.value(7).toDouble();
+        {
+            const QString text = query.value(8).toString();
+            const auto key = KeyUtils::guessKeyFromText(text);
+            t.keyText = key == mixxx::track::io::key::INVALID
+                    ? text
+                    : KeyUtils::keyToString(key, KeyUtils::KeyNotation::Lancelot);
+        }
+        t.durationMs = static_cast<qint64>(std::llround(query.value(9).toDouble() * 1000));
+        t.rating = std::clamp(query.value(10).toInt(), 0, 5);
+        t.comment = query.value(11).toString();
+        if (!query.value(12).isNull()) {
+            t.color = query.value(12).toInt();
+        }
+        t.bitrate = query.value(13).toInt();
+        t.sampleRate = query.value(14).toInt();
+        t.dateAdded = query.value(15).toString().left(10);
+        t.playCount = query.value(16).toInt();
+        loose.grid = query.value(17).toByteArray();
+        loose.gridVersion = query.value(18).toString();
+        // Cues of Mixxx: positions in samples (two channels). Hot cues 0..7 = A..H, from 16 on
+        // the memory cues of FLXXX3.
+        QSqlQuery cues(database);
+        cues.prepare(QStringLiteral(
+                "SELECT type, position, length, hotcue, label, color FROM cues WHERE track_id = ?"));
+        cues.addBindValue(id);
+        const double samplesPerMs = t.sampleRate > 0 ? t.sampleRate * 2 / 1000.0 : 0.0;
+        if (samplesPerMs > 0 && cues.exec()) {
+            while (cues.next()) {
+                const int type = cues.value(0).toInt();
+                const int hot = cues.value(3).toInt();
+                if ((type != 1 && type != 4) || hot < 0) {
+                    continue; // main cue, intro, outro, ...
+                }
+                Database::Cue cue;
+                cue.positionMs = cues.value(1).toDouble() / samplesPerMs;
+                cue.lengthMs = type == 4 ? cues.value(2).toDouble() / samplesPerMs : 0.0;
+                cue.name = cues.value(4).toString();
+                if (!cues.value(5).isNull()) {
+                    cue.color = cues.value(5).toInt();
+                }
+                if (hot < 8) {
+                    cue.kind = Database::Cue::Kind::Hot;
+                    cue.slot = hot;
+                } else {
+                    cue.kind = cue.lengthMs > 0 ? Database::Cue::Kind::Loop : Database::Cue::Kind::Memory;
+                }
+                loose.cues.append(cue);
+            }
+        }
+        contents.loose.insert(CdjExport::looseKey(loose.path), loose);
+    }
+    return contents;
+}
+
 QVariantList QmlPcSyncProxy::exportPlaylists() const {
     QVariantList out;
     if (!s_pConfig) {
@@ -3337,6 +3503,7 @@ QVariantList QmlPcSyncProxy::exportPlaylists() const {
         return out;
     }
     const auto all = db.playlists();
+    const auto contents = cdjListContents(&db);
     QHash<qint64, QList<mixxx::flxxx3db::Database::Playlist>> children;
     for (const auto& p : all) {
         children[p.parentId].append(p);
@@ -3357,7 +3524,10 @@ QVariantList QmlPcSyncProxy::exportPlaylists() const {
             entry.insert(QStringLiteral("depth"), depth);
             entry.insert(QStringLiteral("folder"), p.folder);
             entry.insert(QStringLiteral("parent"), p.parentId);
-            entry.insert(QStringLiteral("count"), p.folder ? 0 : db.playlistTracks(p.id).size());
+            entry.insert(QStringLiteral("count"),
+                    p.folder                          ? 0
+                            : contents.paths.contains(p.id) ? contents.paths.value(p.id).size()
+                                                            : db.playlistTracks(p.id).size());
             out.append(entry);
             if (p.folder) {
                 add(p.id, depth + 1);
@@ -3377,6 +3547,14 @@ void QmlPcSyncProxy::startCdjExport(const QString& root, const QVariantList& pla
         ids.append(id.toLongLong());
     }
     const QString dbPath = mixxx::flxxx3db::Database::defaultPath(s_pConfig);
+    // The lists as the library shows them (also songs added since the last import).
+    mixxx::flxxx3db::CdjExport::ListContents contents;
+    {
+        mixxx::flxxx3db::Database db;
+        if (db.open(dbPath)) {
+            contents = cdjListContents(&db);
+        }
+    }
     m_exportCancel = std::make_shared<std::atomic_bool>(false);
     m_exportState = QStringLiteral("running");
     m_exportText = QStringLiteral("Preparing …");
@@ -3384,7 +3562,7 @@ void QmlPcSyncProxy::startCdjExport(const QString& root, const QVariantList& pla
     emit exportChanged();
     const auto cancel = m_exportCancel;
     QPointer<QmlPcSyncProxy> self(this);
-    auto future = QtConcurrent::run([dbPath, root, ids, cancel, self]() {
+    auto future = QtConcurrent::run([dbPath, root, ids, contents, cancel, self]() {
         return mixxx::flxxx3db::CdjExport::run(dbPath,
                 root,
                 ids,
@@ -3403,7 +3581,8 @@ void QmlPcSyncProxy::startCdjExport(const QString& root, const QVariantList& pla
                             },
                             Qt::QueuedConnection);
                     return !cancel->load();
-                });
+                },
+                contents);
     });
     auto* pWatcher = new QFutureWatcher<mixxx::flxxx3db::CdjExport::Result>(this);
     connect(pWatcher, &QFutureWatcherBase::finished, this, [this, pWatcher]() {

@@ -81,7 +81,7 @@ Item {
             color: "#ffffff"
             font.bold: true
             font.pixelSize: 22
-            text: "EXPORT FOR CDJ"
+            text: "EXPORT"
         }
         Text {
             anchors.baseline: title.baseline

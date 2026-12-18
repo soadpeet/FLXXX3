@@ -5,6 +5,7 @@
 // grid and the cues again. With FLXXX3_KEEP_CDJ_EXPORT=<folder> the export is copied there.
 #include <gtest/gtest.h>
 
+#include <QDate>
 #include <QDir>
 #include <iostream>
 #include <QDirIterator>
@@ -20,6 +21,7 @@
 #include "library/coverartutils.h"
 #include "library/treeitem.h"
 #include "util/fileaccess.h"
+#include "waveform/waveform.h"
 #include "sources/soundsourceproxy.h"
 #include "test/mixxxdbtest.h"
 #include "track/beats.h"
@@ -181,6 +183,9 @@ TEST_F(CdjExportTest, ExportsPlaylistsTracksGridAndCues) {
     memory.kind = Database::Cue::Kind::Memory;
     memory.positionMs = 2000;
     cues.append(memory);
+    Database::Cue earlier = memory;
+    earlier.positionMs = 1500;
+    cues.append(earlier);
     ASSERT_TRUE(m_db.setCues(idA, cues, QStringLiteral("flxxx3")));
 
     const qint64 sets = addPlaylist(QStringLiteral("Sets"), 0, true, 1);
@@ -242,21 +247,173 @@ TEST_F(CdjExportTest, ExportsPlaylistsTracksGridAndCues) {
     // The grid goes on before 0.5 s: the first beat in the track is 0.1 s (a beat is 0.4 s).
     const auto firstBeat = *pTrack->getBeats()->iteratorFrom(mixxx::audio::FramePos(0));
     EXPECT_NEAR(4410.0, firstBeat.value(), 2.0);
-    // Hot cues A and D; the memory cue comes in as hot cue 17 (index 16, like on a stick).
+    // Hot cues A and D; the memory cues come in as hot cues 17, 18 (index 16, 17, like on a stick).
     QMap<int, CuePointer> hot;
     for (const CuePointer& pCue : pTrack->getCuePoints()) {
         if (pCue->getHotCue() >= 0) {
             hot.insert(pCue->getHotCue(), pCue);
         }
     }
-    EXPECT_EQ((QList<int>{0, 3, 16}), hot.keys());
+    EXPECT_EQ((QList<int>{0, 3, 16, 17}), hot.keys());
     ASSERT_TRUE(hot.contains(0));
     EXPECT_NEAR(44.1 * 1000, hot[0]->getPosition().value(), 1.0);
     ASSERT_TRUE(hot.contains(3));
     EXPECT_NEAR(44.1 * 5000, hot[3]->getPosition().value(), 1.0);
     EXPECT_EQ(QStringLiteral("Drop"), hot[3]->getLabel());
     ASSERT_TRUE(hot.contains(16));
-    EXPECT_NEAR(44.1 * 2000, hot[16]->getPosition().value(), 1.0);
+    EXPECT_NEAR(44.1 * 1500, hot[16]->getPosition().value(), 1.0);
+    ASSERT_TRUE(hot.contains(17));
+    EXPECT_NEAR(44.1 * 2000, hot[17]->getPosition().value(), 1.0);
+
+    // The memory cues in the .DAT: in song order and chained (before, after) as rekordbox does.
+    QFile dat(anlz.left(anlz.size() - 3) + QStringLiteral("DAT"));
+    ASSERT_TRUE(dat.open(QIODevice::ReadOnly));
+    const QByteArray d = dat.readAll();
+    const auto be = [&d](int at, int bytes) {
+        quint32 v = 0;
+        for (int k = 0; k < bytes; ++k) {
+            v = v << 8 | quint8(d[at + k]);
+        }
+        return v;
+    };
+    int found = 0;
+    for (int at = static_cast<int>(be(4, 4)); at + 12 <= d.size(); at += static_cast<int>(be(at + 8, 4))) {
+        if (d.mid(at, 4) == "PCOB" && be(at + 12, 4) == 0) {
+            ASSERT_EQ(2u, be(at + 18, 2));
+            const int first = at + 24;
+            const int second = first + 56;
+            EXPECT_EQ(0xffffu, be(first + 24, 2));
+            EXPECT_EQ(1u, be(first + 26, 2));
+            EXPECT_EQ(1500u, be(first + 32, 4));
+            EXPECT_EQ(0u, be(second + 24, 2));
+            EXPECT_EQ(0xffffu, be(second + 26, 2));
+            EXPECT_EQ(2000u, be(second + 32, 4));
+            ++found;
+        }
+        if (be(at + 8, 4) == 0) {
+            break;
+        }
+    }
+    EXPECT_EQ(1, found);
+}
+
+// The list as the library shows it: a song of flxxx3.db and one only in the music folders
+// (not in flxxx3.db), in this order; the list in flxxx3.db itself has only the first.
+TEST_F(CdjExportTest, ListAsTheLibraryShowsIt) {
+    Database::Track a;
+    a.title = QStringLiteral("Known");
+    a.artist = QStringLiteral("Somebody");
+    a.bpm = 150.0;
+    a.durationMs = 200000;
+    a.sampleRate = 44100;
+    const QString fileA = writeFile(QStringLiteral("a.mp3"), 4000);
+    const qint64 idA = addTrack(a, fileA);
+    const qint64 list = addPlaylist(QStringLiteral("17.12."), 0, false, 1);
+    ASSERT_TRUE(m_db.setPlaylistTracks(list, {idA}));
+
+    CdjExport::LooseTrack loose;
+    loose.path = QDir::toNativeSeparators(writeFile(QStringLiteral("New One.aif"), 6000));
+    loose.track.uuid = QStringLiteral("file-1");
+    loose.track.title = QStringLiteral("New One");
+    loose.track.artist = QStringLiteral("Other");
+    loose.track.bpm = 165.0;
+    loose.track.durationMs = 180000;
+    loose.track.sampleRate = 48000;
+    const auto pBeats = mixxx::Beats::fromConstTempo(mixxx::audio::SampleRate(48000),
+            mixxx::audio::FramePos(0),
+            mixxx::Bpm(165.0));
+    loose.grid = pBeats->toByteArray();
+    loose.gridVersion = pBeats->getVersion();
+    Database::Cue hot;
+    hot.kind = Database::Cue::Kind::Hot;
+    hot.slot = 1;
+    hot.positionMs = 3000;
+    loose.cues.append(hot);
+    CdjExport::ListContents contents;
+    contents.paths.insert(list, {loose.path, QDir::toNativeSeparators(fileA)});
+    contents.loose.insert(CdjExport::looseKey(loose.path), loose);
+
+    // A waveform of FLXXX3 for the new song (bands like rekordbox, 441 points per second).
+    {
+        Waveform waveform(48000, 48000 * 180, 441, -1, 0);
+        WaveformData* pData = waveform.data();
+        for (int i = 0; i < waveform.getDataSize(); ++i) {
+            const int second = i / 2 / 441;
+            pData[i].filtered.low = static_cast<unsigned char>(second % 2 ? 100 : 20);
+            pData[i].filtered.mid = 40;
+            pData[i].filtered.high = 60;
+            pData[i].filtered.all = 100;
+        }
+        const QString file = writeFile(QStringLiteral("waveform"), 0);
+        QFile out(file);
+        ASSERT_TRUE(out.open(QIODevice::WriteOnly));
+        out.write(qCompress(waveform.toByteArray()));
+        out.close();
+        contents.waveformFiles.insert(CdjExport::looseKey(loose.path), file);
+    }
+
+    const QString stick = QDir::cleanPath(m_stick.path());
+    const auto result = CdjExport::run(m_dbPath, stick, {list}, nullptr, contents);
+    ASSERT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(2, result.tracks);
+    EXPECT_TRUE(result.warnings.isEmpty()) << result.warnings.join(QStringLiteral("; ")).toStdString();
+    EXPECT_TRUE(QFile::exists(stick + QStringLiteral("/Contents/Other/UnknownAlbum/New One.aif")));
+
+    parseStick();
+    EXPECT_EQ((QStringList{QStringLiteral("New One"), QStringLiteral("Known")}),
+            playlistTitles(QStringLiteral("17.12.")));
+    EXPECT_NEAR(165.0, trackValue(QStringLiteral("New One"), QStringLiteral("bpm")).toDouble(), 0.01);
+    const QString anlz = trackValue(QStringLiteral("New One"), QStringLiteral("analyze_path")).toString();
+    ASSERT_TRUE(QFile::exists(anlz)) << anlz.toStdString();
+    TrackPointer pTrack = Track::newTemporary();
+    pTrack->setAudioProperties(mixxx::audio::ChannelCount(2),
+            mixxx::audio::SampleRate(48000),
+            mixxx::audio::Bitrate(2304),
+            mixxx::Duration::fromSeconds(180));
+    mixxx::rekordboxtest::readAnalysis(pTrack, mixxx::audio::SampleRate(48000), anlz);
+    EXPECT_NEAR(165.0, pTrack->getBpm(), 0.01);
+    EXPECT_EQ(1, result.withoutWaveform); // "Known" has no waveform of FLXXX3
+
+    // The waveforms in the order of rekordbox; the 3 bands as in the waveform of FLXXX3.
+    const auto tags = [](const QString& path) {
+        QFile file(path);
+        EXPECT_TRUE(file.open(QIODevice::ReadOnly)) << path.toStdString();
+        const QByteArray d = file.readAll();
+        const auto be32 = [&d](int at) {
+            return quint32(quint8(d[at])) << 24 | quint32(quint8(d[at + 1])) << 16 |
+                    quint32(quint8(d[at + 2])) << 8 | quint32(quint8(d[at + 3]));
+        };
+        QList<QByteArray> out;
+        for (int at = static_cast<int>(be32(4)); at + 12 <= d.size(); at += static_cast<int>(be32(at + 8))) {
+            out.append(d.mid(at, 4));
+            if (out.last() == "PWV7") {
+                // 180 s * 150 columns; second 1 (columns 150..299) loud in the low band.
+                EXPECT_EQ(27000u, be32(at + 16));
+                EXPECT_EQ(20, quint8(d[at + 24 + 3 * 10]));
+                EXPECT_EQ(100, quint8(d[at + 24 + 3 * 200]));
+                EXPECT_EQ(40, quint8(d[at + 24 + 3 * 200 + 1]));
+                EXPECT_EQ(60, quint8(d[at + 24 + 3 * 200 + 2]));
+            }
+            if (be32(at + 8) == 0) {
+                break;
+            }
+        }
+        return out;
+    };
+    const QString base = anlz.left(anlz.size() - 3);
+    EXPECT_EQ((QList<QByteArray>{"PPTH", "PVBR", "PQTZ", "PWAV", "PWV2", "PCOB", "PCOB"}),
+            tags(base + QStringLiteral("DAT")));
+    EXPECT_EQ((QList<QByteArray>{"PPTH", "PWV3", "PCOB", "PCOB", "PCO2", "PCO2", "PWV5", "PWV4"}),
+            tags(base + QStringLiteral("EXT")));
+    EXPECT_EQ((QList<QByteArray>{"PPTH", "PWV7", "PWV6", "PWVC"}), tags(base + QStringLiteral("2EX")));
+    bool hotB = false;
+    for (const CuePointer& pCue : pTrack->getCuePoints()) {
+        if (pCue->getHotCue() == 1) {
+            hotB = true;
+            EXPECT_NEAR(48.0 * 3000, pCue->getPosition().value(), 1.0);
+        }
+    }
+    EXPECT_TRUE(hotB);
 }
 
 // Only by hand: a copy of a real flxxx3.db (FLXXX3_CDJ_REAL_DB) and the ids of playlists
@@ -305,11 +462,41 @@ TEST_F(CdjExportTest, LibraryPlusOfAnEmptyManifest) {
     const QString path = m_stick.filePath(QStringLiteral("exportLibrary.db"));
     EXPECT_EQ(QString(), CdjExport::writeLibraryPlus(QByteArrayLiteral("{}"), path));
     EXPECT_TRUE(QFile::exists(path));
+    // The second copy (rekordbox merges without it).
+    EXPECT_TRUE(QFile::exists(m_stick.filePath(QStringLiteral("exportSyncCore.db"))));
 }
 
 TEST_F(CdjExportTest, CoverOfAFileWithout) {
     const QString file = writeFile(QStringLiteral("c.mp3"), 4000);
     EXPECT_TRUE(CoverArtUtils::extractEmbeddedCover(Track::newTemporary(file)).isNull());
+}
+
+// The row of table 19 as rekordbox writes it: 0x280, place, number of tracks, 0, then the day
+// (the texts follow right after 12 bytes).
+TEST_F(CdjExportTest, ExportStateRowLikeRekordbox) {
+    const QByteArray pdb = CdjExport::buildPdb(QByteArrayLiteral("{}"));
+    const auto le32 = [&pdb](int at) {
+        return quint32(quint8(pdb[at])) | quint32(quint8(pdb[at + 1])) << 8 |
+                quint32(quint8(pdb[at + 2])) << 16 | quint32(quint8(pdb[at + 3])) << 24;
+    };
+    // The table entry of type 19: its last page has the row.
+    int last = -1;
+    for (int i = 0; i < 20; ++i) {
+        if (le32(0x1c + 16 * i) == 19) {
+            last = static_cast<int>(le32(0x1c + 16 * i + 12));
+        }
+    }
+    ASSERT_GT(last, 0);
+    const int row = last * 4096 + 0x28;
+    EXPECT_EQ(char(0x80), pdb[row]);
+    EXPECT_EQ(char(0x02), pdb[row + 1]);
+    EXPECT_EQ(0u, le32(row + 4)); // no tracks
+    EXPECT_EQ(0u, le32(row + 8));
+    EXPECT_EQ(char(0x17), pdb[row + 12]); // "yyyy-MM-dd": 10 characters
+    EXPECT_EQ(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")).toLatin1(),
+            pdb.mid(row + 13, 10));
+    EXPECT_EQ(char(0x19), pdb[row + 23]);
+    EXPECT_EQ(char(0x1e), pdb[row + 24]);
 }
 
 TEST_F(CdjExportTest, PdbOfAnEmptyManifest) {

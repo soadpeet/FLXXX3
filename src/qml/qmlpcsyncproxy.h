@@ -13,6 +13,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <atomic>
+
+#include "library/flxxx3/cdjexport.h"
 #include <memory>
 #include <optional>
 
@@ -626,6 +628,8 @@ class QmlPcSyncProxy : public QObject {
     QString m_exportState;
     QString m_exportText;
     double m_exportProgress = 0.0;
+    // The songs of the lists of flxxx3.db as the library shows them (for EXPORT FOR CDJ).
+    mixxx::flxxx3db::CdjExport::ListContents cdjListContents(mixxx::flxxx3db::Database* pDb) const;
     std::shared_ptr<std::atomic_bool> m_exportCancel;
     qint64 m_prefetchStamp = 0;
     qint64 m_writtenStamp = 0;            // computer: master.db after our last write

@@ -29,6 +29,7 @@
 #include "library/rekordbox/rekordboxfeature.h"
 #include "track/beats.h"
 #include "track/track.h"
+#include "waveform/waveform.h"
 #include "util/fileaccess.h"
 #include "util/fileinfo.h"
 
@@ -643,15 +644,19 @@ QByteArray cueSection(int listType, const QList<ExportCue>& cues) {
     addBe16(&s, 0);
     addBe16(&s, cues.size());
     addBe32(&s, listType == 0 && !cues.isEmpty() ? cues.size() - 1 : 0xffffffff);
-    for (const auto& cue : cues) {
+    for (int i = 0; i < cues.size(); ++i) {
+        const ExportCue& cue = cues[i];
         s.append("PCPT");
         addBe32(&s, 0x1c);
         addBe32(&s, 0x38);
         addBe32(&s, cue.hot);
         addBe32(&s, 0);
         addBe32(&s, 0x10000);
-        addBe16(&s, 0xffff);
-        addBe16(&s, 0xffff);
+        // Memory cues are a chain: the one before and the one after (0xffff: none).
+        // With the same 0xffff in every cue, rekordbox drops the analysis (grid, waveform).
+        const bool chain = listType == 0;
+        addBe16(&s, chain && i > 0 ? i - 1 : 0xffff);
+        addBe16(&s, chain && i + 1 < cues.size() ? i + 1 : 0xffff);
         s.append(static_cast<char>(cue.loop ? 2 : 1));
         s.append('\0');
         addBe16(&s, 1000);
@@ -724,6 +729,195 @@ QByteArray beatGridSection(const QList<std::pair<quint32, double>>& beats) {
         ++number;
     }
     return s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Waveforms of FLXXX3 for songs rekordbox did not analyse. The waveform of FLXXX3 holds the three
+// bands of rekordbox (PWV7: low, mid, high 0..127, 150 columns per second, see
+// waveform/rekordbox3banddetector.h); the other waveforms of rekordbox follow from them. The
+// formulas were fitted on 8 songs analysed by rekordbox 7.3 (mean error: height 3.8 of 31,
+// colours about 1 of 7, overviews a few percent): close to rekordbox, not the same pixels.
+
+// The bands of the song (3 bytes per column) from the waveform of FLXXX3 (settings/analysis/<id>).
+QByteArray bandsOfWaveformFile(const QString& file, qint64 durationMs, int sampleRate) {
+    QFile in(file);
+    if (durationMs <= 0 || !in.open(QIODevice::ReadOnly)) {
+        return QByteArray();
+    }
+    const QByteArray data = qUncompress(in.readAll());
+    if (data.isEmpty()) {
+        return QByteArray();
+    }
+    const Waveform waveform(data);
+    const int frames = waveform.getDataSize() / 2; // two channels
+    // Points per second (audio rate / audio-visual ratio; else from the length).
+    const double rate = sampleRate > 0 && waveform.getAudioVisualRatio() > 0
+            ? sampleRate / waveform.getAudioVisualRatio()
+            : frames * 1000.0 / durationMs;
+    if (rate <= 0 || frames <= 0) {
+        return QByteArray();
+    }
+    const int columns = static_cast<int>(durationMs * 150 / 1000);
+    QByteArray bands;
+    bands.reserve(columns * 3);
+    for (int c = 0; c < columns; ++c) {
+        const int frame = std::clamp(
+                static_cast<int>(std::lround((c + 0.5) / 150.0 * rate - 0.5)), 0, frames - 1);
+        bands.append(static_cast<char>(std::min<int>(127, waveform.getLow(frame * 2))));
+        bands.append(static_cast<char>(std::min<int>(127, waveform.getMid(frame * 2))));
+        bands.append(static_cast<char>(std::min<int>(127, waveform.getHigh(frame * 2))));
+    }
+    return bands;
+}
+
+int clampRound(double value, int high) {
+    return std::clamp(static_cast<int>(std::lround(value)), 0, high);
+}
+
+// The sections PWAV, PWV2 (.DAT), PWV3, PWV4, PWV5 (.EXT), PWV7, PWV6, PWVC (.2EX).
+QHash<QByteArray, QByteArray> waveformSections(const QByteArray& bands) {
+    QHash<QByteArray, QByteArray> out;
+    const int n = static_cast<int>(bands.size() / 3);
+    if (n < 10) {
+        return out;
+    }
+    QList<int> low(n);
+    QList<int> mid(n);
+    QList<int> high(n);
+    QList<double> rms(n);
+    QList<int> height(n);
+    QByteArray pwv3;
+    QByteArray pwv5;
+    for (int i = 0; i < n; ++i) {
+        low[i] = quint8(bands[3 * i]);
+        mid[i] = quint8(bands[3 * i + 1]);
+        high[i] = quint8(bands[3 * i + 2]);
+        rms[i] = std::sqrt(double(low[i]) * low[i] + double(mid[i]) * mid[i] + double(high[i]) * high[i]);
+        const int sum = low[i] + mid[i] + high[i];
+        const int top = std::max({low[i], mid[i], high[i]});
+        height[i] = sum == 0 ? 0 : clampRound(0.2564 * rms[i] - 1.13, 31);
+        const int white = sum == 0 ? 0 : clampRound(7.12 - 9.1639 * low[i] / sum, 7);
+        pwv3.append(static_cast<char>(height[i] | white << 5));
+        int r = 0;
+        int g = 0;
+        int b = 0;
+        if (top > 0) {
+            r = clampRound(7.8951 * low[i] / top - 1.56, 7);
+            g = clampRound(4.4296 * mid[i] / top + 0.16, 7);
+            b = clampRound(3.7248 * high[i] / top + 4.10, 7);
+        }
+        addBe16(&pwv5, quint32(r) << 13 | quint32(g) << 10 | quint32(b) << 7 | quint32(height[i]) << 2);
+    }
+    const auto header = [](const char* tag, int headerSize, int bodySize) {
+        QByteArray s(tag);
+        addBe32(&s, headerSize);
+        addBe32(&s, headerSize + bodySize);
+        return s;
+    };
+    // Windows of the overviews.
+    const auto window = [n](int i, int count) {
+        const int first = static_cast<int>(qint64(i) * n / count);
+        return std::pair<int, int>{first, std::max(first + 1, static_cast<int>(qint64(i + 1) * n / count))};
+    };
+    {
+        QByteArray s = header("PWV3", 24, n);
+        addBe32(&s, 1);
+        addBe32(&s, n);
+        addBe32(&s, 0x00960000);
+        out.insert("PWV3", s + pwv3);
+    }
+    {
+        QByteArray s = header("PWV5", 24, 2 * n);
+        addBe32(&s, 2);
+        addBe32(&s, n);
+        addBe32(&s, 0x00960305);
+        out.insert("PWV5", s + pwv5);
+    }
+    {
+        QByteArray s = header("PWV7", 24, 3 * n);
+        addBe32(&s, 3);
+        addBe32(&s, n);
+        addBe32(&s, 0x00960000);
+        out.insert("PWV7", s + bands.left(3 * n));
+    }
+    {
+        QByteArray s = header("PWV6", 20, 3 * 1200);
+        addBe32(&s, 3);
+        addBe32(&s, 1200);
+        QByteArray s4 = header("PWV4", 24, 6 * 1200);
+        addBe32(&s4, 6);
+        addBe32(&s4, 1200);
+        addBe32(&s4, 0);
+        for (int i = 0; i < 1200; ++i) {
+            const auto [first, end] = window(i, 1200);
+            double sumLow = 0;
+            double sumMid = 0;
+            double sumHigh = 0;
+            int maxLow = 0;
+            int maxMid = 0;
+            int maxHigh = 0;
+            int maxHeight = 0;
+            for (int k = first; k < end; ++k) {
+                sumLow += low[k];
+                sumMid += mid[k];
+                sumHigh += high[k];
+                maxLow = std::max(maxLow, low[k]);
+                maxMid = std::max(maxMid, mid[k]);
+                maxHigh = std::max(maxHigh, high[k]);
+                maxHeight = std::max(maxHeight, height[k]);
+            }
+            const double count = end - first;
+            const bool silent = maxLow + maxMid + maxHigh == 0;
+            s.append(static_cast<char>(silent ? 0 : clampRound(0.6295 * sumLow / count - 0.28, 127)));
+            s.append(static_cast<char>(silent ? 0 : clampRound(0.4925 * sumMid / count + 4.10, 127)));
+            s.append(static_cast<char>(silent ? 0 : clampRound(0.5370 * sumHigh / count + 12.02, 127)));
+            s4.append(static_cast<char>(silent ? 0 : clampRound(3.7765 * maxHeight - 4.02, 127)));
+            s4.append(static_cast<char>(clampRound(239.95 - 3.0439 * maxHeight, 255)));
+            s4.append(static_cast<char>(silent ? 0 : clampRound(1.2132 * maxLow - 2.08, 127)));
+            s4.append(static_cast<char>(silent ? 0 : clampRound(1.4153 * sumLow / count - 10.93, 127)));
+            s4.append(static_cast<char>(silent ? 0 : clampRound(0.6449 * maxMid - 4.16, 127)));
+            s4.append(static_cast<char>(silent ? 0 : clampRound(0.6422 * maxHigh + 2.38, 127)));
+        }
+        out.insert("PWV6", s);
+        out.insert("PWV4", s4);
+    }
+    {
+        QByteArray wave = header("PWAV", 20, 400);
+        addBe32(&wave, 400);
+        addBe32(&wave, 0x10000);
+        QByteArray tiny = header("PWV2", 20, 100);
+        addBe32(&tiny, 100);
+        addBe32(&tiny, 0x10000);
+        for (int i = 0; i < 400; ++i) {
+            const auto [first, end] = window(i, 400);
+            const double top = *std::max_element(rms.cbegin() + first, rms.cbegin() + end);
+            const int h = top <= 0 ? 0 : clampRound(0.1726 * top - 3.68, 31);
+            const int w = top <= 0 ? 0 : clampRound(5.63 - 0.0181 * top, 7);
+            wave.append(static_cast<char>(h | w << 5));
+        }
+        for (int i = 0; i < 100; ++i) {
+            const auto [first, end] = window(i, 100);
+            double sum = 0;
+            for (int k = first; k < end; ++k) {
+                sum += rms[k];
+            }
+            tiny.append(static_cast<char>(sum <= 0 ? 0 : clampRound(0.1222 * sum / (end - first) + 1.95, 15)));
+        }
+        out.insert("PWAV", wave);
+        out.insert("PWV2", tiny);
+    }
+    {
+        // Three values that change from song to song (meaning unknown); typical ones.
+        QByteArray s("PWVC");
+        addBe32(&s, 14);
+        addBe32(&s, 20);
+        addBe16(&s, 0);
+        addBe16(&s, 0x50);
+        addBe16(&s, 0x64);
+        addBe16(&s, 0x64);
+        out.insert("PWVC", s);
+    }
+    return out;
 }
 
 // The beat grid of FLXXX3 as rekordbox writes it: every beat (ms, bpm).
@@ -1134,11 +1328,28 @@ QString writeLibraryPlusFile(const Model& model, const QString& path) {
         }
         db.close();
     }
-    QFile::remove(path);
+    // An old one away, with what SQLite kept next to it (a -shm of the old file does not fit
+    // the new one).
+    for (const QString& suffix : {QString(), QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+        QFile::remove(path + suffix);
+    }
     if (!QFile::rename(temp, path)) {
         return QStringLiteral("exportLibrary.db cannot be written.");
     }
     return QString();
+}
+
+// exportLibrary.db and exportSyncCore.db: rekordbox keeps the state of the export twice. With
+// the second one it finds what was changed on the players since (plays, cues); without it,
+// it takes everything for changed and merges it into its own library (rekordbox 7.3 crashed
+// on that).
+QString writeLibraryPlusFiles(const Model& model, const QString& path) {
+    const QString error = writeLibraryPlusFile(model, path);
+    if (!error.isEmpty()) {
+        return error;
+    }
+    return writeLibraryPlusFile(model,
+            QFileInfo(path).absolutePath() + QStringLiteral("/exportSyncCore.db"));
 }
 #endif // FLXXX3_CDJ_LIBRARY_PLUS
 
@@ -1245,14 +1456,15 @@ QByteArray CdjExport::buildPdb(const QByteArray& manifestJson) {
         tables[kPlaylistEntries].rows.append(row);
     }
 
-    // Table 19 (rekordbox: the state of the export): the number of tracks and the day.
+    // Table 19 (rekordbox: the state of the export): the number of tracks and the day, the
+    // texts right after the 12 bytes in front (rekordbox 7.3 crashed when they were 2 bytes
+    // further back: it updates this row when the stick comes in).
     {
         QByteArray row;
         addLe16(&row, 0x280);
         addLe16(&row, 0);
         addLe32(&row, static_cast<quint32>(model.tracks.size()));
         addLe32(&row, 0);
-        addLe16(&row, 0);
         row.append(deviceString(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))));
         row.append(static_cast<char>(0x19));
         row.append(static_cast<char>(0x1e));
@@ -1266,7 +1478,7 @@ QByteArray CdjExport::buildPdb(const QByteArray& manifestJson) {
 
 QString CdjExport::writeLibraryPlus(const QByteArray& manifestJson, const QString& path) {
 #ifdef FLXXX3_CDJ_LIBRARY_PLUS
-    return writeLibraryPlusFile(buildModel(manifestJson), path);
+    return writeLibraryPlusFiles(buildModel(manifestJson), path);
 #else
     Q_UNUSED(manifestJson);
     Q_UNUSED(path);
@@ -1274,10 +1486,15 @@ QString CdjExport::writeLibraryPlus(const QByteArray& manifestJson, const QStrin
 #endif
 }
 
+QString CdjExport::looseKey(const QString& path) {
+    return QDir::fromNativeSeparators(path).toLower();
+}
+
 CdjExport::Result CdjExport::run(const QString& dbPath,
         const QString& root,
         const QList<qint64>& playlistIds,
-        const Progress& progress) {
+        const Progress& progress,
+        const ListContents& contents) {
     Result result;
     const QDir target(root);
     if (root.isEmpty() || !target.exists()) {
@@ -1347,12 +1564,44 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
         usedAnlz.insert(t.value(QStringLiteral("anlz")).toString().toLower());
     }
 
-    // The tracks of the chosen lists.
+    // The tracks of the chosen lists. Songs only in the music folders get ids below 0.
+    QHash<QString, qint64> idOfPath;
+    if (!contents.paths.isEmpty()) {
+        QSqlQuery query(db.database());
+        if (query.exec(QStringLiteral("SELECT track_id, path FROM track_files WHERE device = 'pc'"))) {
+            while (query.next()) {
+                idOfPath.insert(looseKey(query.value(1).toString()), query.value(0).toLongLong());
+            }
+        }
+    }
+    QHash<qint64, LooseTrack> looseOfId;
+    QHash<QString, qint64> looseIds;
     QList<qint64> trackIds;
     QSet<qint64> trackSet;
     QHash<qint64, QList<qint64>> listTracks;
     for (qint64 list : std::as_const(lists)) {
-        const QList<qint64> ids = db.playlistTracks(list);
+        QList<qint64> ids;
+        if (contents.paths.contains(list)) {
+            for (const QString& path : contents.paths.value(list)) {
+                const QString pathKey = looseKey(path);
+                qint64 id = idOfPath.value(pathKey);
+                if (id == 0 && contents.loose.contains(pathKey)) {
+                    id = looseIds.value(pathKey);
+                    if (id == 0) {
+                        id = -(looseIds.size() + 1);
+                        looseIds.insert(pathKey, id);
+                        looseOfId.insert(id, contents.loose.value(pathKey));
+                    }
+                }
+                if (id == 0) {
+                    result.warnings.append(QStringLiteral("Not in the library: ") + path);
+                    continue;
+                }
+                ids.append(id);
+            }
+        } else {
+            ids = db.playlistTracks(list);
+        }
         listTracks.insert(list, ids);
         for (qint64 id : ids) {
             if (!trackSet.contains(id)) {
@@ -1374,11 +1623,11 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
     qint64 needed = 0;
     QHash<qint64, QString> keyOfTrack;
     for (qint64 id : std::as_const(trackIds)) {
-        const auto track = db.track(id);
+        const auto track = id < 0 ? std::optional<Database::Track>(looseOfId.value(id).track) : db.track(id);
         if (!track) {
             continue;
         }
-        const QString source = db.trackFile(id, QStringLiteral("pc"));
+        const QString source = id < 0 ? looseOfId.value(id).path : db.trackFile(id, QStringLiteral("pc"));
         if (source.isEmpty() || !QFileInfo::exists(source)) {
             result.warnings.append(QStringLiteral("Not found: %1 - %2").arg(track->artist, track->title));
             continue;
@@ -1481,7 +1730,8 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
         QList<ExportCue> hotMore;  // D..H
         QList<ExportCue> hotAll;
         QList<ExportCue> memory;
-        for (const auto& cue : db.cues(job.id)) {
+        const LooseTrack loose = looseOfId.value(job.id);
+        for (const auto& cue : job.id < 0 ? loose.cues : db.cues(job.id)) {
             ExportCue c;
             c.timeMs = static_cast<quint32>(std::max<qint64>(0, std::llround(cue.positionMs)));
             c.loop = cue.lengthMs > 0;
@@ -1497,11 +1747,16 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
             }
         }
 
-        QString gridVersion;
-        QString gridOrigin;
-        const QByteArray grid = db.beatgrid(job.id, &gridVersion, &gridOrigin);
+        // Memory cues in the order of the song (as rekordbox).
+        std::stable_sort(memory.begin(), memory.end(), [](const ExportCue& a, const ExportCue& b) {
+            return a.timeMs < b.timeMs;
+        });
+
+        QString gridVersion = loose.gridVersion;
+        QString gridOrigin = QStringLiteral("flxxx3");
+        const QByteArray grid = job.id < 0 ? loose.grid : db.beatgrid(job.id, &gridVersion, &gridOrigin);
         QString rekordboxAnlz;
-        {
+        if (job.id > 0) {
             QSqlQuery query(db.database());
             query.prepare(QStringLiteral(
                     "SELECT analysis_path FROM track_sources WHERE track_id = ? AND source = 'rekordbox'"));
@@ -1518,6 +1773,26 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
                 : QList<std::pair<quint32, double>>();
 
         const QString destDat = target.filePath(anlz.mid(1));
+        // Waveforms of FLXXX3 when rekordbox has none for the song.
+        bool sourceWaveform = false;
+        if (haveSource) {
+            QFile file(withSuffix(rekordboxAnlz, QStringLiteral("EXT")));
+            if (file.open(QIODevice::ReadOnly)) {
+                QByteArray header;
+                QList<Section> sections;
+                parseAnlz(file.readAll(), &header, &sections);
+                for (const auto& section : std::as_const(sections)) {
+                    sourceWaveform = sourceWaveform || section.tag.startsWith("PWV");
+                }
+            }
+        }
+        QHash<QByteArray, QByteArray> ownWaveform;
+        if (!sourceWaveform) {
+            const QString waveformFile = contents.waveformFiles.value(looseKey(job.source));
+            if (!waveformFile.isEmpty()) {
+                ownWaveform = waveformSections(bandsOfWaveformFile(waveformFile, t.durationMs, t.sampleRate));
+            }
+        }
         bool waveform = false;
         double gridBpm = beats.isEmpty() ? 0.0 : beats.first().second;
         for (const QString& ext : {QStringLiteral("DAT"), QStringLiteral("EXT"), QStringLiteral("2EX")}) {
@@ -1531,20 +1806,42 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
                     parseAnlz(file.readAll(), &header, &sections);
                 }
             }
+            const bool own = !ownWaveform.isEmpty();
             if (header.isEmpty()) {
-                if (ext == QLatin1String("2EX")) {
+                if (ext == QLatin1String("2EX") && !own) {
                     continue;
                 }
+                // The order of rekordbox.
                 header = newAnlzHeader();
                 sections.append(Section{"PPTH", QByteArray()});
+                if (dat) {
+                    // In every .DAT of rekordbox (for AIFF, WAV, FLAC only zeros).
+                    sections.append(Section{"PVBR", QByteArray()});
+                }
                 if (dat && !beats.isEmpty()) {
                     sections.append(Section{"PQTZ", QByteArray()});
+                }
+                if (dat && own) {
+                    sections.append(Section{"PWAV", QByteArray()});
+                    sections.append(Section{"PWV2", QByteArray()});
+                }
+                if (extFile && own) {
+                    sections.append(Section{"PWV3", QByteArray()});
                 }
                 if (dat || extFile) {
                     sections.append(Section{"PCOB", QByteArray()});
                 }
                 if (extFile) {
                     sections.append(Section{"PCO2", QByteArray()});
+                }
+                if (extFile && own) {
+                    sections.append(Section{"PWV5", QByteArray()});
+                    sections.append(Section{"PWV4", QByteArray()});
+                }
+                if (!dat && !extFile) {
+                    sections.append(Section{"PWV7", QByteArray()});
+                    sections.append(Section{"PWV6", QByteArray()});
+                    sections.append(Section{"PWVC", QByteArray()});
                 }
             }
             QList<QByteArray> out;
@@ -1581,6 +1878,15 @@ CdjExport::Result CdjExport::run(const QString& dbPath,
                         out.append(extendedCueSection(0, memory));
                         extendedWritten = true;
                     }
+                } else if (section.tag == "PVBR" && section.bytes.isEmpty()) {
+                    QByteArray vbr("PVBR");
+                    addBe32(&vbr, 16);
+                    addBe32(&vbr, 16 + 1604);
+                    addBe32(&vbr, 0);
+                    out.append(vbr + QByteArray(1604, '\0'));
+                } else if (section.bytes.isEmpty() && ownWaveform.contains(section.tag)) {
+                    out.append(ownWaveform.value(section.tag));
+                    waveform = true;
                 } else {
                     if (section.tag.startsWith("PWV") || section.tag == "PWAV") {
                         waveform = true;
