@@ -64,6 +64,7 @@
 #include "qml/qmltracknotesproxy.h"
 #ifdef FLXXX3_REKORDBOX_DB
 #include "qml/rekordboxmasterdb.h"
+#include "library/flxxx3/cdjexport.h"
 #include "library/flxxx3/flxxx3db.h"
 #include "qml/flxxx3dbimport.h"
 #endif
@@ -436,7 +437,7 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
 #ifdef FLXXX3_REKORDBOX_DB
         // The library is read in the background at once (while the window is built).
         if (usesMasterDb()) {
-            startLibraryRead(RekordboxMasterDb::changeStamp(dbPath()));
+            startLibraryRead(RekordboxMasterDb::changeStamp(dbPath()), false);
         }
 #endif
         QTimer::singleShot(300, this, &QmlPcSyncProxy::loadLocalCollection);
@@ -445,9 +446,8 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
         m_pWriteTimer = new QTimer(this);
         m_pWriteTimer->setSingleShot(true);
         connect(m_pWriteTimer, &QTimer::timeout, this, &QmlPcSyncProxy::writeChanges);
-        if (!m_changes.isEmpty()) {
-            m_pWriteTimer->start(3000);
-        }
+        // The changes wait for EXPORT TO REKORDBOX (ADVANCED SETTINGS > LIBRARY): never
+        // written into master.db by themselves.
         // Changes made in rekordbox show up in FLXXX3 (master.db is read again when it
         // changed).
         auto* pPollTimer = new QTimer(this);
@@ -498,7 +498,7 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
 }
 
 #ifdef FLXXX3_REKORDBOX_DB
-void QmlPcSyncProxy::startLibraryRead(qint64 stamp) {
+void QmlPcSyncProxy::startLibraryRead(qint64 stamp, bool import) {
     // flxxx3.db is brought up to date with rekordbox (only what rekordbox changed is read
     // again) and the library comes from there. Before the first takeover into flxxx3.db is
     // done, master.db itself is read as before.
@@ -506,12 +506,22 @@ void QmlPcSyncProxy::startLibraryRead(qint64 stamp) {
     const QString ownDb = s_pConfig ? mixxx::flxxx3db::Database::defaultPath(s_pConfig)
                                     : QString();
     m_prefetchStamp = stamp;
-    m_prefetch = QtConcurrent::run([path, ownDb]() {
+    m_prefetchImport = import;
+    if (import) {
+        setImportState(QStringLiteral("importing"));
+    }
+    m_prefetch = QtConcurrent::run([path, ownDb, import]() {
         QString error;
         if (!ownDb.isEmpty()) {
             mixxx::flxxx3db::Database db;
             if (db.open(ownDb, &error) &&
                     !db.meta(QStringLiteral("import_done")).isEmpty()) {
+                if (!import) {
+                    // Without IMPORT: the library of FLXXX3 as it is.
+                    QJsonObject library = mixxx::flxxx3db::rekordboxLibrary(db);
+                    library.insert(QStringLiteral("readFrom"), QStringLiteral("flxxx3.db"));
+                    return qMakePair(library, QString());
+                }
                 const auto sync = mixxx::flxxx3db::syncFromRekordbox(&db, path);
                 if (sync.ok) {
                     if (sync.ran) {
@@ -578,7 +588,12 @@ void QmlPcSyncProxy::loadLocalCollection() {
 #ifdef FLXXX3_REKORDBOX_DB
     // The rekordbox library itself (master.db) when it is there: playlists can be changed.
     if (usesMasterDb()) {
-        const qint64 stamp = RekordboxMasterDb::changeStamp(dbPath());
+        // rekordbox is taken over only with IMPORT FROM REKORDBOX: what it changed since is not
+        // read (FLXXX3 shows its own library, flxxx3.db).
+        qint64 stamp = RekordboxMasterDb::changeStamp(dbPath());
+        if (!m_importRequested && m_dbStamp != 0 && !m_library.isEmpty()) {
+            stamp = m_dbStamp;
+        }
         const qint64 foldersStamp = musicFoldersStamp();
         if (stamp == m_dbStamp && foldersStamp == m_foldersStamp && !m_library.isEmpty()) {
             return;
@@ -595,6 +610,13 @@ void QmlPcSyncProxy::loadLocalCollection() {
             }
             const auto result = m_prefetch.result();
             m_prefetch = {};
+            if (m_prefetchImport) {
+                m_prefetchImport = false;
+                setImportState(result.second.isEmpty()
+                                ? QStringLiteral("done ") +
+                                        QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"))
+                                : result.second);
+            }
             if (m_prefetchStamp == stamp) {
                 library = result.first;
                 error = result.second;
@@ -604,7 +626,8 @@ void QmlPcSyncProxy::loadLocalCollection() {
         if (!read) {
             // Brought up to date and read in the background: its end calls this again.
             if (!m_prefetch.isValid()) {
-                startLibraryRead(stamp);
+                startLibraryRead(stamp, m_importRequested);
+                m_importRequested = false;
             }
             return;
         }
@@ -1408,9 +1431,6 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
         saveChanges();
         emit changesChanged();
         emit libraryChanged();
-        if (m_pWriteTimer && !m_changes.isEmpty()) {
-            m_pWriteTimer->start(2000);
-        }
         reply(pSocket, 200, QJsonObject{{QStringLiteral("accepted"), accepted}});
         return;
     }
@@ -3255,6 +3275,183 @@ QStringList QmlPcSyncProxy::changeDescriptions() const {
     return lines;
 }
 
+void QmlPcSyncProxy::importFromRekordbox() {
+#ifdef FLXXX3_REKORDBOX_DB
+    if (!serverAvailable() || !usesMasterDb() || m_prefetchImport) {
+        return;
+    }
+    m_importRequested = true;
+    m_dbStamp = 0;
+    loadLocalCollection();
+#endif
+}
+
+QVariantList QmlPcSyncProxy::exportDrives() const {
+    QVariantList drives;
+    const QString system = QDir::rootPath().toLower();
+    const QString home = QDir::homePath().left(3).toLower();
+    for (const QStorageInfo& volume : QStorageInfo::mountedVolumes()) {
+        if (!volume.isValid() || !volume.isReady() || volume.isReadOnly()) {
+            continue;
+        }
+        const QString root = volume.rootPath();
+        if (root.toLower() == system || root.toLower() == home || volume.bytesTotal() <= 0) {
+            continue;
+        }
+#ifndef Q_OS_WIN
+        // Linux / macOS: only what is mounted below /media, /run/media, /mnt or /Volumes.
+        if (!root.startsWith(QLatin1String("/media")) && !root.startsWith(QLatin1String("/run/media")) &&
+                !root.startsWith(QLatin1String("/mnt")) && !root.startsWith(QLatin1String("/Volumes"))) {
+            continue;
+        }
+#endif
+        QVariantMap drive;
+        drive.insert(QStringLiteral("root"), root);
+        drive.insert(QStringLiteral("name"), volume.displayName());
+        drive.insert(QStringLiteral("sizeGb"), volume.bytesTotal() / 1e9);
+        drive.insert(QStringLiteral("freeGb"), volume.bytesAvailable() / 1e9);
+        drive.insert(QStringLiteral("kind"), exportTargetKind(root));
+        drives.append(drive);
+    }
+    return drives;
+}
+
+QString QmlPcSyncProxy::exportTargetKind(const QString& root) const {
+    switch (mixxx::flxxx3db::CdjExport::targetKind(root)) {
+    case mixxx::flxxx3db::CdjExport::Target::Flxxx3:
+        return QStringLiteral("flxxx3");
+    case mixxx::flxxx3db::CdjExport::Target::Rekordbox:
+        return QStringLiteral("rekordbox");
+    default:
+        return QStringLiteral("empty");
+    }
+}
+
+QVariantList QmlPcSyncProxy::exportPlaylists() const {
+    QVariantList out;
+    if (!s_pConfig) {
+        return out;
+    }
+    mixxx::flxxx3db::Database db;
+    if (!db.open(mixxx::flxxx3db::Database::defaultPath(s_pConfig))) {
+        return out;
+    }
+    const auto all = db.playlists();
+    QHash<qint64, QList<mixxx::flxxx3db::Database::Playlist>> children;
+    for (const auto& p : all) {
+        children[p.parentId].append(p);
+    }
+    for (auto& list : children) {
+        std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
+            return a.seq < b.seq;
+        });
+    }
+    std::function<void(qint64, int)> add = [&](qint64 parent, int depth) {
+        for (const auto& p : children.value(parent)) {
+            if (!p.folder && !p.smartRules.isEmpty()) {
+                continue;
+            }
+            QVariantMap entry;
+            entry.insert(QStringLiteral("id"), p.id);
+            entry.insert(QStringLiteral("name"), p.name);
+            entry.insert(QStringLiteral("depth"), depth);
+            entry.insert(QStringLiteral("folder"), p.folder);
+            entry.insert(QStringLiteral("parent"), p.parentId);
+            entry.insert(QStringLiteral("count"), p.folder ? 0 : db.playlistTracks(p.id).size());
+            out.append(entry);
+            if (p.folder) {
+                add(p.id, depth + 1);
+            }
+        }
+    };
+    add(0, 0);
+    return out;
+}
+
+void QmlPcSyncProxy::startCdjExport(const QString& root, const QVariantList& playlistIds) {
+    if (m_exportState == QLatin1String("running") || !s_pConfig) {
+        return;
+    }
+    QList<qint64> ids;
+    for (const auto& id : playlistIds) {
+        ids.append(id.toLongLong());
+    }
+    const QString dbPath = mixxx::flxxx3db::Database::defaultPath(s_pConfig);
+    m_exportCancel = std::make_shared<std::atomic_bool>(false);
+    m_exportState = QStringLiteral("running");
+    m_exportText = QStringLiteral("Preparing …");
+    m_exportProgress = 0.0;
+    emit exportChanged();
+    const auto cancel = m_exportCancel;
+    QPointer<QmlPcSyncProxy> self(this);
+    auto future = QtConcurrent::run([dbPath, root, ids, cancel, self]() {
+        return mixxx::flxxx3db::CdjExport::run(dbPath,
+                root,
+                ids,
+                [cancel, self](int done, int total, const QString& what) {
+                    QMetaObject::invokeMethod(
+                            qApp,
+                            [self, done, total, what]() {
+                                if (!self || self->m_exportState != QLatin1String("running")) {
+                                    return;
+                                }
+                                self->m_exportProgress = total > 0 ? double(done) / total : 0.0;
+                                if (!what.isEmpty()) {
+                                    self->m_exportText = QStringLiteral("%1 / %2  ·  %3").arg(done).arg(total).arg(what);
+                                }
+                                emit self->exportChanged();
+                            },
+                            Qt::QueuedConnection);
+                    return !cancel->load();
+                });
+    });
+    auto* pWatcher = new QFutureWatcher<mixxx::flxxx3db::CdjExport::Result>(this);
+    connect(pWatcher, &QFutureWatcherBase::finished, this, [this, pWatcher]() {
+        const auto result = pWatcher->result();
+        pWatcher->deleteLater();
+        m_exportProgress = 1.0;
+        if (!result.error.isEmpty()) {
+            m_exportState = QStringLiteral("error");
+            m_exportText = result.error;
+        } else {
+            m_exportState = QStringLiteral("done");
+            QStringList lines;
+            lines.append(QStringLiteral("%1 playlists, %2 songs (%3 copied), %4 covers.")
+                                 .arg(result.playlists)
+                                 .arg(result.tracks)
+                                 .arg(result.copied)
+                                 .arg(result.withArtwork));
+            if (result.withoutWaveform > 0) {
+                lines.append(QStringLiteral("%1 songs without waveform (not analysed in rekordbox).")
+                                     .arg(result.withoutWaveform));
+            }
+            if (!result.movedAside.isEmpty()) {
+                lines.append(QStringLiteral("The rekordbox library there was moved to %1.").arg(result.movedAside));
+            }
+            if (!result.warnings.isEmpty()) {
+                lines.append(QStringLiteral("%1 problems: %2").arg(result.warnings.size()).arg(result.warnings.mid(0, 3).join(QStringLiteral("; "))));
+            }
+            m_exportText = lines.join(QLatin1Char('\n'));
+        }
+        kLogger.warning() << "CDJ export:" << m_exportState << m_exportText;
+        emit exportChanged();
+    });
+    pWatcher->setFuture(future);
+}
+
+void QmlPcSyncProxy::cancelCdjExport() {
+    if (m_exportCancel) {
+        m_exportCancel->store(true);
+    }
+}
+
+void QmlPcSyncProxy::setImportState(const QString& state) {
+    if (m_importState != state) {
+        m_importState = state;
+        emit importStateChanged();
+    }
+}
+
 void QmlPcSyncProxy::confirmChanges() {
     m_changesConfirmed = true;
     writeChanges();
@@ -4654,6 +4851,9 @@ void QmlPcSyncProxy::addChange(QJsonObject change) {
         return; // nothing changes (already in the playlist, playlist gone, ...)
     }
     m_changes.append(change);
+    if (change.value(QStringLiteral("op")).toString() != QLatin1String("field")) {
+        m_listsChanged = true;
+    }
     if (serverAvailable()) {
         m_seenUids.append(change.value(QStringLiteral("uid")).toString());
     }
@@ -4670,12 +4870,14 @@ void QmlPcSyncProxy::changesAdded() {
     }
     saveChanges();
     emit changesChanged();
-    emit libraryChanged();
-    if (serverAvailable()) {
-        if (m_pWriteTimer) {
-            m_pWriteTimer->start(2000);
-        }
-    } else if (m_pcOnline) {
+    // Only values of tracks (stars, comment, title ...): the lists stay as they are, the rows
+    // show the new value through the notes (building all rows again makes the list twitch).
+    if (m_listsChanged || !serverAvailable()) {
+        emit libraryChanged();
+    }
+    m_listsChanged = false;
+    // Computer: written into master.db only with EXPORT TO REKORDBOX.
+    if (!serverAvailable() && m_pcOnline) {
         sendChanges();
     }
 }
@@ -5351,6 +5553,15 @@ void QmlPcSyncProxy::writeChanges() {
             m_lastBackup.secsTo(now) > kBackupMinutes * 60;
     QString error;
     const int count = static_cast<int>(m_changes.size());
+    // Only values of tracks (stars, comment, texts): FLXXX3 has them already, the library is not
+    // read again afterwards (that builds all rows of the list again: it twitches).
+    // ... and only when nobody else (rekordbox) changed master.db since it was read.
+    bool onlyFields = RekordboxMasterDb::changeStamp(dbPath()) == m_dbStamp;
+    for (const QJsonValue& value : std::as_const(m_changes)) {
+        if (value.toObject().value(QStringLiteral("op")).toString() != QLatin1String("field")) {
+            onlyFields = false;
+        }
+    }
     if (!RekordboxMasterDb::applyChanges(dbPath(), m_changes, backup, &m_newIds, &error)) {
         // No new try by itself (each try makes a backup): "write now" in the player.
         setChangesState(error.isEmpty() ? QStringLiteral("cannot write to rekordbox") : error);
@@ -5385,6 +5596,13 @@ void QmlPcSyncProxy::writeChanges() {
     kLogger.warning() << count << "changes written to rekordbox";
     setChangesState(QString());
     emit changesChanged();
+    if (onlyFields && m_dbStamp != 0 && !m_library.isEmpty()) {
+        m_dbStamp = m_writtenStamp;
+        return;
+    }
+    // The playlists as they are in master.db now are taken into flxxx3.db (the export is a
+    // request of the user too).
+    m_importRequested = true;
     m_dbStamp = 0;
     loadLocalCollection();
 #endif

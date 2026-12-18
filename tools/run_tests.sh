@@ -58,7 +58,7 @@ log="$WIN/mixxx-test.log"
 run_cpp() {
   (cd "$WIN/build-test" && cmd.exe /c "set QT_PLUGIN_PATH=$DEPS_WIN\\Qt6\\plugins&& set QML_IMPORT_PATH=$DEPS_WIN\\Qt6\\qml&& set PATH=$DEPS_WIN\\bin;%PATH%&& $(wslpath -w "$TEST_EXE") --gtest_filter=$1" >> "$log" 2>&1)
 }
-filters=("RekordboxFeatureTest.*")
+filters=("RekordboxFeatureTest.*:CdjExportTest.*")
 if [ $all -eq 1 ]; then
   # The QML start test and QmlLibraryProxyTest create the whole application
   # (CoreServices); after another instance in the same process they crash, so they run

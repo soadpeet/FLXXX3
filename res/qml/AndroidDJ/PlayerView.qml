@@ -483,7 +483,8 @@ Rectangle {
                 return what + " – saved in rekordbox once it is closed";
             if (state !== "")
                 return what + " not saved: " + state;
-            return what + " – saving …";
+            // Written only with EXPORT TO REKORDBOX (ADVANCED SETTINGS > LIBRARY).
+            return what + " not in rekordbox yet";
         }
         if (state === "sending")
             return what + " – sending to the PC …";
@@ -1121,7 +1122,10 @@ Rectangle {
     // The Android BACK key (from the main window): one step back; at the top the app goes to
     // the background and keeps playing (Android), elsewhere the question whether to close it.
     function backPressed() {
-        if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
+        if (cdjExport.opened) {
+            // EXPORT FOR CDJ: closes itself when it is not running.
+            return;
+        } else if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
             syncDialog.close();
             settingsDialog.close();
             folderDialog.close();
@@ -1682,7 +1686,7 @@ Rectangle {
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
-        || folderDialog.opened || syncDialog.opened || settingsDialog.opened
+        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened
         || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
@@ -6613,6 +6617,13 @@ Rectangle {
                 text: "Utility"
                 onClicked: settingsDialog.open()
             }
+            // PREPARATION on the computer: playlists onto a stick for the CDJs.
+            SideItem {
+                icon: "usb"
+                text: "Export for CDJ"
+                visible: root.prep && Mixxx.PcSync.serverAvailable
+                onClicked: cdjExport.open()
+            }
         }
         // The right edge: drag it to make the sidebar wider or narrower.
         MouseArea {
@@ -7180,6 +7191,9 @@ Rectangle {
 
         player: root
     }
+    DJ.CdjExportDialog {
+        id: cdjExport
+    }
     DJ.PlayerSettings {
         id: settingsDialog
 
@@ -7249,6 +7263,18 @@ Rectangle {
             onClicked: chip.clicked()
         }
     }
+    // The width of a menu: at least `base`, wider when a row needs it (e.g. "Add 12 tracks to
+    // playlist …"), at most the window.
+    function menuWidth(column, base, pad) {
+        let w = base;
+        if (column)
+            for (let i = 0; i < column.children.length; ++i) {
+                const c = column.children[i];
+                if (c.needWidth !== undefined)
+                    w = Math.max(w, Math.ceil(c.needWidth) + 2 * pad);
+            }
+        return Math.min(w, root.width - 8);
+    }
     component MenuRow: Rectangle {
         id: menuRow
 
@@ -7261,8 +7287,12 @@ Rectangle {
         height: Math.round(root.u * (root.desktop ? 1.9 : 2.6))
         radius: Math.round(root.u * 0.4)
         width: parent ? parent.width : 0
+        // The width the text needs (the menus grow with their longest row).
+        readonly property real needWidth: visible ? menuLabel.implicitWidth + 2 * root.u : 0
 
         Text {
+            id: menuLabel
+
             anchors.left: parent.left
             anchors.leftMargin: root.u
             anchors.verticalCenter: parent.verticalCenter
@@ -7398,7 +7428,7 @@ Rectangle {
         modal: true
         parent: Overlay.overlay
         padding: Math.round(root.u * (root.desktop ? 0.25 : 0.4))
-        width: Math.round(root.u * (root.desktop ? 12 : 16))
+        width: root.menuWidth(trackMenuColumn, Math.round(root.u * (root.desktop ? 12 : 16)), padding)
         x: parent ? (atX >= 0 ? Math.round(Math.min(atX, parent.width - width - 4)) : Math.round((parent.width - width) / 2)) : 0
         y: parent ? (atY >= 0 ? Math.round(Math.max(4, Math.min(atY, parent.height - height - 4))) : Math.round(parent.height * 0.25)) : 0
 
@@ -7416,6 +7446,8 @@ Rectangle {
         }
 
         contentItem: Column {
+            id: trackMenuColumn
+
             Text {
                 color: root.textMain
                 elide: Text.ElideRight
@@ -7549,7 +7581,7 @@ Rectangle {
         modal: true
         parent: Overlay.overlay
         padding: Math.round(root.u * (root.desktop ? 0.25 : 0.4))
-        width: Math.round(root.u * (root.desktop ? 11 : 16))
+        width: root.menuWidth(playlistActionsColumn, Math.round(root.u * (root.desktop ? 11 : 16)), padding)
         x: parent ? (atX >= 0 ? Math.round(Math.min(atX, parent.width - width - 4)) : Math.round((parent.width - width) / 2)) : 0
         y: parent ? (atY >= 0 ? Math.round(Math.max(4, Math.min(atY, parent.height - height - 4))) : Math.round(parent.height * 0.25)) : 0
 
@@ -7567,6 +7599,8 @@ Rectangle {
         }
 
         contentItem: Column {
+            id: playlistActionsColumn
+
             Text {
                 bottomPadding: Math.round(root.u * 0.4)
                 color: root.textDim
@@ -8750,7 +8784,9 @@ Rectangle {
         radius: height / 2
         // Phone: changes wait for the next sync all the time; that is told in the sync window,
         // here only (and shortly) what went wrong. It lay over the songs of the list.
-        visible: root.changesText !== "" && !root.libraryCovered && !root.nowPlayingOpen && (Mixxx.PcSync.serverAvailable || changesProblem.running)
+        // Computer: only while an export runs or went wrong (the waiting changes are listed in
+        // ADVANCED SETTINGS > LIBRARY).
+        visible: root.changesText !== "" && !root.libraryCovered && !root.nowPlayingOpen && (Mixxx.PcSync.serverAvailable ? Mixxx.PcSync.changesState !== "" && Mixxx.PcSync.changesState !== "confirm" : changesProblem.running)
         width: Math.min(parent.width - 2 * root.u, changesLabel.implicitWidth + Math.round(root.u * 2))
         z: 20
 
@@ -8787,7 +8823,8 @@ Rectangle {
     // an OK here. They can all be looked at first.
     Connections {
         function onChangesChanged() {
-            if (Mixxx.PcSync.changesState === "confirm" && root.visible && !reviewDialog.opened)
+            // Computer: the export is started in ADVANCED SETTINGS > LIBRARY, the list is there.
+            if (Mixxx.PcSync.changesState === "confirm" && root.visible && !reviewDialog.opened && !Mixxx.PcSync.serverAvailable)
                 reviewDialog.open();
         }
 

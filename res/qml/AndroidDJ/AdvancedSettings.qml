@@ -176,8 +176,9 @@ Rectangle {
             width: areaView.width
 
             Repeater {
-                // SYNC (the phone fetches the Rekordbox collection) only on the computer.
-                model: Mixxx.PcSync.serverAvailable ? AdvSettings.areas.concat(["SYNC"]) : AdvSettings.areas
+                // SYNC (the phone fetches the Rekordbox collection) and LIBRARY (rekordbox import /
+                // export) only on the computer.
+                model: Mixxx.PcSync.serverAvailable ? AdvSettings.areas.concat(["LIBRARY", "SYNC"]) : AdvSettings.areas
 
                 Btn {
                     required property string modelData
@@ -464,7 +465,220 @@ Rectangle {
                 color: "#8a8a8a"
                 font.pixelSize: root.u * 1.0
                 text: "Settings for this area follow."
-                visible: root.area !== "INFO" && root.area !== "ABOUT" && root.area !== "SYNC" && AdvSettings.inArea(root.area).length === 0
+                visible: root.area !== "INFO" && root.area !== "ABOUT" && root.area !== "SYNC" && root.area !== "LIBRARY" && AdvSettings.inArea(root.area).length === 0
+            }
+            // LIBRARY (computer): rekordbox is only read and written on request. IMPORT takes what
+            // changed in rekordbox into FLXXX3, EXPORT writes the changes of FLXXX3 (playlists,
+            // stars, comments, texts) into master.db (a backup of it is made before).
+            Column {
+                id: libraryPanel
+
+                // DISCARD ALL: a second tap within a few seconds.
+                property bool discardArmed: false
+                // LIBRARY FOLDER: the answer to the last choice ("" = fine) and a noted move.
+                property string moveResult: ""
+                property string pendingMove: ""
+
+                onVisibleChanged: {
+                    if (visible) {
+                        moveResult = "";
+                        pendingMove = Mixxx.DeviceStatus.pendingLibraryMove();
+                    }
+                }
+                readonly property int waiting: Mixxx.PcSync.pendingChanges
+                readonly property string state: Mixxx.PcSync.changesState
+                readonly property var lines: visible && waiting >= 0 ? Mixxx.PcSync.changeDescriptions() : []
+
+                spacing: root.u * 0.7
+                visible: root.area === "LIBRARY"
+                width: settingsView.width - root.u
+
+                Timer {
+                    interval: 4000
+                    running: libraryPanel.discardArmed
+                    onTriggered: libraryPanel.discardArmed = false
+                }
+                // ---- where the library is kept (settings, databases, analyses) ----
+                Text {
+                    color: "#ffffff"
+                    font.bold: true
+                    font.pixelSize: root.u * 1.1
+                    text: "LIBRARY FOLDER"
+                }
+                Text {
+                    color: "#d0d0d0"
+                    font.pixelSize: root.u * 0.95
+                    text: libraryPanel.visible ? Mixxx.DeviceStatus.libraryFolder() : ""
+                    width: parent.width
+                    wrapMode: Text.WrapAnywhere
+                }
+                Row {
+                    spacing: root.u * 0.8
+
+                    Btn {
+                        text: "CHANGE …"
+                        width: root.u * 19
+                        onClicked: {
+                            libraryPanel.moveResult = "";
+                            if (folderDialog.item)
+                                folderDialog.item.open();
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: libraryPanel.moveResult !== "" ? "#e05050" : "#8a8a8a"
+                        font.pixelSize: root.u * 0.95
+                        text: libraryPanel.moveResult !== "" ? libraryPanel.moveResult
+                            : libraryPanel.pendingMove !== "" ? "Moves to " + libraryPanel.pendingMove + " when FLXXX3 starts the next time (the old folder stays as a backup)"
+                            : "The library is copied to the new folder at the next start."
+                        width: libraryPanel.width - root.u * 20
+                        wrapMode: Text.Wrap
+                    }
+                }
+                Row {
+                    spacing: root.u * 0.8
+                    visible: libraryPanel.pendingMove !== ""
+
+                    Btn {
+                        text: "CLOSE FLXXX3 NOW"
+                        width: root.u * 19
+                        onClicked: Mixxx.DeviceStatus.quitApp()
+                    }
+                    Btn {
+                        text: "CANCEL MOVE"
+                        width: root.u * 14
+                        onClicked: {
+                            Mixxx.DeviceStatus.cancelLibraryMove();
+                            libraryPanel.pendingMove = Mixxx.DeviceStatus.pendingLibraryMove();
+                        }
+                    }
+                }
+                Loader {
+                    id: folderDialog
+
+                    active: libraryPanel.visible && Qt.platform.os !== "android"
+                    source: "LibraryFolderDialog.qml"
+
+                    Connections {
+                        function onChosen(path) {
+                            // A folder that is not empty: a new folder "FLXXX3 Library" in it.
+                            let result = Mixxx.DeviceStatus.moveLibraryTo(path);
+                            if (result.indexOf("not empty") >= 0)
+                                result = Mixxx.DeviceStatus.moveLibraryTo(path + "/FLXXX3 Library");
+                            libraryPanel.moveResult = result;
+                            libraryPanel.pendingMove = Mixxx.DeviceStatus.pendingLibraryMove();
+                        }
+
+                        ignoreUnknownSignals: true
+                        target: folderDialog.item
+                    }
+                }
+                Item {
+                    height: root.u * 0.6
+                    width: 1
+                }
+                Text {
+                    color: "#ffffff"
+                    font.bold: true
+                    font.pixelSize: root.u * 1.1
+                    text: "REKORDBOX"
+                }
+                Text {
+                    color: "#8a8a8a"
+                    font.pixelSize: root.u * 0.9
+                    text: "FLXXX3 reads and writes the rekordbox library (master.db) only when you press a button here."
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                }
+                Row {
+                    spacing: root.u * 0.8
+
+                    Btn {
+                        text: "IMPORT FROM REKORDBOX"
+                        width: root.u * 19
+                        onClicked: Mixxx.PcSync.importFromRekordbox()
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Mixxx.PcSync.importState === "importing" || Mixxx.PcSync.importState.startsWith("done") ? "#8a8a8a" : "#e05050"
+                        font.pixelSize: root.u * 0.95
+                        text: Mixxx.PcSync.importState === "" ? "" : Mixxx.PcSync.importState === "importing" ? "Importing …" : Mixxx.PcSync.importState.startsWith("done") ? "Imported at " + Mixxx.PcSync.importState.substring(5) : Mixxx.PcSync.importState
+                    }
+                }
+                Row {
+                    spacing: root.u * 0.8
+
+                    Btn {
+                        // Unusually many changes (or a big deletion): the list below first, then
+                        // EXPORT ANYWAY.
+                        danger: libraryPanel.state === "confirm"
+                        opacity: libraryPanel.waiting > 0 ? 1 : 0.4
+                        text: libraryPanel.state === "confirm" ? "EXPORT ANYWAY" : "EXPORT TO REKORDBOX"
+                        width: root.u * 19
+                        onClicked: {
+                            if (libraryPanel.waiting === 0)
+                                return;
+                            if (libraryPanel.state === "confirm")
+                                Mixxx.PcSync.confirmChanges();
+                            else
+                                Mixxx.PcSync.writeChangesNow();
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: libraryPanel.state === "" || libraryPanel.state === "waiting" ? "#8a8a8a" : "#e05050"
+                        font.pixelSize: root.u * 0.95
+                        text: libraryPanel.waiting === 0 ? "Nothing to export"
+                            : (libraryPanel.waiting === 1 ? "1 change waits" : libraryPanel.waiting + " changes wait")
+                              + (libraryPanel.state === "confirm" ? " – many tracks go out of playlists: please check them below"
+                                 : libraryPanel.state === "waiting" ? " – written once rekordbox is closed"
+                                 : libraryPanel.state !== "" ? " – " + libraryPanel.state : "")
+                        width: libraryPanel.width - root.u * 20
+                        wrapMode: Text.Wrap
+                    }
+                }
+                // The changes that wait, in words.
+                Rectangle {
+                    border.color: "#3a3a3a"
+                    color: "#101010"
+                    height: Math.min(root.u * 16, changeList.contentHeight + root.u)
+                    visible: libraryPanel.lines.length > 0
+                    width: parent.width
+
+                    ListView {
+                        id: changeList
+
+                        anchors.fill: parent
+                        anchors.margins: root.u * 0.5
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        model: libraryPanel.lines
+
+                        delegate: Text {
+                            required property string modelData
+
+                            color: "#d0d0d0"
+                            elide: Text.ElideRight
+                            font.pixelSize: root.u * 0.9
+                            text: modelData
+                            width: ListView.view.width
+                        }
+                    }
+                }
+                Btn {
+                    danger: libraryPanel.discardArmed
+                    text: libraryPanel.discardArmed ? "TAP AGAIN TO DISCARD" : "DISCARD ALL"
+                    visible: libraryPanel.waiting > 0
+                    width: root.u * 19
+                    onClicked: {
+                        if (!libraryPanel.discardArmed) {
+                            libraryPanel.discardArmed = true;
+                            return;
+                        }
+                        libraryPanel.discardArmed = false;
+                        Mixxx.PcSync.discardChanges();
+                    }
+                }
             }
             // SYNC: the phone (FLXXX3 PLAYER mode) fetches the Rekordbox collection of this
             // computer over the home network. rekordbox.xml is only read, never written.

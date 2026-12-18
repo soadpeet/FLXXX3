@@ -12,6 +12,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -93,6 +94,12 @@ class QmlPcSyncProxy : public QObject {
     // "" (all written / sent), "waiting" (computer: rekordbox is open), "sending" (phone),
     // otherwise an error.
     Q_PROPERTY(QString changesState READ changesState NOTIFY changesChanged)
+    // IMPORT FROM REKORDBOX: "" (not yet), "importing", "done HH:mm" or the error.
+    Q_PROPERTY(QString importState READ importState NOTIFY importStateChanged)
+    // EXPORT FOR CDJ: "" (nothing), "running", "done", "error"; the text and 0..1 with it.
+    Q_PROPERTY(QString exportState READ exportState NOTIFY exportChanged)
+    Q_PROPERTY(QString exportText READ exportText NOTIFY exportChanged)
+    Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportChanged)
     // Computer: master.db of rekordbox (empty setting: the usual place).
     Q_PROPERTY(QString dbPath READ dbPath WRITE setDbPath NOTIFY serverChanged)
     // Computer: the music folders of FLXXX3 are the library; rekordbox tracks outside of them
@@ -329,6 +336,33 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE QStringList changeDescriptions() const;
     /// Computer: many changes were looked at and are wanted: write them.
     Q_INVOKABLE void confirmChanges();
+    /// Computer: takes over what changed in rekordbox (master.db) into the library of FLXXX3.
+    /// Only on request (ADVANCED SETTINGS > LIBRARY), never by itself.
+    QString importState() const {
+        return m_importState;
+    }
+    Q_INVOKABLE void importFromRekordbox();
+
+    // ---- EXPORT FOR CDJ (computer, PREPARATION): playlists onto a stick or into a folder ----
+    /// The drives to export to: [{root, name, sizeGb, freeGb, kind}] (kind: "empty",
+    /// "flxxx3", "rekordbox"; not the system drive).
+    Q_INVOKABLE QVariantList exportDrives() const;
+    /// "empty", "flxxx3" (FLXXX3 exported there before) or "rekordbox".
+    Q_INVOKABLE QString exportTargetKind(const QString& root) const;
+    /// The playlists of the library as a tree in order: [{id, name, depth, folder, count}].
+    Q_INVOKABLE QVariantList exportPlaylists() const;
+    /// Starts the export in the background (a library of rekordbox there is moved aside).
+    Q_INVOKABLE void startCdjExport(const QString& root, const QVariantList& playlistIds);
+    Q_INVOKABLE void cancelCdjExport();
+    QString exportState() const {
+        return m_exportState;
+    }
+    QString exportText() const {
+        return m_exportText;
+    }
+    double exportProgress() const {
+        return m_exportProgress;
+    }
     /// Computer: the waiting changes are thrown away (master.db stays as it is).
     Q_INVOKABLE void discardChanges();
     int outsideCount() const {
@@ -368,6 +402,8 @@ class QmlPcSyncProxy : public QObject {
     void onAirChanged();
     void libraryChanged();
     void changesChanged();
+    void importStateChanged();
+    void exportChanged();
     /// Files were moved by moveFiles: old url -> new url.
     void filesMoved(const QVariantMap& urls);
 
@@ -426,6 +462,8 @@ class QmlPcSyncProxy : public QObject {
     // playlist changes
     void addChange(QJsonObject change);
     void changesAdded(); // after one or several new changes: saved, shown and sent
+    // A change since the last changesAdded() that is more than a value of a track.
+    bool m_listsChanged = false;
     bool m_collectChanges = false; // several at once: changesAdded() only after the last one
     bool applyToLibrary(const QJsonObject& change);
     // Computer: the marked tracks into the playlists in memory; those rekordbox knows by now
@@ -503,7 +541,8 @@ class QmlPcSyncProxy : public QObject {
     bool usesMasterDb() const;
     /// Reads the library (flxxx3.db, synced with master.db) in the background; its end calls
     /// loadLocalCollection() again.
-    void startLibraryRead(qint64 stamp);
+    void startLibraryRead(qint64 stamp, bool import);
+    void setImportState(const QString& state);
     void mergeMusicFolders(QJsonObject* pLibrary);
     qint64 musicFoldersStamp() const;
     QString describeChange(const QJsonObject& change) const;
@@ -579,6 +618,15 @@ class QmlPcSyncProxy : public QObject {
     // Computer: master.db read in the background right at the start (while the window is
     // built); loadLocalCollection takes it when it is done.
     QFuture<QPair<QJsonObject, QString>> m_prefetch;
+    // IMPORT FROM REKORDBOX: asked for / running in the background.
+    bool m_importRequested = false;
+    bool m_prefetchImport = false;
+    QString m_importState;
+    // EXPORT FOR CDJ
+    QString m_exportState;
+    QString m_exportText;
+    double m_exportProgress = 0.0;
+    std::shared_ptr<std::atomic_bool> m_exportCancel;
     qint64 m_prefetchStamp = 0;
     qint64 m_writtenStamp = 0;            // computer: master.db after our last write
     QDateTime m_lastBackup;               // computer

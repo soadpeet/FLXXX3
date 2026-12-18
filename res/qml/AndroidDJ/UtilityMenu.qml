@@ -23,6 +23,8 @@ Rectangle {
     property bool fourDecks: false
     property int beatMatchMode: 1
     property string quantizeBeat: "1"
+    // Windows / desktop: some points are grouped differently (OUTPUT).
+    readonly property bool desktop: Qt.platform.os !== "android"
 
     // Blocks touches for the main window below (BEAT FX etc.).
     MouseArea {
@@ -84,19 +86,18 @@ Rectangle {
     property string recordDir: Mixxx.Config.androidSetting("recordDir", "")
     Mixxx.ControlProxy { id: brightnessProxy; group: "[AndroidDJ]"; key: "brightness" }
 
-    // Opens ADVANCED SETTINGS: bottom right, below the (shorter) right column, so that it never
-    // covers the left column on low screens (phones).
+    // Opens ADVANCED SETTINGS: top right, in the row of the mode tiles.
     Rectangle {
         border.color: advancedTap.pressed ? "#1f8fe0" : "#4a4a4a"
         color: advancedTap.pressed ? "#3a3a3a" : "#202020"
-        height: root.u * 2.4
+        height: root.u * 3.2
         width: root.u * 17
 
         anchors {
-            bottom: parent.bottom
-            bottomMargin: root.u * 0.8
             right: parent.right
             rightMargin: root.u
+            top: parent.top
+            topMargin: root.u * 0.5
         }
 
         Text {
@@ -112,23 +113,23 @@ Rectangle {
             onTapped: root.advancedRequested()
         }
     }
-    // The mode, with the same symbols as in the Utility of the player: bottom left, below the
-    // left column.
+    // The mode, with the same symbols as in the Utility of the player: top left, all tiles the
+    // same size.
     Row {
         spacing: root.u * 0.4
 
         anchors {
-            bottom: parent.bottom
-            bottomMargin: root.u * 0.8
             left: parent.left
             leftMargin: root.u
+            top: parent.top
+            topMargin: root.u * 0.5
         }
 
         Repeater {
             model: [
-                { id: "dj", t: "DJ", icon: "disc", w: 7 },
-                { id: "player", t: "PLAYER", icon: "note", w: 10 },
-                { id: "prep", t: "PREPARATION", icon: "sliders", w: 13 }]
+                { id: "dj", t: "DJ", icon: "disc" },
+                { id: "player", t: "PLAYER", icon: "note" },
+                { id: "prep", t: "PREPARATION", icon: "sliders" }]
 
             Rectangle {
                 id: modeTile
@@ -139,8 +140,8 @@ Rectangle {
                 border.color: active || modeTap.pressed ? "#27a8e0" : "#4a4a4a"
                 border.width: active ? 2 : 1
                 color: active ? "#13283a" : (modeTap.pressed ? "#3a3a3a" : "#202020")
-                height: root.u * 2.4
-                width: root.u * modelData.w
+                height: root.u * 3.2
+                width: root.u * 11
 
                 Row {
                     anchors.centerIn: parent
@@ -170,19 +171,6 @@ Rectangle {
             }
         }
     }
-    Text {
-        color: "#ffffff"
-        font.bold: true
-        font.pixelSize: root.u * 1.4
-        text: "SHORTCUT"
-
-        anchors {
-            left: parent.left
-            leftMargin: root.u
-            top: parent.top
-            topMargin: root.u * 0.5
-        }
-    }
     // Left column: deck settings and vinyl speed.
     Column {
         id: leftColumn
@@ -194,7 +182,7 @@ Rectangle {
             left: parent.left
             leftMargin: root.u
             top: parent.top
-            topMargin: root.u * 2.6
+            topMargin: root.u * 4.3
         }
 
         DJ.SectionTitle { u: root.u; text: "DECK SETTING"; width: parent.width }
@@ -392,7 +380,7 @@ Rectangle {
             right: parent.right
             rightMargin: root.u
             top: parent.top
-            topMargin: root.u * 2.6
+            topMargin: root.u * 4.3
         }
 
         DJ.SectionTitle { u: root.u; text: "WAVEFORM COLOR"; width: parent.width }
@@ -514,6 +502,8 @@ Rectangle {
             }
             Column {
                 spacing: 3
+                // Phone: MASTER directly here (there is no stream output).
+                visible: !root.desktop
 
                 DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "MASTER" }
                 DJ.Segmented {
@@ -524,6 +514,37 @@ Rectangle {
                     width: root.u * 13
 
                     onActivated: index => monoMixdown.value = index === 0 ? 1 : 0
+                }
+            }
+            // PC: OUTPUT opens the settings of the outputs (MASTER, STREAM OUTPUT, more later).
+            Column {
+                spacing: 3
+                visible: root.desktop
+
+                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "OUTPUT" }
+                Rectangle {
+                    border.color: "#cfcfcf"
+                    color: outputTap.pressed ? "#3a3a3a" : "#2a2a2a"
+                    height: root.u * 2.5
+                    width: root.u * 13
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: root.u * 0.4
+                        anchors.rightMargin: root.u * 0.4
+                        color: "#ffffff"
+                        elide: Text.ElideRight
+                        font.bold: true
+                        font.pixelSize: root.u * 0.75
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "SETTINGS  \u203A"
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    TapHandler {
+                        id: outputTap
+
+                        onTapped: outputMenu.open()
+                    }
                 }
             }
         }
@@ -568,7 +589,8 @@ Rectangle {
                 }
                 // AUTO GAIN: every track is measured once (loudness) and played at about the same
                 // loudness. The value is kept with the advanced settings.
-                Item { height: root.u * 0.9; width: 1 }
+                // Phone: no gap, so that it stands next to the folder of the recordings.
+                Item { height: root.u * 0.9; width: 1; visible: root.desktop }
                 DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "AUTO GAIN" }
                 DJ.Segmented {
                     fontSize: root.u * 0.95
@@ -680,48 +702,11 @@ Rectangle {
                         }
                     }
                 }
-                // STREAM OUTPUT (Windows): the set also to a second playback device, e.g. a
-                // virtual audio cable for streaming (the main output usually runs over ASIO).
-                Item { height: root.u * 0.3; width: 1; visible: Mixxx.StreamOutput.available }
-                DJ.FieldLabel {
-                    font.pixelSize: root.u * 0.85
-                    text: "STREAM OUTPUT"
-                    visible: Mixxx.StreamOutput.available
-                }
-                Rectangle {
-                    readonly property string status: Mixxx.StreamOutput.status
-
-                    border.color: status === "running" ? "#3ad06a" : (Mixxx.StreamOutput.device !== "" && status !== "starting" ? "#ff6060" : "#cfcfcf")
-                    color: streamTap.pressed ? "#3a3a3a" : "#2a2a2a"
-                    height: root.u * 2.4
-                    visible: Mixxx.StreamOutput.available
-                    width: root.u * 12
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: root.u * 0.4
-                        anchors.rightMargin: root.u * 0.4
-                        color: "#ffffff"
-                        elide: Text.ElideRight
-                        font.bold: true
-                        font.pixelSize: root.u * 0.75
-                        horizontalAlignment: Text.AlignHCenter
-                        // Off, the device (green frame while it runs), or the error.
-                        text: Mixxx.StreamOutput.device === "" ? "OFF"
-                            : (parent.status === "running" || parent.status === "starting" ? Mixxx.StreamOutput.device : parent.status)
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    TapHandler {
-                        id: streamTap
-
-                        onTapped: streamPicker.open()
-                    }
-                }
             }
         }
     }
-    StreamOutputPicker {
-        id: streamPicker
+    OutputMenu {
+        id: outputMenu
     }
     FolderPicker {
         id: recordFolderPicker

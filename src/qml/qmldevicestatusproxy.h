@@ -104,6 +104,12 @@ class QmlDeviceStatusProxy : public QObject {
     // ADVANCED SETTINGS > INFO: where the log is, and SHARE LOG (Android: share menu,
     // desktop: opens the folder).
     Q_INVOKABLE QString logFilePath() const;
+    // FLXXX3 (computer): the folder of the library (settings, databases, analyses) and its move
+    // to another folder at the next start ("" from moveLibraryTo: noted; else the reason).
+    Q_INVOKABLE QString libraryFolder() const;
+    Q_INVOKABLE QString moveLibraryTo(const QString& path);
+    Q_INVOKABLE QString pendingLibraryMove() const;
+    Q_INVOKABLE void cancelLibraryMove();
     Q_INVOKABLE void shareLog();
     // SOURCE > EJECT: ejects the stick of a slot (from 1). Result: 0 = safe to unplug, 1 = failed
     // (files in use), 2 = the system storage settings were opened (Android).

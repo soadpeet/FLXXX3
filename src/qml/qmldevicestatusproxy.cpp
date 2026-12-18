@@ -10,6 +10,7 @@
 #include "controllers/controller.h"
 #include "moc_qmldevicestatusproxy.cpp"
 #include "platform/platformservices.h"
+#include "util/cmdlineargs.h"
 #include "util/logging.h"
 
 namespace mixxx {
@@ -174,6 +175,33 @@ void QmlDeviceStatusProxy::log(const QString& text) {
 
 QString QmlDeviceStatusProxy::logFilePath() const {
     return Logging::logFilePath();
+}
+
+QString QmlDeviceStatusProxy::libraryFolder() const {
+    return QDir::toNativeSeparators(QDir::cleanPath(CmdlineArgs::Instance().getSettingsPath()));
+}
+
+QString QmlDeviceStatusProxy::moveLibraryTo(const QString& path) {
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    return CmdlineArgs::Instance().requestLibraryMove(path);
+#else
+    Q_UNUSED(path);
+    return QStringLiteral("Not on this device.");
+#endif
+}
+
+QString QmlDeviceStatusProxy::pendingLibraryMove() const {
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    return CmdlineArgs::Instance().pendingLibraryMove();
+#else
+    return QString();
+#endif
+}
+
+void QmlDeviceStatusProxy::cancelLibraryMove() {
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    CmdlineArgs::Instance().cancelLibraryMove();
+#endif
 }
 
 int QmlDeviceStatusProxy::ejectStick(int slot) {

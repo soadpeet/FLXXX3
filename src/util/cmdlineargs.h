@@ -101,7 +101,20 @@ class CmdlineArgs final {
         return m_scaleFactor;
     }
 
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    /// FLXXX3 (computer): moves the library (the settings folder) to `target` at the next
+    /// start. "" when it is noted, else the reason in words.
+    QString requestLibraryMove(const QString& target) const;
+    /// The folder a move is noted for ("" when none).
+    QString pendingLibraryMove() const;
+    void cancelLibraryMove() const;
+#endif
+
   private:
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    // Follows a moved library and does a move asked for in the last run.
+    void followLibraryLocation();
+#endif
     enum class ParseMode {
         Initial,
         ForUserFeedback

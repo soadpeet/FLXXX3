@@ -9,6 +9,8 @@
 #endif
 
 #include <QCommandLineParser>
+#include <QFile>
+#include <QFileInfo>
 #include <QCoreApplication>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -21,6 +23,54 @@
 #include "util/assert.h"
 
 namespace {
+
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+// FLXXX3 (computer): the library (settings folder) can be moved to a folder of the user's choice
+// (ADVANCED SETTINGS > LIBRARY). Two small files in the folder it was in:
+//   flxxx3-move-to.txt   asked for, done at the next start (all files are copied)
+//   flxxx3-moved-to.txt  done: the library is there now (the old folder stays as a backup)
+const QString kMoveToFile = QStringLiteral("flxxx3-move-to.txt");
+const QString kMovedToFile = QStringLiteral("flxxx3-moved-to.txt");
+
+QString readFirstLine(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return QString();
+    }
+    return QString::fromUtf8(file.readLine()).trimmed();
+}
+
+bool writeLine(const QString& path, const QString& text) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        return false;
+    }
+    return file.write(text.toUtf8() + '\n') > 0;
+}
+
+// Copies all files and folders (without the two marker files). False: something failed.
+bool copyFolder(const QString& from, const QString& to) {
+    if (!QDir().mkpath(to)) {
+        return false;
+    }
+    const QDir source(from);
+    for (const QFileInfo& info : source.entryInfoList(
+                 QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+        if (info.fileName() == kMoveToFile || info.fileName() == kMovedToFile) {
+            continue;
+        }
+        const QString target = QDir(to).filePath(info.fileName());
+        if (info.isDir() && !info.isSymLink()) {
+            if (!copyFolder(info.absoluteFilePath(), target)) {
+                return false;
+            }
+        } else if (!QFile::copy(info.absoluteFilePath(), target)) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 
 bool calcUseColorsAuto() {
     // see https://no-color.org/
@@ -467,6 +517,9 @@ bool CmdlineArgs::parse(const QStringList& arguments, CmdlineArgs::ParseMode mod
     } else if (parser.isSet(settingsPathDeprecated)) {
         setSettingsPath(parser.value(settingsPathDeprecated));
     }
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    followLibraryLocation();
+#endif
 
     if (parser.isSet(resourcePath)) {
         m_resourcePath = parser.value(resourcePath);
@@ -564,3 +617,72 @@ bool CmdlineArgs::parse(const QStringList& arguments, CmdlineArgs::ParseMode mod
 
     return true;
 }
+
+#if defined(FLXXX3) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+void CmdlineArgs::followLibraryLocation() {
+    QString current = QDir::cleanPath(m_settingsPath);
+    QStringList seen;
+    for (int hop = 0; hop < 8 && !current.isEmpty() && !seen.contains(current); ++hop) {
+        seen.append(current);
+        const QDir dir(current);
+        // Asked for in the last run: copy now (nothing of it is open yet).
+        const QString moveTo = readFirstLine(dir.filePath(kMoveToFile));
+        if (!moveTo.isEmpty()) {
+            const QDir target(moveTo);
+            const bool empty = !target.exists() ||
+                    target.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)
+                            .isEmpty();
+            if (empty && copyFolder(current, moveTo)) {
+                writeLine(dir.filePath(kMovedToFile), QDir::cleanPath(moveTo));
+            } else {
+                // Left as it was: the library stays here.
+                writeLine(dir.filePath(QStringLiteral("flxxx3-move-failed.txt")),
+                        QDir::toNativeSeparators(moveTo));
+            }
+            QFile::remove(dir.filePath(kMoveToFile));
+        }
+        const QString movedTo = readFirstLine(dir.filePath(kMovedToFile));
+        if (movedTo.isEmpty() || !QFileInfo::exists(QDir(movedTo).filePath(QStringLiteral("mixxx.cfg")))) {
+            break;
+        }
+        current = QDir::cleanPath(movedTo);
+    }
+    QString path = QDir::toNativeSeparators(current);
+    if (!path.isEmpty() && !path.endsWith(QDir::separator())) {
+        path.append(QDir::separator());
+    }
+    m_settingsPath = path;
+}
+
+QString CmdlineArgs::requestLibraryMove(const QString& target) const {
+    const QString to = QDir::cleanPath(target);
+    const QString from = QDir::cleanPath(m_settingsPath);
+    if (to.isEmpty() || QDir(to).isRelative()) {
+        return QStringLiteral("Choose a folder.");
+    }
+    if (to.compare(from, Qt::CaseInsensitive) == 0 ||
+            to.startsWith(from + QLatin1Char('/'), Qt::CaseInsensitive)) {
+        return QStringLiteral("Choose a folder outside the library folder.");
+    }
+    const QDir dir(to);
+    if (dir.exists() &&
+            !dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty()) {
+        return QStringLiteral("The folder is not empty: choose an empty or a new folder.");
+    }
+    if (!QDir().mkpath(to)) {
+        return QStringLiteral("The folder cannot be made there.");
+    }
+    if (!writeLine(QDir(from).filePath(kMoveToFile), to)) {
+        return QStringLiteral("The move cannot be noted in the library folder.");
+    }
+    return QString();
+}
+
+QString CmdlineArgs::pendingLibraryMove() const {
+    return QDir::toNativeSeparators(readFirstLine(QDir(m_settingsPath).filePath(kMoveToFile)));
+}
+
+void CmdlineArgs::cancelLibraryMove() const {
+    QFile::remove(QDir(m_settingsPath).filePath(kMoveToFile));
+}
+#endif

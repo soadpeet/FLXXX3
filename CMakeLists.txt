@@ -3060,7 +3060,7 @@ if(BUILD_TESTING)
   endif()
   # FLXXX3: the Rekordbox import with the demo export in tests/flxxx3/data.
   if(FLXXX3)
-    list(APPEND src-mixxx-test src/test/rekordboxfeature_test.cpp)
+    list(APPEND src-mixxx-test src/test/rekordboxfeature_test.cpp src/test/cdjexport_test.cpp)
   endif()
   if(BUILD_BENCH)
     set(
@@ -4185,6 +4185,8 @@ if(QML)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlanalysisproxy.cpp)
   # FLXXX3's own library database (flxxx3.db), next to master.db and the Mixxx library.
   target_sources(mixxx-lib PRIVATE src/library/flxxx3/flxxx3db.cpp)
+  # EXPORT FOR CDJ: playlists onto a stick or into a folder like rekordbox (export.pdb, ANLZ).
+  target_sources(mixxx-lib PRIVATE src/library/flxxx3/cdjexport.cpp)
   # UTILITY > STREAM OUTPUT: second output of the set for OBS (Windows: WASAPI, own thread).
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlstreamoutputproxy.cpp)
   if(WIN32)
@@ -4217,6 +4219,9 @@ if(QML)
       target_compile_options(flxxx3_sqlite3mc PRIVATE -w)
     endif()
     target_link_libraries(mixxx-qml-lib PRIVATE flxxx3_sqlite3mc)
+    # EXPORT FOR CDJ: exportLibrary.db (Device Library Plus, SQLCipher 4) as well.
+    target_link_libraries(mixxx-lib PRIVATE flxxx3_sqlite3mc)
+    target_compile_definitions(mixxx-lib PRIVATE FLXXX3_CDJ_LIBRARY_PLUS)
     target_sources(mixxx-qml-lib PRIVATE src/qml/rekordboxmasterdb.cpp)
     target_compile_definitions(mixxx-qml-lib PRIVATE FLXXX3_REKORDBOX_DB)
   endif()
