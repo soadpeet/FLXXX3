@@ -293,8 +293,10 @@ PioneerDDJFLX4.init = function() {
     PioneerDDJFLX4.toggleLight(PioneerDDJFLX4.lights.deck1.vuMeter, false);
     PioneerDDJFLX4.toggleLight(PioneerDDJFLX4.lights.deck2.vuMeter, false);
 
-    engine.softTakeover("[Channel1]", "rate", true);
-    engine.softTakeover("[Channel2]", "rate", true);
+    // Tempo faders: soft takeover only after their start position is known (tempoSliderLSB).
+    // Mixxx drops the first value of a soft-takeover control, and that first value is the
+    // position the controller reports at the start: the deck then stayed at 0 % until the
+    // fader had passed the middle once.
     engine.softTakeover("[EffectRack1_EffectUnit1_Effect1]", "meta", true);
     engine.softTakeover("[EffectRack1_EffectUnit1_Effect2]", "meta", true);
     engine.softTakeover("[EffectRack1_EffectUnit1_Effect3]", "meta", true);
@@ -1322,7 +1324,13 @@ PioneerDDJFLX4.tempoSliderLSB = function(channel, control, value, status, group)
     const fullValue = (PioneerDDJFLX4.highResMSB[group].tempoSlider << 7) + value;
     PioneerDDJFLX4.tempoSliderFull[group] = fullValue;
     PioneerDDJFLX4.applyTempoSlider(group, fullValue);
+    if (!PioneerDDJFLX4.tempoTakeover[group]) {
+        PioneerDDJFLX4.tempoTakeover[group] = true;
+        engine.softTakeover(group, "rate", true);
+    }
 };
+// Soft takeover of the tempo fader is on (after its first position).
+PioneerDDJFLX4.tempoTakeover = {};
 
 // Last position of each tempo fader (14 bit), to follow it when the tempo range changes.
 PioneerDDJFLX4.tempoSliderFull = {};

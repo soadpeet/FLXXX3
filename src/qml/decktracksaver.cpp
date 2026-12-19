@@ -1,10 +1,12 @@
 #include "qml/decktracksaver.h"
 
 #include <QGuiApplication>
+#include <QPointer>
 
 #include "library/trackcollectionmanager.h"
 #include "mixer/playerinfo.h"
 #include "moc_decktracksaver.cpp"
+#include "track/keys.h"
 #include "track/track.h"
 #include "util/logger.h"
 
@@ -39,7 +41,6 @@ DeckTrackSaver::DeckTrackSaver(
 
 void DeckTrackSaver::slotTrackChanged(
         const QString& group, TrackPointer pNewTrack, TrackPointer pOldTrack) {
-    Q_UNUSED(group);
     Q_UNUSED(pOldTrack);
     if (!pNewTrack) {
         return;
@@ -52,6 +53,26 @@ void DeckTrackSaver::slotTrackChanged(
             static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
     // Also what changed while it was loaded (beat grid and cues of the computer).
     slotChanged();
+    // Diagnosis (user report 2026-12-19: after a while the decks showed no key, the library
+    // did): a track without a key on a deck, and a key that gets lost while loaded.
+    const Keys keys = pNewTrack->getKeys();
+    if (pNewTrack->getKeyText().isEmpty() ||
+            keys.getGlobalKey() == mixxx::track::io::key::INVALID) {
+        kLogger.warning() << "deck" << group << "loaded without key:" << pNewTrack->getLocation()
+                          << "text" << pNewTrack->getKeyText() << "version" << keys.getVersion()
+                          << keys.getSubVersion() << "id" << pNewTrack->getId();
+    }
+    QPointer<Track> pTrack = pNewTrack.get();
+    connect(pNewTrack.get(),
+            &Track::keyChanged,
+            this,
+            [pTrack, group]() {
+                if (pTrack && pTrack->getKeyText().isEmpty()) {
+                    kLogger.warning() << "deck" << group
+                                      << "track lost its key:" << pTrack->getLocation();
+                }
+            },
+            Qt::QueuedConnection);
 }
 
 void DeckTrackSaver::slotChanged() {

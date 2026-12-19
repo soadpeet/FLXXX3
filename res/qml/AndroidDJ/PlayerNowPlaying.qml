@@ -952,10 +952,13 @@ Rectangle {
 
                             anchors.fill: parent
                             onClicked: {
+                                // Taken first: adding rebuilds the chips, this delegate is gone after it.
+                                const player = root.player;
+                                const id = parent.modelData.id;
                                 if (parent.inside)
-                                    Mixxx.PcSync.removeFromPlaylist(parent.modelData.id, playlistChips.trackId);
-                                else if (Mixxx.PcSync.addToPlaylist(parent.modelData.id, playlistChips.trackId))
-                                    root.player.rememberPlaylist(parent.modelData.id);
+                                    Mixxx.PcSync.removeFromPlaylist(id, playlistChips.trackId);
+                                else if (Mixxx.PcSync.addToPlaylist(id, playlistChips.trackId))
+                                    player.rememberPlaylist(id);
                             }
                         }
                     }

@@ -402,6 +402,13 @@ Rectangle {
                 font.bold: true
                 font.pixelSize: Math.round(titleRow.height * 0.5)
                 text: root.track ? root.shiftedKey(root.track.keyText, pitchAdjustControl.value) : ""
+                // Diagnosis (2026-12-19: after a while no key above the BPM): what was shown.
+                onTextChanged: {
+                    if (text === "" && root.loaded)
+                        console.warn("FLXXX3 deck key empty: track", !!root.track, "keyText",
+                                root.track ? JSON.stringify(root.track.keyText) : "-",
+                                "shift", pitchAdjustControl.value);
+                }
             }
         }
         Text {
@@ -1049,6 +1056,12 @@ Rectangle {
                 font.bold: true
                 font.pixelSize: Math.round(Math.min(root.cdjLowerHeight * 0.15, parent.width / 2.6))
                 text: root.loaded && root.track ? root.shiftedKey(root.track.keyText, pitchAdjustControl.value) : ""
+                onTextChanged: {
+                    if (text === "" && root.loaded)
+                        console.warn("FLXXX3 deck key empty (tempo panel): track", !!root.track, "keyText",
+                                root.track ? JSON.stringify(root.track.keyText) : "-",
+                                "shift", pitchAdjustControl.value);
+                }
             }
         }
     }
