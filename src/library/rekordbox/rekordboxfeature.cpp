@@ -2094,6 +2094,19 @@ QThreadPool* prefetchPool() {
     static QThreadPool* const pPool = [] {
         auto* pool = new QThreadPool();
         pool->setMaxThreadCount(1);
+        // Before the end: what waits is dropped, the running one is waited for and the
+        // thread ends. Its connection to flxxx3.db (thread_local below) is then closed while
+        // the database driver is still there: closed at the very end, after the driver,
+        // FLXXX3 crashed in Qt6Sql.dll when it was closed (Windows, 2026-12-18 and -19).
+        if (QCoreApplication::instance()) {
+            QObject::connect(QCoreApplication::instance(),
+                    &QCoreApplication::aboutToQuit,
+                    QCoreApplication::instance(),
+                    [pool] {
+                        pool->clear();
+                        pool->waitForDone();
+                    });
+        }
         return pool;
     }();
     return pPool;
@@ -2758,6 +2771,16 @@ bool importLocalData(const TrackPointer& pTrack) {
     // More memory cues than FLXXX3 shows: its cues are not written back (would drop the rest).
     const bool watch = !RekordboxFeature::tooManyMemoryCues(entry.cues);
     if (takenBefore && pTrack->getBeats()) {
+        // The key is taken again when the track has none: the stamp can be saved while the
+        // track itself is not (Android ends the app before), then the deck showed no key for
+        // good, the library did (user report 2026-12-19, phone log 2026-12-22).
+        if (!entry.keyText.isEmpty() &&
+                pTrack->getKeys().getGlobalKey() == mixxx::track::io::key::INVALID) {
+            pTrack->setKeys(KeyFactory::makeBasicKeysNormalized(
+                    entry.keyText.section(QLatin1Char('/'), 0, 0).trimmed(),
+                    mixxx::track::io::key::USER));
+            qInfo() << "key of rekordbox taken again:" << location << entry.keyText;
+        }
         // A grid of rekordbox that an older FLXXX3 calculated (a little beside the beats):
         // once more, only the grid.
         if (pTrack->getBeats()->getSubVersion() == mixxx::rekordboxconstants::oldBeatsSubversion &&

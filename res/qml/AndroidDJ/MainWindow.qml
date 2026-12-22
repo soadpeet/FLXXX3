@@ -383,6 +383,54 @@ Item {
         target: playerLevelProxy
         value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected ? 1 : 0
     }
+    // Phone as a music player without a mixer: the mixer of the DJ mode (trims, EQs, filters,
+    // crossfader) stays where the controller left it, and a track played quieter (a trim turned
+    // down, an EQ cut) until the app started anew. Without a controller: all neutral. A controller
+    // that comes back reports its positions itself (position query of its script).
+    readonly property bool playerWithoutMixer: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected
+    onPlayerWithoutMixerChanged: if (playerWithoutMixer) neutralMixerTimer.restart()
+    Timer {
+        id: neutralMixerTimer
+
+        interval: 300
+        onTriggered: {
+            const before = [];
+            for (let i = 0; i < neutralMixer.count; ++i) {
+                const p = neutralMixer.objectAt(i);
+                if (!p)
+                    continue;
+                if (Math.abs(p.value - p.neutral) > 0.001)
+                    before.push(p.group + "," + p.key + "=" + p.value.toFixed(3));
+                p.value = p.neutral;
+            }
+            console.warn("FLXXX3 player without mixer: mixer neutral; changed:", before.length ? before.join(" ") : "nothing",
+                    "| AUTO GAIN", autoGainCheck.value, "player level", playerLevelProxy.value);
+        }
+    }
+    Mixxx.ControlProxy { id: autoGainCheck; group: "[ReplayGain]"; key: "ReplayGainEnabled" }
+    Instantiator {
+        id: neutralMixer
+
+        model: {
+            const list = [{ g: "[Master]", k: "crossfader", v: 0 }];
+            for (let n = 1; n <= 4; ++n) {
+                const ch = "[Channel" + n + "]";
+                list.push({ g: ch, k: "pregain", v: 1 });
+                list.push({ g: "[EqualizerRack1_" + ch + "_Effect1]", k: "parameter1", v: 1 });
+                list.push({ g: "[EqualizerRack1_" + ch + "_Effect1]", k: "parameter2", v: 1 });
+                list.push({ g: "[EqualizerRack1_" + ch + "_Effect1]", k: "parameter3", v: 1 });
+                list.push({ g: "[QuickEffectRack1_" + ch + "]", k: "super1", v: 0.5 });
+            }
+            return list;
+        }
+        delegate: Mixxx.ControlProxy {
+            required property var modelData
+            readonly property real neutral: modelData.v
+
+            group: modelData.g
+            key: modelData.k
+        }
+    }
     Mixxx.ControlProxy { id: colorFxStart; group: "[AndroidDJ]"; key: "color_fx" }
     Mixxx.ControlProxy { id: colorFxOnStart; group: "[AndroidDJ]"; key: "color_fx_on" }
     Mixxx.ControlProxy { id: eqModeProxy; group: "[AndroidDJ]"; key: "eq_mode" }

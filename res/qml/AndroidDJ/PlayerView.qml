@@ -1836,7 +1836,8 @@ Rectangle {
     // What was started since the program runs, the newest at the end (also what was skipped).
     property var played: []
     function notePlayed(entry) {
-        if (root.played[root.played.length - 1] !== entry)
+        const last = root.played[root.played.length - 1];
+        if (!last || last.url !== entry.url)
             root.played = root.played.slice(-499).concat([entry]);
     }
     // One at random. The tracks that played last (here and in the history) do not come: at
@@ -1912,13 +1913,23 @@ Rectangle {
         }
         let before = root.queueIndex - 1;
         if (root.shuffle) {
-            // The one that played before this one, if it is in the list.
+            // SHUFFLE goes forward only: back is the track that played before this one. Found by
+            // its file (the list is built anew after the start and when the library changes, so
+            // the entries are other objects then); not in the list any more: it comes in again.
             const list = root.played.slice();
-            list.pop();
-            while (list.length > 0 && root.queue.indexOf(list[list.length - 1]) < 0)
+            const now = root.queue[root.queueIndex];
+            while (list.length > 0 && (!list[list.length - 1].url || (now && list[list.length - 1].url === now.url)))
                 list.pop();
             if (list.length > 0) {
-                before = root.queue.indexOf(list.pop());
+                const last = list.pop();
+                before = root.queue.findIndex(e => e.url === last.url);
+                if (before < 0 && root.queueIndex >= 0) {
+                    const q = root.queue.slice();
+                    q.splice(root.queueIndex, 0, { url: last.url, info: last.info, row: -1 });
+                    root.queue = q;
+                    before = root.queueIndex;
+                    root.queueIndex++;
+                }
                 if (!root.prepDual)
                     root.played = list;
             }
@@ -6229,6 +6240,8 @@ Rectangle {
             return Qt.rgba(1, 1, 1, 0.07);
         return index % 2 ? Qt.rgba(1, 1, 1, 0.025) : "transparent";
     }
+    // Volume before the speaker switched the sound off.
+    property real volumeBeforeMute: 1
     Mixxx.ControlProxy {
         id: volumeProxy
 
@@ -6930,6 +6943,22 @@ Rectangle {
                 level: volumeProxy.value <= 0.001 ? 0 : (volumeProxy.value < 0.34 ? 1 : (volumeProxy.value < 0.67 ? 2 : 3))
                 name: "volume"
                 width: height
+
+                // Sound off / on (the volume before comes back). It lay on the bar, whose
+                // click opened the song screen.
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(root.u * 0.4)
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (volumeProxy.value > 0.001) {
+                            root.volumeBeforeMute = volumeProxy.value;
+                            volumeProxy.value = 0;
+                        } else {
+                            volumeProxy.value = root.volumeBeforeMute > 0.001 ? root.volumeBeforeMute : 1;
+                        }
+                    }
+                }
             }
             Item {
                 anchors.verticalCenter: parent.verticalCenter

@@ -335,13 +335,17 @@ Item {
         Mixxx.ControlProxy {
             id: pMasterLimiter
 
-            group: "[Main]"
+            // "[Master]": the engine has no "[Main]" for these (the limiter switch and a headroom
+            // change never reached it).
+            group: "[Master]"
             key: "limiter"
         },
         Mixxx.ControlProxy {
             id: pMasterGain
 
-            group: "[Main]"
+            // "[Master]": the engine has no "[Main]" for these (the limiter switch and a headroom
+            // change never reached it).
+            group: "[Master]"
             key: "gain"
         },
         Mixxx.ControlProxy {
@@ -394,7 +398,41 @@ Item {
         }
     ]
 
-    Component.onCompleted: {
+    Component.onCompleted: root.load()
+    // The engine controls ([Main] gain and limiter, [ReplayGain], the decks) may come only after
+    // this singleton: their proxies then had nothing ("does not exist") and the settings did not
+    // reach the engine (headroom and limiter never; on the phone AUTO GAIN at times). Once a
+    // second during the start: such proxies anew, and everything applied again when they work.
+    property int retries: 0
+    property Timer reconnect: Timer {
+        interval: 1000
+        repeat: true
+        running: true
+        onTriggered: {
+            const anew = [];
+            let missing = 0;
+            for (let i = 0; i < root.data.length; ++i) {
+                const p = root.data[i];
+                if (!p || p.key === undefined || p.initialized !== false)
+                    continue;
+                const key = p.key;
+                p.key = "";
+                p.key = key;
+                if (p.initialized)
+                    anew.push(p.group + "," + key);
+                else
+                    ++missing;
+            }
+            if (anew.length > 0) {
+                console.warn("FLXXX3 settings: controls connected after the start:", anew.join(" "));
+                root.load();
+            }
+            root.retries++;
+            if (missing === 0 || root.retries >= 30)
+                stop();
+        }
+    }
+    function load() {
         let own = {};
         try {
             own = JSON.parse(Mixxx.Config.androidSetting("adv_values", "{}")) || {};

@@ -1051,13 +1051,15 @@ Rectangle {
             }
 
             Text {
+                id: tempoKeyText
+
                 anchors.centerIn: parent
                 color: Math.abs(pitchAdjustControl.value) > 0.001 ? "#ff9a2e" : "#ffffff"
                 font.bold: true
                 font.pixelSize: Math.round(Math.min(root.cdjLowerHeight * 0.15, parent.width / 2.6))
                 text: root.loaded && root.track ? root.shiftedKey(root.track.keyText, pitchAdjustControl.value) : ""
-                onTextChanged: {
-                    if (text === "" && root.loaded)
+                onTextChanged: () => {
+                    if (tempoKeyText.text === "" && root.loaded)
                         console.warn("FLXXX3 deck key empty (tempo panel): track", !!root.track, "keyText",
                                 root.track ? JSON.stringify(root.track.keyText) : "-",
                                 "shift", pitchAdjustControl.value);

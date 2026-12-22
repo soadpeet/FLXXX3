@@ -81,6 +81,14 @@ ApplicationWindow {
     // Computer, ADVANCED SETTINGS > WINDOW: the monitor chosen while the app runs (1 and up);
     // 0 = none yet, the one of START counts.
     property int chosenScreen: 0
+    // The window was shown full screen once (the start).
+    property bool startShown: false
+    Timer {
+        id: startShownTimer
+
+        interval: 5000
+        onTriggered: root.startShown = true
+    }
     function moveToScreen(index) {
         const target = Qt.application.screens[index];
         if (isMobile || !target)
@@ -118,7 +126,10 @@ ApplicationWindow {
             const target = screens[Math.max(0, Math.min(wanted, screens.length) - 1)];
             if (target) {
                 root.screen = target;
-                if (root.desktopPlayer) {
+                // The start is always a maximized window (also the music player): a window placed in
+                // the middle of the monitor lay at the right edge, almost outside, with a second
+                // monitor at the laptop (2026-12-22). Switched to the player later: a window.
+                if (root.desktopPlayer && root.startShown) {
                     // The music player: a normal window, smaller than the screen and in its
                     // middle (it can be maximized as usual).
                     const w = Math.min(1280, Math.round(target.desktopAvailableWidth * 0.7));
@@ -126,8 +137,24 @@ ApplicationWindow {
                     root.visibility = Window.Windowed;
                     root.width = w;
                     root.height = h;
-                    root.x = target.virtualX + Math.round((target.desktopAvailableWidth - w) / 2);
-                    root.y = target.virtualY + Math.round((target.desktopAvailableHeight - h) / 2);
+                    root.x = target.virtualX + Math.max(0, Math.round((target.width - w) / 2));
+                    root.y = target.virtualY + Math.max(0, Math.round((target.height - h) / 2));
+                    return;
+                }
+                // (The mode of the last time comes only a little after the start.)
+                if (!root.startShown)
+                    startShownTimer.restart();
+                console.warn("FLXXX3 window: monitor", screens.indexOf(target) + 1, "of", screens.length,
+                        target.name, target.virtualX, target.virtualY, target.width, "x", target.height);
+                // The start: a maximized window on that monitor (first a small one that lies
+                // completely on it, else Windows maximizes it on the monitor it overlaps most).
+                if (!isMobile && !Mixxx.Config.configStartInFullscreenKey) {
+                    root.visibility = Window.Windowed;
+                    root.width = Math.max(root.minimumWidth, Math.min(root.width, Math.round(target.width * 0.8)));
+                    root.height = Math.max(root.minimumHeight, Math.min(root.height, Math.round(target.height * 0.8)));
+                    root.x = target.virtualX + 40;
+                    root.y = target.virtualY + 40;
+                    root.visibility = Window.Maximized;
                     return;
                 }
                 root.x = target.virtualX;
