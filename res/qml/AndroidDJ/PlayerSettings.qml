@@ -476,6 +476,33 @@ Popup {
                     text: "Sort into folders"
                     visible: dialog.player.desktop
                 }
+                // Computer: rekordbox is read and written only on request (as in ADVANCED SETTINGS >
+                // LIBRARY of the DJ mode, which the PLAYER and PREPARATION modes do not have).
+                ActionRow {
+                    readonly property string state: Mixxx.PcSync.importState
+
+                    action: "rbimport"
+                    hint: state === "importing" ? "Importing …"
+                        : state.startsWith("done") ? "Imported at " + state.substring(5)
+                        : state !== "" ? state : "Takes what changed in rekordbox"
+                    text: "Import from rekordbox"
+                    visible: dialog.player.desktop && Mixxx.PcSync.serverAvailable
+                }
+                ActionRow {
+                    readonly property int waiting: Mixxx.PcSync.pendingChanges
+                    readonly property string state: Mixxx.PcSync.changesState
+
+                    action: "rbexport"
+                    danger: state === "confirm"
+                    hint: waiting === 0 ? "Nothing to export"
+                        : (waiting === 1 ? "1 change waits" : waiting + " changes wait")
+                          + (state === "confirm" ? " – many tracks go out of playlists: check them first"
+                             : state === "waiting" ? " – written once rekordbox is closed"
+                             : state !== "" ? " – " + state : "")
+                    opacity: waiting > 0 ? 1 : 0.5
+                    text: state === "confirm" ? "Export to rekordbox (check first)" : "Export to rekordbox"
+                    visible: dialog.player.desktop && Mixxx.PcSync.serverAvailable
+                }
 
                 // ---- infos shown ----
                 SectionTitle {

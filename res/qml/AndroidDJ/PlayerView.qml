@@ -7026,6 +7026,16 @@ Rectangle {
             // scan ends (Connections below).
             if (!Mixxx.Library.libraryScanActive)
                 Mixxx.Library.rescanLibrary();
+        } else if (a === "rbimport") {
+            Mixxx.PcSync.importFromRekordbox();
+        } else if (a === "rbexport") {
+            // Unusually many changes (or a big deletion): the list first, written after its OK.
+            if (Mixxx.PcSync.changesState === "confirm") {
+                settingsDialog.close();
+                reviewDialog.open();
+            } else if (Mixxx.PcSync.pendingChanges > 0) {
+                Mixxx.PcSync.writeChangesNow();
+            }
         } else if (a === "foldersort") {
             settingsDialog.close();
             folderSort.open();
