@@ -619,12 +619,13 @@ void BaseTrackPlayerImpl::slotLoadFailed(TrackPointer pTrack, const QString& rea
     // was loaded before. Here we must unload the
     // We must unload the track m_pLoadedTrack as well
     if (pTrack == m_pLoadedTrack) {
-        qDebug() << "Failed to load track" << pTrack->getFileInfo() << reason;
+        qWarning() << "FLXXX3 load failed:" << getGroup() << pTrack->getLocation() << reason;
         slotTrackLoaded(TrackPointer(), pTrack);
     } else if (pTrack) {
-        qDebug() << "Stray failed to load track" << pTrack->getFileInfo() << reason;
+        qWarning() << "FLXXX3 load failed (older request):" << getGroup() << pTrack->getLocation()
+                   << reason;
     } else {
-        qDebug() << "Failed to load track (NULL track object)" << reason;
+        qWarning() << "FLXXX3 load failed: no track" << getGroup() << reason;
     }
     m_pChannelToCloneFrom = nullptr;
 
@@ -673,6 +674,9 @@ void BaseTrackPlayerImpl::slotTrackLoaded(TrackPointer pNewTrack,
         // that it is not needed anymore.
 
         // Update the BPM and duration values that are stored in ControlObjects
+        qWarning().noquote() << "FLXXX3 loaded:" << getGroup() << m_pLoadedTrack->getInfo()
+                             << "| BPM" << QString::number(m_pLoadedTrack->getBpm(), 'f', 2)
+                             << "| key" << m_pLoadedTrack->getKeyText();
         m_pDuration->set(m_pLoadedTrack->getDuration());
         m_pFileBPM->set(m_pLoadedTrack->getBpm());
         m_pKey->set(m_pLoadedTrack->getKey());
@@ -907,7 +911,11 @@ void BaseTrackPlayerImpl::slotSetAndConfirmTrackMenuControl(bool visible) {
 void BaseTrackPlayerImpl::slotSetReplayGain(mixxx::ReplayGain replayGain) {
     // Do not change replay gain when track is playing because
     // this may lead to an unexpected volume change.
-    if (m_pPlay->get() == 0.0) {
+    // FLXXX3: the music player on the phone takes it at once (EnginePregain goes there
+    // smoothly). Else a new track played at another level than all others the first time.
+    if (m_pPlay->get() == 0.0 ||
+            ControlObject::toBool(ConfigKey(
+                    QStringLiteral("[ReplayGain]"), QStringLiteral("PlayerLevel")))) {
         setReplayGain(ReplayGainSettings::deckRatio(replayGain));
     } else {
         m_replaygainPending = true;

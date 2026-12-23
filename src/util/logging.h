@@ -23,12 +23,23 @@ Q_DECLARE_OPERATORS_FOR_FLAGS(LogFlags);
 
 /// Default log level for (console) logs.
 constexpr LogLevel kLogLevelDefault = LogLevel::Warning;
+#ifdef FLXXX3
+// FLXXX3 keeps the logs of many starts (see kLogFilesKept in logging.cpp).
+constexpr qint64 kLogMaxFileSizeDefault = 10'000'000; // 10 MB
+#else
 constexpr qint64 kLogMaxFileSizeDefault = 100'000'000; // 100 MB
+#endif
 
 /// Default log level for flushing the buffered log stream.
 /// This is required to ensure that all buffered messages have
 /// been written before Mixxx crashes.
+#ifdef FLXXX3
+// Android ends the app without a word: warnings that were still buffered were lost, most
+// phone logs ended seconds after the start.
+constexpr LogLevel kLogFlushLevelDefault = LogLevel::Warning;
+#else
 constexpr LogLevel kLogFlushLevelDefault = LogLevel::Critical;
+#endif
 
 /// Utility class for accessing the logging settings that are
 /// configured at startup.

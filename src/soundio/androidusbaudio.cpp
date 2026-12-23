@@ -6,6 +6,7 @@
 
 #include "controllers/midi/flx10jogscreen.h"
 #include "controllers/supportedcontrollers.h"
+#include "util/flxhealthlog.h"
 
 #include <android/log.h>
 #include <libusb.h>
@@ -585,6 +586,7 @@ void AndroidUsbAudio::fill(Slot& slot) {
         const bool have = (w - r) >= static_cast<uint64_t>(frames);
         if (!have) {
             ++m_underruns;
+            mixxx::FlxHealthLog::s_driverDropouts.fetch_add(1, std::memory_order_relaxed);
             std::memset(p, 0, bytes);
         } else {
             for (int f = 0; f < frames; ++f) {

@@ -32,6 +32,7 @@
 #include "qml/qmldlgpreferencesproxy.h"
 #include "qml/qmlrecordingproxy.h"
 #include "soundio/soundmanager.h"
+#include "util/flxhealthlog.h"
 #include "util/versionstore.h"
 #include "waveform/guitick.h"
 #include "waveform/overviewtype.h"
@@ -423,6 +424,9 @@ QmlApplication::QmlApplication(
     QmlCoreServices::instance()->setInitializationProgress(65, tr("skin"));
     QmlCoreServices::instance()->setReady();
     flxStartMark("main window built (ready)");
+#ifdef FLXXX3
+    new FlxHealthLog(this);
+#endif
 
     connect(&m_autoReload,
             &QmlAutoReload::triggered,

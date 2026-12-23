@@ -258,6 +258,13 @@ void mediaCommand(JNIEnv*, jclass, jstring command, jlong value) {
                     }
                     return;
                 }
+                // Pauses, jumps and song changes that came from outside the app (headset, car,
+                // notification, another app taking the sound).
+                if (!cmd.startsWith(QLatin1String("browse"))) {
+                    qWarning().noquote() << "FLXXX3 system command:"
+                                         << QString(cmd).replace(QLatin1Char('\n'), QLatin1Char(' '))
+                                         << ms;
+                }
                 if (s_mediaCommandHandler) {
                     s_mediaCommandHandler(cmd, ms);
                 }

@@ -1308,6 +1308,24 @@ Rectangle {
         }
     }
     readonly property bool playing: playProxy.value > 0
+    // Phone: at which level each track plays (reports "suddenly quieter").
+    Mixxx.ControlProxy { id: logGain; group: root.activeGroup; key: "replaygain" }
+    Mixxx.ControlProxy { id: logPeak; group: root.activeGroup; key: "replaygain_peak" }
+    Mixxx.ControlProxy { id: logTrim; group: root.activeGroup; key: "pregain" }
+    Mixxx.ControlProxy { id: logVolume; group: root.activeGroup; key: "volume" }
+    Mixxx.ControlProxy { id: logMaster; group: "[Master]"; key: "gain" }
+    Mixxx.ControlProxy { id: logLimiter; group: "[Master]"; key: "limiter_reduction_db" }
+    Mixxx.ControlProxy { id: logPlayerLevel; group: "[ReplayGain]"; key: "PlayerLevel" }
+    Mixxx.ControlProxy { id: logAutoGain; group: "[ReplayGain]"; key: "ReplayGainEnabled" }
+    Timer {
+        interval: 15000
+        running: !root.desktop && root.active && root.playing && root.currentLogUrl !== ""
+        onTriggered: console.warn("FLXXX3 level:", root.current ? root.current.title : "", "| auto gain", logAutoGain.value,
+            "player", logPlayerLevel.value, "gain", logGain.value.toFixed(3), "peak", logPeak.value.toFixed(3),
+            "trim", logTrim.value.toFixed(2), "volume", logVolume.value.toFixed(2), "master", logMaster.value.toFixed(2),
+            "limiter dB", logLimiter.value.toFixed(1))
+    }
+    readonly property string currentLogUrl: root.current ? String(root.current.url || "") : ""
 
     // ---- the system player (Android): note in the status bar, small player in the pulled
     // down notifications, keeps the app alive in the background ----
@@ -1564,9 +1582,41 @@ Rectangle {
             eject.value = 0;
         }
     }
+    // A track of the player that was still loading when the mode was changed came onto the empty
+    // deck afterwards and played in the DJ view. Looked for a moment longer (more than 500 ms
+    // apart: a second EJECT within that time loads the track again).
+    property string leftUrl: ""
+    Timer {
+        id: leftTimer
+
+        property int tries: 0
+
+        interval: 700
+        repeat: true
+        onTriggered: {
+            if (root.active || --tries < 0) {
+                stop();
+                return;
+            }
+            const track = Mixxx.PlayerManager.getPlayer("[Channel1]").currentTrack;
+            const plain = url => { try { return decodeURIComponent(String(url)); } catch (e) { return String(url); } };
+            if (loaded1.value > 0 && track && plain(track.trackLocationUrl) === plain(root.leftUrl)) {
+                console.warn("FLXXX3 player: track came after the change to the DJ view, ejected");
+                play1.value = 0;
+                eject1.value = 1;
+                eject1.value = 0;
+            }
+        }
+    }
     onActiveChanged: {
         root.carTell("");
+        leftTimer.stop();
         if (!root.active) {
+            root.leftUrl = root.current ? String(root.queue[root.queueIndex].url) : "";
+            if (root.leftUrl !== "") {
+                leftTimer.tries = 4;
+                leftTimer.start();
+            }
             Mixxx.DeviceStatus.stopMediaPlayer();
             root.nowPlayingOpen = false;
             root.resumePosition = root.current ? positionProxy.value : -1;
@@ -1632,6 +1682,20 @@ Rectangle {
         return true;
     }
 
+    // A track of the search while a list plays: it plays now, then the list it was goes on (also
+    // with SHUFFLE). Before, the found tracks took the place of the playlist.
+    function playFound(info, url, row) {
+        if (!root.searchOpen || root.prep || root.queueIndex < 0 || root.queue.length < 2 || root.queueDone)
+            return false;
+        const q = root.queue.slice();
+        q.splice(root.queueIndex + 1, 0, { url: url, info: Object.assign({}, info, { url: url }), row: row, queued: true });
+        root.queue = q;
+        root.startedUrl = url;
+        if (!root.desktop)
+            root.nowPlayingOpen = true;
+        root.playIndex(root.queueIndex + 1);
+        return true;
+    }
     function playRow(row) {
         if (!root.tracklist)
             return;
@@ -1642,6 +1706,8 @@ Rectangle {
         // whole list is built right after (it takes a moment with long lists).
         const firstInfo = root.tracklist.rowInfo(row);
         firstInfo.url = String(root.tracklist.getUrl(row));
+        if (root.playFound(firstInfo, firstInfo.url, row))
+            return;
         root.startedUrl = firstInfo.url;
         root.setList([{ url: firstInfo.url, info: firstInfo, row: row }], 0);
         // Computer: the track shows in the bar, the library stays.
@@ -1651,9 +1717,14 @@ Rectangle {
         Qt.callLater(root.buildQueue, row, firstInfo.url);
     }
     // Source PC: the queue is the open list without the tracks that are not on this device.
-    function playPc(index) {
+    // newList: this list from now on, also in the search (the SHUFFLE button above the tracks).
+    function playPc(index, newList) {
+        // (Before the keyboard goes: that can still change the word and with it the list.)
+        const chosen = root.simpleList[index];
         root.closeKeyboard();
-        if (root.askBeforeLoad(() => root.playPc(index)))
+        if (root.askBeforeLoad(() => root.playPc(index, newList)))
+            return;
+        if (!newList && chosen && chosen.url && root.playFound(chosen, chosen.url, -1))
             return;
         const list = [];
         let start = -1;
@@ -1868,7 +1939,7 @@ Rectangle {
         if (i < 0)
             return;
         root.shuffle = true;
-        root.playPc(i);
+        root.playPc(i, true);
     }
     function queueTrack(info, url, playNext) {
         if (!url)
@@ -1887,7 +1958,8 @@ Rectangle {
         root.queuedAhead++;
     }
     function next(automatic) {
-        if (root.queue.length === 0 || root.askBeforeLoad(() => root.next(automatic)))
+        // (The end of a track can come just after the change to the DJ view.)
+        if (!root.active || root.queue.length === 0 || root.askBeforeLoad(() => root.next(automatic)))
             return;
         const random = root.shuffle && root.queuedAhead === 0 ? root.pickRandom(root.queue, root.queueIndex) : -1;
         if (root.queuedAhead > 0 && root.queueIndex + 1 < root.queue.length) {

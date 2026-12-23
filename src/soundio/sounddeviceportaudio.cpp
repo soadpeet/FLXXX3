@@ -454,6 +454,10 @@ SoundDeviceStatus SoundDevicePortAudio::open(bool isClkRefDevice, int syncBuffer
         m_clkRefTimer.start();
     }
     m_pStream.store(pStream, std::memory_order_release);
+#ifdef FLXXX3
+    qWarning().noquote() << "FLXXX3 sound opened:" << getDisplayName() << "|"
+                         << m_sampleRate.toDouble() << "Hz |" << currentLatencyMSec << "ms";
+#endif
 
     return SoundDeviceStatus::Ok;
 }
@@ -531,6 +535,8 @@ bool SoundDevicePortAudio::openAndroidUsb(int framesPerBuffer) {
         return false;
     }
     m_pAndroidUsb = std::move(pOutput);
+    qWarning().noquote() << "FLXXX3 sound opened:" << getDisplayName() << "| own USB driver |"
+                         << sampleRate << "Hz |" << m_pAndroidUsb->latencyMs() << "ms";
     ControlObject::set(
             ConfigKey(kAppGroup, QStringLiteral("output_latency_ms")),
             m_pAndroidUsb->latencyMs());

@@ -2,6 +2,7 @@
 
 #include "util/androidcrashlog.h"
 
+#include <android/api-level.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -10,11 +11,16 @@
 #include <unwind.h>
 
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QDir>
+#include <QJniEnvironment>
+#include <QJniObject>
 #include <QStandardPaths>
 #include <QtDebug>
 #include <cstdint>
 #include <cstring>
+
+#include "util/versionstore.h"
 
 namespace mixxx {
 namespace androidcrashlog {
@@ -140,6 +146,69 @@ QString property(const char* name) {
     return QString::fromUtf8(value);
 }
 
+/// Android's own record of how the app ended last time (Android 11 and newer): crash, not
+/// responding, memory, closed by the user. The app cannot write that itself.
+void logLastExit() {
+    if (android_get_device_api_level() < 30) {
+        return;
+    }
+    QJniEnvironment env;
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    const QJniObject manager = context.callObjectMethod("getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            QJniObject::fromString(QStringLiteral("activity")).object<jstring>());
+    if (!manager.isValid()) {
+        return;
+    }
+    const QString package = context.callObjectMethod("getPackageName", "()Ljava/lang/String;").toString();
+    const QJniObject list = manager.callObjectMethod("getHistoricalProcessExitReasons",
+            "(Ljava/lang/String;II)Ljava/util/List;",
+            nullptr,
+            0,
+            8);
+    if (env.checkAndClearExceptions() || !list.isValid()) {
+        return;
+    }
+    const int count = list.callMethod<jint>("size");
+    for (int i = 0; i < count; ++i) {
+        const QJniObject info = list.callObjectMethod("get", "(I)Ljava/lang/Object;", i);
+        // Not the helper process that restarts the app.
+        if (info.callObjectMethod("getProcessName", "()Ljava/lang/String;").toString() != package) {
+            continue;
+        }
+        static const char* const kReasons[] = {"unknown",
+                "ended itself",
+                "killed by a signal",
+                "LOW MEMORY",
+                "CRASH (Java)",
+                "CRASH (native)",
+                "NOT RESPONDING",
+                "start failed",
+                "permission changed",
+                "TOO MUCH CPU OR MEMORY",
+                "closed by the user",
+                "user stopped",
+                "dependency died",
+                "other",
+                "frozen",
+                "package changed",
+                "app updated"};
+        const int reason = info.callMethod<jint>("getReason");
+        const QDateTime time =
+                QDateTime::fromMSecsSinceEpoch(info.callMethod<jlong>("getTimestamp"));
+        qWarning().noquote()
+                << "FLXXX3 last exit" << time.toString(Qt::ISODate) << "|"
+                << (reason >= 0 && reason < static_cast<int>(std::size(kReasons))
+                                   ? kReasons[reason]
+                                   : "unknown")
+                << "| status" << info.callMethod<jint>("getStatus") << "| memory"
+                << info.callMethod<jlong>("getRss") / 1024 << "MB |"
+                << info.callObjectMethod("getDescription", "()Ljava/lang/String;").toString();
+        break;
+    }
+    env.checkAndClearExceptions();
+}
+
 } // namespace
 
 QString logFolder() {
@@ -154,13 +223,14 @@ QString logFolder() {
 
 void install(const QString& folder) {
     qWarning().noquote() << "FLXXX3 start" << QDateTime::currentDateTime().toString(Qt::ISODate)
-                         << "| device" << property("ro.product.manufacturer")
+                         << "| version" << VersionStore::version() << "| device" << property("ro.product.manufacturer")
                          << property("ro.product.model") << "| Android"
                          << property("ro.build.version.release") << "(API"
                          << property("ro.build.version.sdk") + ") | chip"
                          << property("ro.soc.manufacturer") << property("ro.soc.model")
                          << property("ro.board.platform") << "| ABI"
                          << property("ro.product.cpu.abi");
+    logLastExit();
 
     if (folder.isEmpty()) {
         return;

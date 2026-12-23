@@ -381,6 +381,9 @@ Item {
     Binding {
         property: "value"
         target: playerLevelProxy
+        // Only once the control is there: started in the PLAYER mode the value was set before
+        // and lost, everything played 6 dB and more too quiet until a change of the mode.
+        when: playerLevelProxy.initialized
         value: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected ? 1 : 0
     }
     // Phone as a music player without a mixer: the mixer of the DJ mode (trims, EQs, filters,

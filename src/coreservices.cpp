@@ -71,6 +71,7 @@
 #include "sources/soundsourceproxy.h"
 #include "util/clipboard.h"
 #include "util/db/dbconnectionpooled.h"
+#include "util/flxhealthlog.h"
 #include "util/font.h"
 #include "util/logger.h"
 #include "util/screensavermanager.h"
@@ -484,6 +485,8 @@ void CoreServices::initializeLogging() {
             logFlags);
 #ifdef __ANDROID__
     mixxx::androidcrashlog::install(sharedLogDir);
+#elif defined(FLXXX3)
+    mixxx::FlxHealthLog::logStart();
 #endif
 }
 

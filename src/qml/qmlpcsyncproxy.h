@@ -638,6 +638,8 @@ class QmlPcSyncProxy : public QObject {
     bool m_syncAfterSend = false;         // phone: sync() waits for the changes to go out
     bool m_notesSent = false;             // phone: the notes of this sync went out already
     bool m_gridsSent = false;             // phone: the beat grids too
+    void takeSyncedKey(const TrackPointer& pTrack);
+    QHash<QString, QString> m_keyLookup;           // phone: file key -> musical key
     QHash<QString, SyncedCues> m_cueLookup;        // phone: file key -> cues of the computer
     QHash<QString, QPair<QString, QString>> m_cueEdits; // phone: file -> cues, cues before
     QTimer* m_pCueTimer = nullptr;

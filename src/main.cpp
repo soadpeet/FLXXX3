@@ -355,7 +355,12 @@ int main(int argc, char * argv[]) {
 
     int exitCode = runMixxx(&app, args);
 
+#ifdef FLXXX3
+    // A log without this line: crashed or ended by the system.
+    qWarning() << "FLXXX3 end: closed normally, code" << exitCode;
+#else
     qDebug() << "Mixxx shutdown complete with code" << exitCode;
+#endif
 
     mixxx::Logging::shutdown();
 

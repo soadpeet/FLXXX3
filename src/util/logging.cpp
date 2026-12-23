@@ -23,6 +23,14 @@
 
 namespace {
 
+/// Number of old log files (one for each start).
+#ifdef FLXXX3
+// The phone starts the app about ten times a day; the logs are read every few days.
+constexpr int kLogFilesKept = 80;
+#else
+constexpr int kLogFilesKept = 10;
+#endif
+
 /// Mutex guarding s_logfile.
 QMutex s_mutexLogfile;
 
@@ -243,14 +251,14 @@ QString rotateLogFilesAndGetFilePath(const QString& logDirPath) {
 
     QString logFilePath;
     // Rotate old logfiles.
-    for (int i = 9; i >= 0; --i) {
+    for (int i = kLogFilesKept - 1; i >= 0; --i) {
         const QString logFileName = (i == 0) ? QString("mixxx.log")
                                              : QString("mixxx.log.%1").arg(i);
         logFilePath = logDir.absoluteFilePath(logFileName);
         if (QFileInfo::exists(logFilePath)) {
             QString olderLogFilePath =
                     logDir.absoluteFilePath(QString("mixxx.log.%1").arg(i + 1));
-            // This should only happen with number 10
+            // This should only happen with the last number
             if (QFileInfo::exists(olderLogFilePath)) {
                 QFile::remove(olderLogFilePath);
             }

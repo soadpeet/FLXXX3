@@ -1689,6 +1689,7 @@ add_library(
   src/util/fileaccess.cpp
   src/util/fileinfo.cpp
   src/util/filename.cpp
+  src/util/flxhealthlog.cpp
   src/util/font.cpp
   src/util/imagefiledata.cpp
   src/util/imagefiledata.cpp

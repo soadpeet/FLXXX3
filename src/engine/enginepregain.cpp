@@ -8,6 +8,8 @@
 #include "util/math.h"
 #include "util/sample.h"
 
+#include <algorithm>
+
 namespace {
 
 // Bends the speed to gain curve for a natural vinyl sound
@@ -30,6 +32,7 @@ EnginePregain::EnginePregain(const QString& group)
           m_scratching(false),
           m_fPrevGain(1.0),
           m_prevLevelGain(1.0),
+          m_playerGain(1.0),
           m_bSmoothFade(false) {
     m_pPotmeterPregain = new ControlAudioTaperPot(ConfigKey(group, "pregain"), -12, 12, 0.5);
     //Replay Gain things
@@ -148,20 +151,40 @@ void EnginePregain::process(CSAMPLE* pInOut, const std::size_t bufferSize) {
 
     m_pTotalGain->set(totalGain);
 
+#ifdef FLXXX3
     // Without a mixer (music player on the phone) nobody needs the 6 dB of room that the trims
-    // and faders of the DJ view have: the track plays at the level of other music players.
-    // With AUTO GAIN: about -5 LUFS (a loud club track), a quieter track up to its loudest
-    // sample (no clipping).
+    // and faders of the DJ view have: the track plays at the level of its file. With AUTO GAIN
+    // every track at the same loudness, -8 LUFS. (Before, each track went up to its loudest
+    // sample: tracks of the same loudness played up to 5 dB apart.) A track with high peaks may
+    // go 3 dB over, the limiter of the main output takes them.
     CSAMPLE_GAIN levelGain = 1;
     if (s_pPlayerLevel->toBool() && !m_pPassthroughEnabled->toBool()) {
-        levelGain = 1.0f / kReferenceGain;
+        CSAMPLE_GAIN wanted = 1.0f; // not measured yet, or AUTO GAIN off: as the file is
         if (s_pEnableReplayGain->toBool() && fReplayGain > 0) {
+            constexpr double kPlayerAboveDeckDb = 6.0; // -14 + 6 = -8 LUFS
             const auto peak = static_cast<CSAMPLE_GAIN>(m_pCOReplayGainPeak->get());
-            const CSAMPLE_GAIN loudest = fReplayGain * (peak > 0.01f ? peak : 1.0f);
-            levelGain = math_clamp(
-                    1.0f / loudest, 1.0f, static_cast<CSAMPLE_GAIN>(db2ratio(9.0)));
+            wanted = std::min(fReplayGain * static_cast<CSAMPLE_GAIN>(db2ratio(kPlayerAboveDeckDb)),
+                    static_cast<CSAMPLE_GAIN>(db2ratio(3.0)) / (peak > 0.01f ? peak : 1.0f));
+            wanted = math_clamp(wanted, 0.0f, 10.0f);
         }
+        if (m_dSpeed == 0.0 || m_dOldSpeed == 0.0) {
+            m_playerGain = wanted;
+        } else {
+            // Measured while it plays: there within about a second, no jump.
+            const double seconds = static_cast<double>(bufferSize) / 2.0 / 44100.0;
+            const auto step = static_cast<CSAMPLE_GAIN>(db2ratio(6.0 * seconds));
+            m_playerGain = math_clamp(wanted, m_playerGain / step, m_playerGain * step);
+        }
+        const auto deckGain = math_clamp(fReplayGainCorrection, 0.0f, 10.0f);
+        if (deckGain > 0.0f) {
+            levelGain = m_playerGain / deckGain;
+        }
+    } else {
+        m_playerGain = 1.0f;
     }
+#else
+    const CSAMPLE_GAIN levelGain = 1;
+#endif
     m_prevLevelGain = levelGain;
     totalGain *= levelGain;
 

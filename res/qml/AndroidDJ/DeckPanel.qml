@@ -403,7 +403,7 @@ Rectangle {
                 font.pixelSize: Math.round(titleRow.height * 0.5)
                 text: root.track ? root.shiftedKey(root.track.keyText, pitchAdjustControl.value) : ""
                 // Diagnosis (2026-12-19: after a while no key above the BPM): what was shown.
-                onTextChanged: {
+                onTextChanged: () => {
                     if (text === "" && root.loaded)
                         console.warn("FLXXX3 deck key empty: track", !!root.track, "keyText",
                                 root.track ? JSON.stringify(root.track.keyText) : "-",

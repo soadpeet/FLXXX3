@@ -785,6 +785,12 @@ Popup {
                     text: "Playback"
                 }
                 SwitchRow {
+                    checked: AdvSettings.values.autoGain !== 0
+                    hint: "Every track at the same loudness. A new track is measured while it plays the first time."
+                    text: "Auto gain"
+                    onClicked: AdvSettings.set("autoGain", AdvSettings.values.autoGain !== 0 ? 0 : 1)
+                }
+                SwitchRow {
                     checked: dialog.player.showKeys
                     hint: "Highlights keys in the library that match the playing track (Camelot). The key must be shown in the library."
                     text: "Show matching keys"

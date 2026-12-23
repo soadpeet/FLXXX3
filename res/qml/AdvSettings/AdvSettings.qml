@@ -29,6 +29,9 @@ Item {
     // tracks (PrepDeck). Only together with playerMode. Kept for the next start.
     property bool prepMode: Mixxx.Config.androidSetting("prep_mode", "0") === "1"
     onPrepModeChanged: Mixxx.Config.setAndroidSetting("prep_mode", prepMode ? "1" : "0")
+    // For the log: in which mode a fault happened.
+    readonly property string modeName: prepMode ? "PREPARATION" : (playerMode ? "PLAYER" : "DJ")
+    onModeNameChanged: console.warn("FLXXX3 mode:", modeName)
 
     readonly property var areas: ["AUDIO", "WAVEFORM", "WINDOW", "BEAT FX", "JOGWHEEL", "START", "INFO", "ABOUT"]
 

@@ -44,6 +44,8 @@ class EnginePregain : public EngineObject {
     static ControlObject* s_pPlayerLevel;
     ControlObject* m_pCOReplayGainPeak;
     CSAMPLE_GAIN m_prevLevelGain;
+    // Music player without a mixer: the gain of the track, follows a new value smoothly.
+    CSAMPLE_GAIN m_playerGain;
     bool m_bSmoothFade;
     PerformanceTimer m_timer;
 };

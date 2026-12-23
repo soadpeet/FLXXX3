@@ -38,6 +38,10 @@ void Controller::setOpen(bool open) {
     if (open != m_bIsOpen &&
             getDataRepresentationProtocol() == DataRepresentationProtocol::MIDI) {
         s_openControllers.fetch_add(open ? 1 : -1);
+#ifdef FLXXX3
+        qWarning().noquote() << "FLXXX3 controller" << (open ? "connected:" : "closed:")
+                             << getName();
+#endif
         if (open) {
             const QMutexLocker locker(&s_lastOpenedMutex);
             s_lastOpenedName = getName();

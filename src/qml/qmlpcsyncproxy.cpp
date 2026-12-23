@@ -1,6 +1,7 @@
 #if defined(_WIN32) && !defined(NOMINMAX)
 #define NOMINMAX // windows.h: no macros min / max
 #endif
+#include "track/keyfactory.h"
 #include "track/keyutils.h"
 #include "util/flxstartmark.h"
 #include "qml/qmlpcsyncproxy.h"
@@ -6185,6 +6186,24 @@ void QmlPcSyncProxy::setAppliedCues(const QString& id, const QString& text) {
 
 void QmlPcSyncProxy::installCueLookup() {
     m_cueLookup.clear();
+    m_keyLookup.clear();
+    if (!serverAvailable()) {
+        for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+            const QJsonObject track = value.toObject();
+            const QString text = track.value(QStringLiteral("key")).toString();
+            const QString url = m_matches.value(track.value(QStringLiteral("id")).toString())
+                                        .value(QStringLiteral("url"))
+                                        .toString();
+            if (!text.isEmpty() && !url.isEmpty()) {
+                m_keyLookup.insert(RekordboxFeature::localKey(QUrl(url).toLocalFile()), text);
+            }
+        }
+        // Tracks loaded before the list was there.
+        const QHash<QString, TrackPointer> loaded = tracksInPlayers(false);
+        for (const TrackPointer& pTrack : loaded) {
+            takeSyncedKey(pTrack);
+        }
+    }
     if (serverAvailable() || m_library.value(QStringLiteral("cueSync")).toInt() != 1) {
         return;
     }
@@ -6205,7 +6224,24 @@ void QmlPcSyncProxy::installCueLookup() {
     QTimer::singleShot(0, this, &QmlPcSyncProxy::comparePlayerCues);
 }
 
+// A phone paired with a computer does not look for the key itself, and the key of the computer
+// only came into the lists: the deck showed none, and no matching keys (phone logs 2026-12-22
+// and -23).
+void QmlPcSyncProxy::takeSyncedKey(const TrackPointer& pTrack) {
+    if (!pTrack || pTrack->getKey() != mixxx::track::io::key::INVALID) {
+        return;
+    }
+    const QString text = m_keyLookup.value(RekordboxFeature::localKey(pTrack->getLocation()))
+                                 .section(QLatin1Char('/'), 0, 0)
+                                 .trimmed();
+    if (KeyUtils::guessKeyFromText(text) == mixxx::track::io::key::INVALID) {
+        return;
+    }
+    pTrack->setKeys(KeyFactory::makeBasicKeysNormalized(text, mixxx::track::io::key::USER));
+}
+
 void QmlPcSyncProxy::trackLoadedOnPhone(const TrackPointer& pTrack) {
+    takeSyncedKey(pTrack);
     const QString key = RekordboxFeature::localKey(pTrack->getLocation());
     if (!m_cueLookup.contains(key)) {
         return;

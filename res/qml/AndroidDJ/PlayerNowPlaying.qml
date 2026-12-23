@@ -34,7 +34,9 @@ Rectangle {
 
         interval: 250
         onTriggered: {
-            if (!Qt.inputMethod.visible)
+            // Marked text: Android can take the keyboard away for its cut and copy window, the
+            // editing goes on (a tap elsewhere saves).
+            if (!Qt.inputMethod.visible && !(root.editItem && root.editItem.selectedText.length > 0))
                 root.finishComment(true);
         }
     }
