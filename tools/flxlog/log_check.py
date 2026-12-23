@@ -3,6 +3,7 @@
 """Reads the FLXXX3 logs of the PC and the phone and lists what went wrong.
 
     python3 -I log_check.py [--days N] [--phone IP:PORT] [--pc-only] [--all]
+    python3 -I log_check.py --file FLXXX3-log-....txt     a log sent with UTILITY > SEND LOG
 
 Only reads: PC logs from the settings folder, crashes from the Windows event log, phone logs
 through adb (copied to ~/flxxx3-logs/phone, which also keeps logs the phone has rotated away).
@@ -11,6 +12,7 @@ import argparse
 import collections
 import datetime as dt
 import hashlib
+import os
 import pathlib
 import re
 import subprocess
@@ -34,7 +36,7 @@ HARMLESS = re.compile(
 # Normal events of the app, not faults.
 EVENT = re.compile(
     r"^FLXXX3 (start|end|loaded|level|mode|status|system command|sound opened|controller"
-    r"|player without mixer|last exit|window|settings|player: track came)"
+    r"|player without mixer|output changed|last exit|window|settings|player: track came|send log)"
 )
 BAD_EXIT = re.compile(r"CRASH|NOT RESPONDING|LOW MEMORY|TOO MUCH|start failed|killed by a signal")
 FAULT = re.compile(r"^FLXXX3 (blocked|dropouts|load failed|deck key empty)")
@@ -160,6 +162,27 @@ def report(title, files, since, show_all, ends_normally=False):
             print(f"{stamp}  {text[:220]}")
 
 
+def check_bundle(path, show_all):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    head, *parts = re.split(r"^===== (.+?) =====$", text, flags=re.M)
+    print(head.strip())
+    folder = STORE / "received" / path.stem
+    folder.mkdir(parents=True, exist_ok=True)
+    files = []
+    for name, body in zip(parts[::2], parts[1::2]):
+        if name == "CRASHES":
+            print("\n-- crashes\n" + body.strip()[-6000:])
+            continue
+        found = re.fullmatch(r"LOG (mixxx\.log(?:\.\d+)?) \| (\S+)", name)
+        if found:
+            target = folder / found[1]
+            target.write_text(body.lstrip("\n"), encoding="utf-8")
+            stamp = dt.datetime.fromisoformat(found[2]).timestamp()
+            os.utime(target, (stamp, stamp))  # logs without a date inside use the file time
+            files.append(target)
+    report("SENT LOG", files, dt.datetime.min, show_all, "Windows" in head)
+
+
 def windows_crashes(days):
     script = (
         "Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;"
@@ -183,7 +206,11 @@ def main():
     parser.add_argument("--phone", default="")
     parser.add_argument("--pc-only", action="store_true")
     parser.add_argument("--all", action="store_true", help="also known harmless warnings")
+    parser.add_argument("--file", type=pathlib.Path, help="a log sent with SEND LOG")
     args = parser.parse_args()
+    if args.file:
+        check_bundle(args.file, args.all)
+        return
     since = dt.datetime.now() - dt.timedelta(days=args.days)
 
     report("PC", [p for p in PC_LOGS.glob("mixxx.log*")], since, args.all, True)

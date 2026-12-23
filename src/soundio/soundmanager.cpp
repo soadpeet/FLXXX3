@@ -2,6 +2,7 @@
 
 #include <qlogging.h>
 
+#include <QElapsedTimer>
 #include <QLibrary>
 #include <QThread>
 #include <QtGlobal>
@@ -621,10 +622,12 @@ void SoundManager::reopenSystemOutput() {
     const auto outputs = m_config.getOutputs();
     for (auto it = outputs.cbegin(); it != outputs.cend(); ++it) {
         if (it.key().name == QLatin1String(SoundManagerConfig::kAndroidSystemOutput)) {
-            qInfo() << "FLXXX3: the output of the system changed, opened again";
+            QElapsedTimer pause;
+            pause.start();
             const bool sleepAfterClosing = false;
             closeDevices(sleepAfterClosing);
             setupDevices();
+            qWarning() << "FLXXX3 output changed: opened again, pause" << pause.elapsed() << "ms";
             return;
         }
     }

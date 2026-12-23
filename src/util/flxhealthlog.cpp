@@ -9,7 +9,7 @@
 #include <QtDebug>
 
 #include "control/controlobject.h"
-#include "util/versionstore.h"
+#include "qml/qmlproductproxy.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -72,7 +72,7 @@ std::atomic<int> FlxHealthLog::s_driverDropouts{0};
 // static
 void FlxHealthLog::logStart() {
     qWarning().noquote() << "FLXXX3 start" << QDateTime::currentDateTime().toString(Qt::ISODate)
-                         << "| version" << VersionStore::version() << "| "
+                         << "| version" << qml::QmlProductProxy::version() << "| "
                          << QSysInfo::prettyProductName();
 }
 

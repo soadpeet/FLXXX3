@@ -6,14 +6,20 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QProcess>
 #include <QUrl>
 #include <QWindow>
 #include <QHash>
 #include <QMutex>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTimer>
 
 #include "platform/platformservices.h"
+#ifdef Q_OS_WIN
+#include "platform/windowsshare.h"
+#endif
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -316,6 +322,37 @@ void quitApp() {
 
 void shareLogFiles(const QString& logFilePath) {
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(logFilePath).absolutePath()));
+}
+
+void shareFile(const QString& path, const QString& title) {
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(path);
+    const auto showInExplorer = [native]() {
+        qWarning() << "FLXXX3 send log: no share window, the file is shown in the Explorer";
+        QProcess explorer;
+        explorer.setProgram(QStringLiteral("explorer.exe"));
+        explorer.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(native));
+        explorer.startDetached();
+    };
+    const QWindow* pWindow = QGuiApplication::focusWindow();
+    if (!pWindow ||
+            !showShareWindow(reinterpret_cast<void*>(pWindow->winId()),
+                    reinterpret_cast<const wchar_t*>(native.utf16()),
+                    reinterpret_cast<const wchar_t*>(title.utf16()))) {
+        showInExplorer();
+        return;
+    }
+    QTimer::singleShot(2000, qApp, [showInExplorer]() {
+        if (shareWindowAsked()) {
+            qWarning() << "FLXXX3 send log: share window opened";
+        } else {
+            showInExplorer();
+        }
+    });
+#else
+    Q_UNUSED(title);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+#endif
 }
 
 QStringList midiInputNames(bool* pSupported) {

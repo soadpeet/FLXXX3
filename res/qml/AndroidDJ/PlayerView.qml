@@ -7140,6 +7140,8 @@ Rectangle {
         } else if (a === "foldersort") {
             settingsDialog.close();
             folderSort.open();
+        } else if (a === "sendlog") {
+            Mixxx.DeviceStatus.sendLog();
         } else if (a === "quit") {
             quitDialog.open();
         } else if (a === "source") {

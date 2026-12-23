@@ -576,7 +576,13 @@ void SoundDevicePortAudio::makeStreamInactiveAndWait() {
     // later on.
     {
         std::unique_lock lock(m_finishedMutex);
-        if (!m_finishedCV.wait_for(lock, std::chrono::seconds(1), [&] { return m_bFinished; })) {
+#ifdef __ANDROID__
+        // A device that is gone does not call back any more. A block takes a few milliseconds.
+        constexpr auto kTimeout = std::chrono::milliseconds(300);
+#else
+        constexpr auto kTimeout = std::chrono::seconds(1);
+#endif
+        if (!m_finishedCV.wait_for(lock, kTimeout, [&] { return m_bFinished; })) {
             // The timeout should not be reached, because when the process
             // callback returns paAbort, the stream will finish as soon as possible.
             // We have it as a last resort in case inactivating the stream stalls.
@@ -1306,7 +1312,17 @@ int SoundDevicePortAudio::callbackProcessClkRef(
 
     updateAudioLatencyUsage(framesPerBuffer);
 
-    return m_callbackResult.load(std::memory_order_acquire);
+    const int result = m_callbackResult.load(std::memory_order_acquire);
+#ifdef __ANDROID__
+    if (result == paAbort) {
+        // PortAudio's Oboe backend does not call this callback again after paAbort, but never
+        // calls the finished callback either (its frame count stays at the last value): every
+        // close waited for the whole timeout, one second of silence when the output changed.
+        // Nothing of this object is used after this line.
+        finishedCallback();
+    }
+#endif
+    return result;
 }
 
 void SoundDevicePortAudio::updateCallbackEntryToDacTime(

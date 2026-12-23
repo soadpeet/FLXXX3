@@ -10,7 +10,9 @@
 #include "controllers/controller.h"
 #include "moc_qmldevicestatusproxy.cpp"
 #include "platform/platformservices.h"
+#include "qml/qmlproductproxy.h"
 #include "util/cmdlineargs.h"
+#include "util/flxlogbundle.h"
 #include "util/logging.h"
 
 namespace mixxx {
@@ -272,6 +274,20 @@ void QmlDeviceStatusProxy::shareLog() {
     if (!path.isEmpty()) {
         platform::shareLogFiles(path);
     }
+}
+
+bool QmlDeviceStatusProxy::sendLog() {
+    Logging::flushLogFile();
+    const QString log = Logging::logFilePath();
+    const QString path = log.isEmpty() ? QString() : writeLogBundle(log);
+    if (path.isEmpty()) {
+        qWarning() << "FLXXX3 send log: the file could not be written";
+        return false;
+    }
+    qWarning() << "FLXXX3 send log:" << QFileInfo(path).fileName() << QFileInfo(path).size()
+               << "bytes";
+    platform::shareFile(path, QStringLiteral("FLXXX3 log ") + QmlProductProxy::version());
+    return true;
 }
 
 void QmlDeviceStatusProxy::quitApp() {

@@ -447,6 +447,18 @@ Popup {
                     settingKey: "start_mode_nomixer"
                     text: "Without DJ mixer"
                 }
+
+                // ---- test version: the logs in one file, by mail, WhatsApp ... ----
+                SectionTitle {
+                    text: "Problem report"
+                    visible: AdvSettings.sendLogButton
+                }
+                ActionRow {
+                    action: "sendlog"
+                    hint: "By mail, WhatsApp … (contains song and folder names)"
+                    text: "Send log"
+                    visible: AdvSettings.sendLogButton
+                }
             }
             Column {
                 spacing: Math.round(dialog.u * 0.2)

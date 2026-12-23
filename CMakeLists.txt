@@ -1690,6 +1690,7 @@ add_library(
   src/util/fileinfo.cpp
   src/util/filename.cpp
   src/util/flxhealthlog.cpp
+  src/util/flxlogbundle.cpp
   src/util/font.cpp
   src/util/imagefiledata.cpp
   src/util/imagefiledata.cpp
@@ -3912,6 +3913,10 @@ if(ANDROID)
   target_sources(mixxx-lib PRIVATE src/platform/platformservices_android.cpp)
 else()
   target_sources(mixxx-lib PRIVATE src/platform/platformservices_desktop.cpp)
+  if(WIN32)
+    target_sources(mixxx-lib PRIVATE src/platform/windowsshare.cpp)
+    set_source_files_properties(src/platform/windowsshare.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+  endif()
 endif()
 
 # Protobuf

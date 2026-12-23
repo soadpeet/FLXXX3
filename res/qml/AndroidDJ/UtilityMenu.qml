@@ -86,8 +86,37 @@ Rectangle {
     property string recordDir: Mixxx.Config.androidSetting("recordDir", "")
     Mixxx.ControlProxy { id: brightnessProxy; group: "[AndroidDJ]"; key: "brightness" }
 
+    // SEND LOG (test version): the logs in one file, by mail, WhatsApp ...
+    Rectangle {
+        border.color: sendLogTap.pressed ? "#1f8fe0" : "#4a4a4a"
+        color: sendLogTap.pressed ? "#3a3a3a" : "#202020"
+        height: root.u * 3.2
+        visible: AdvSettings.sendLogButton
+        width: root.u * 10
+
+        anchors {
+            right: advancedButton.left
+            rightMargin: root.u * 0.4
+            top: advancedButton.top
+        }
+
+        Text {
+            anchors.centerIn: parent
+            color: "#ffffff"
+            font.bold: true
+            font.pixelSize: root.u * 1.0
+            text: "SEND LOG"
+        }
+        TapHandler {
+            id: sendLogTap
+
+            onTapped: Mixxx.DeviceStatus.sendLog()
+        }
+    }
     // Opens ADVANCED SETTINGS: top right, in the row of the mode tiles.
     Rectangle {
+        id: advancedButton
+
         border.color: advancedTap.pressed ? "#1f8fe0" : "#4a4a4a"
         color: advancedTap.pressed ? "#3a3a3a" : "#202020"
         height: root.u * 3.2

@@ -362,19 +362,8 @@ void moveToOtherScreen() {
             "de/biggo/flxxx3/MainActivity", "moveToOtherScreen", "()V");
 }
 
-void shareLogFiles(const QString& logFilePath) {
-    const QDir folder = QFileInfo(logFilePath).absoluteDir();
-    QStringList paths;
-    // The current log, the one of the run before (e.g. the run that crashed) and the crash
-    // reports, if there are any.
-    const QString logName = QFileInfo(logFilePath).fileName();
-    const QStringList names{logName, logName + QStringLiteral(".1"), QStringLiteral("crash.txt")};
-    for (const QString& name : names) {
-        const QFileInfo file(folder.filePath(name));
-        if (file.exists() && file.size() > 0) {
-            paths << file.absoluteFilePath();
-        }
-    }
+namespace {
+void sharePaths(const QStringList& paths, const QString& title) {
     if (paths.isEmpty()) {
         return;
     }
@@ -390,8 +379,29 @@ void shareLogFiles(const QString& logFilePath) {
             "shareFiles",
             "([Ljava/lang/String;Ljava/lang/String;)V",
             array,
-            QJniObject::fromString(QStringLiteral("FLXXX3 log")).object<jstring>());
+            QJniObject::fromString(title).object<jstring>());
     env->DeleteLocalRef(array);
+}
+} // namespace
+
+void shareLogFiles(const QString& logFilePath) {
+    const QDir folder = QFileInfo(logFilePath).absoluteDir();
+    QStringList paths;
+    // The current log, the one of the run before (e.g. the run that crashed) and the crash
+    // reports, if there are any.
+    const QString logName = QFileInfo(logFilePath).fileName();
+    const QStringList names{logName, logName + QStringLiteral(".1"), QStringLiteral("crash.txt")};
+    for (const QString& name : names) {
+        const QFileInfo file(folder.filePath(name));
+        if (file.exists() && file.size() > 0) {
+            paths << file.absoluteFilePath();
+        }
+    }
+    sharePaths(paths, QStringLiteral("FLXXX3 log"));
+}
+
+void shareFile(const QString& path, const QString& title) {
+    sharePaths({path}, title);
 }
 
 QStringList midiInputNames(bool* pSupported) {

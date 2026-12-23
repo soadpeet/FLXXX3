@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "util/versionstore.h"
+#include "qml/qmlproductproxy.h"
 
 namespace mixxx {
 namespace androidcrashlog {
@@ -223,7 +223,7 @@ QString logFolder() {
 
 void install(const QString& folder) {
     qWarning().noquote() << "FLXXX3 start" << QDateTime::currentDateTime().toString(Qt::ISODate)
-                         << "| version" << VersionStore::version() << "| device" << property("ro.product.manufacturer")
+                         << "| version" << qml::QmlProductProxy::version() << "| device" << property("ro.product.manufacturer")
                          << property("ro.product.model") << "| Android"
                          << property("ro.build.version.release") << "(API"
                          << property("ro.build.version.sdk") + ") | chip"

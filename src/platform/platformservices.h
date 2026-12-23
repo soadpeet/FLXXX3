@@ -103,5 +103,8 @@ void quitApp();
 /// Gives the log files (in the folder of the log) to the user: Android offers them with the
 /// share menu (mail, messenger, cloud), the desktop opens the folder in the file manager.
 void shareLogFiles(const QString& logFilePath);
+/// Offers one file with the share menu of the system (mail, WhatsApp, ...). Where there is none:
+/// the file manager with the file selected.
+void shareFile(const QString& path, const QString& title);
 
 } // namespace mixxx::platform

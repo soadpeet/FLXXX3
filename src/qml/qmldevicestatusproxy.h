@@ -111,6 +111,9 @@ class QmlDeviceStatusProxy : public QObject {
     Q_INVOKABLE QString pendingLibraryMove() const;
     Q_INVOKABLE void cancelLibraryMove();
     Q_INVOKABLE void shareLog();
+    // UTILITY > SEND LOG: all logs in one text file, offered with the share menu of the system
+    // (Android and Windows: mail, WhatsApp, ...). False if the file could not be written.
+    Q_INVOKABLE bool sendLog();
     // SOURCE > EJECT: ejects the stick of a slot (from 1). Result: 0 = safe to unplug, 1 = failed
     // (files in use), 2 = the system storage settings were opened (Android).
     Q_INVOKABLE int ejectStick(int slot);
