@@ -74,6 +74,9 @@ class QmlTrackNotesProxy : public QObject {
     /// `fields` (with the value before the first change in `baseFields`); the value it had
     /// before removes the change again.
     Q_INVOKABLE void setField(const QVariantMap& track, const QString& name, const QString& value);
+    /// Many changes at once: between these two the file is written and changed() sent only once.
+    Q_INVOKABLE void beginBatch();
+    Q_INVOKABLE void endBatch();
     /// Sync: the hot cues and memory cues of a track were changed on this phone (`value`, as
     /// RekordboxFeature::cuesToText()); `base`: those it had from the computer.
     void setCues(const QVariantMap& track, const QString& value, const QString& base);
@@ -143,6 +146,9 @@ class QmlTrackNotesProxy : public QObject {
     void storeNote(const QVariantMap& track, QVariantMap note);
     void load();
     bool save();
+    void notesChanged();
+    int m_batch = 0;
+    bool m_batchChanged = false;
     QString filePath() const;
 
     static inline UserSettingsPointer s_pConfig;

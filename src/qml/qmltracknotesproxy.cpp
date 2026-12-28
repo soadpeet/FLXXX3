@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUrl>
+#include <utility>
 
 #include "moc_qmltracknotesproxy.cpp"
 #include "util/logger.h"
@@ -180,9 +181,7 @@ void QmlTrackNotesProxy::storeNote(const QVariantMap& track, QVariantMap note) {
     if (unchanged) {
         // Back to what it was: nothing to synchronise.
         if (m_notes.remove(key) > 0) {
-            save();
-            ++m_revision;
-            emit changed();
+            notesChanged();
         }
         return;
     }
@@ -197,9 +196,27 @@ void QmlTrackNotesProxy::storeNote(const QVariantMap& track, QVariantMap note) {
             QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     note.insert(QStringLiteral("synced"), false);
     m_notes.insert(key, note);
+    notesChanged();
+}
+
+void QmlTrackNotesProxy::notesChanged() {
+    if (m_batch > 0) {
+        m_batchChanged = true;
+        return;
+    }
     save();
     ++m_revision;
     emit changed();
+}
+
+void QmlTrackNotesProxy::beginBatch() {
+    ++m_batch;
+}
+
+void QmlTrackNotesProxy::endBatch() {
+    if (m_batch > 0 && --m_batch == 0 && std::exchange(m_batchChanged, false)) {
+        notesChanged();
+    }
 }
 
 void QmlTrackNotesProxy::setNote(const QVariantMap& track, int rating, const QString& comment) {
@@ -404,9 +421,7 @@ void QmlTrackNotesProxy::noteSent(const QString& key,
         note.insert(QStringLiteral("conflicts"), open);
     }
     note.insert(QStringLiteral("synced"), changedFields(note).isEmpty());
-    save();
-    ++m_revision;
-    emit changed();
+    notesChanged();
 }
 
 void QmlTrackNotesProxy::takePcValues(const QString& key, const QVariantMap& values) {

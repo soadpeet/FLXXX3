@@ -23,6 +23,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostInfo>
+#include <QImage>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -53,12 +54,14 @@
 #include <utility>
 
 #include "control/controlobject.h"
+#include "library/coverartutils.h"
 #include "library/library.h"
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
 #include "waveform/waveformfactory.h"
 #include "mixer/playerinfo.h"
+#include "sources/soundsourceproxy.h"
 #include "track/cue.h"
 #include "track/track.h"
 #include "track/trackref.h"
@@ -2255,6 +2258,164 @@ void QmlPcSyncProxy::unpair() {
     m_pcOnline = false;
     saveClient();
     setStatus(QString(), false);
+}
+
+// ---- tags read again ----
+
+namespace {
+constexpr int kTagsPerPart = 20;
+
+struct FileTags {
+    QString path;
+    bool read = false;
+    QString title;
+    QString artist;
+    QString album;
+    QString genre;
+    QString year;
+    QString comment;
+    CoverInfoRelative cover;
+};
+
+FileTags readFileTags(const QString& path) {
+    FileTags tags;
+    tags.path = path;
+    const mixxx::FileInfo file(path);
+    mixxx::TrackMetadata metadata;
+    QImage cover;
+    const auto [result, time] = SoundSourceProxy::importTrackMetadataAndCoverImageFromFile(
+            mixxx::FileAccess(file), &metadata, &cover, false);
+    if (result != mixxx::MetadataSource::ImportResult::Succeeded) {
+        return tags;
+    }
+    const auto& track = metadata.getTrackInfo();
+    tags.read = true;
+    tags.title = track.getTitle().trimmed();
+    tags.artist = track.getArtist().trimmed();
+    tags.album = metadata.getAlbumInfo().getTitle().trimmed();
+    tags.genre = track.getGenre().trimmed();
+    tags.year = track.getYear().trimmed();
+    tags.comment = track.getComment().trimmed();
+    tags.cover = CoverInfoGuesser().guessCoverInfo(file, tags.album, cover);
+    return tags;
+}
+
+// True: something is different now.
+bool putFileTags(const TrackPointer& pTrack, const FileTags& tags) {
+    bool changed = false;
+    const auto put = [&changed](const QString& now, const QString& tag, const auto& set) {
+        if (!tag.isEmpty() && tag != now) {
+            set(tag);
+            changed = true;
+        }
+    };
+    put(pTrack->getTitle(), tags.title, [&](const QString& v) { pTrack->setTitle(v); });
+    put(pTrack->getArtist(), tags.artist, [&](const QString& v) { pTrack->setArtist(v); });
+    put(pTrack->getAlbum(), tags.album, [&](const QString& v) { pTrack->setAlbum(v); });
+    put(pTrack->getGenre(), tags.genre, [&](const QString& v) { pTrack->updateGenre(v); });
+    put(pTrack->getYear(), tags.year, [&](const QString& v) { pTrack->setYear(v); });
+    if (pTrack->getComment().trimmed().isEmpty()) {
+        put(QString(), tags.comment, [&](const QString& v) { pTrack->setComment(v); });
+    }
+    // Not over a cover file chosen by the user, and not away.
+    const CoverInfoRelative now = pTrack->getCoverInfo();
+    if (tags.cover.type != CoverInfo::NONE &&
+            !(now.source == CoverInfo::USER_SELECTED && now.type == CoverInfo::FILE) &&
+            !(now == tags.cover)) {
+        pTrack->setCoverInfo(tags.cover);
+        changed = true;
+    }
+    return changed;
+}
+} // namespace
+
+void QmlPcSyncProxy::readTags(const QStringList& urls) {
+    for (const QString& url : urls) {
+        const QUrl parsed(url);
+        const QString path = parsed.isLocalFile() ? parsed.toLocalFile() : url;
+        if (!path.isEmpty() && !m_tagQueue.contains(path)) {
+            m_tagQueue.append(path);
+            ++m_tagsTotal;
+        }
+    }
+    if (!m_tagsReading) {
+        readNextTags();
+    }
+}
+
+void QmlPcSyncProxy::readNextTags() {
+    const QStringList part = m_tagQueue.mid(0, kTagsPerPart);
+    m_tagQueue = m_tagQueue.mid(part.size());
+    m_tagsReading = !part.isEmpty();
+    if (part.isEmpty()) {
+        m_tagsTotal = 0;
+        return;
+    }
+    auto* pWatcher = new QFutureWatcher<QList<FileTags>>(this);
+    connect(pWatcher, &QFutureWatcherBase::finished, this, [this, pWatcher]() {
+        pWatcher->deleteLater();
+        Library* pLibrary = QmlLibraryProxy::get();
+        QVariantList tracks;
+        int failed = 0;
+        bool yearChanged = false;
+        const QList<FileTags> read = pWatcher->result();
+        for (const FileTags& tags : read) {
+            if (!tags.read) {
+                ++failed;
+                kLogger.warning() << "tags not read:" << tags.path;
+                continue;
+            }
+            bool changed = false;
+            const TrackPointer pTrack = pLibrary && pLibrary->trackCollectionManager()
+                    ? pLibrary->trackCollectionManager()->getTrackByRef(
+                              TrackRef::fromFilePath(tags.path))
+                    : TrackPointer();
+            if (pTrack) {
+                const QString year = pTrack->getYear();
+                changed = putFileTags(pTrack, tags);
+                if (changed) {
+                    pLibrary->trackCollectionManager()->saveTrack(pTrack);
+                }
+                if (serverAvailable() && pTrack->getYear() != year) {
+                    // (The year of a rekordbox track comes from rekordbox.)
+                    const QString id = QStringLiteral("fx:") + pTrack->getId().toString();
+                    yearChanged |= applyToLibrary(QJsonObject{
+                            {QStringLiteral("op"), QStringLiteral("field")},
+                            {QStringLiteral("track"), id},
+                            {QStringLiteral("field"), QStringLiteral("year")},
+                            {QStringLiteral("value"), yearOf(pTrack->getYear())}});
+                }
+            }
+            tracks.append(QVariantMap{
+                    {QStringLiteral("url"), QUrl::fromLocalFile(tags.path).toString()},
+                    {QStringLiteral("title"), tags.title},
+                    {QStringLiteral("artist"), tags.artist},
+                    {QStringLiteral("album"), tags.album},
+                    {QStringLiteral("genre"), tags.genre},
+                    {QStringLiteral("comment"), tags.comment},
+                    {QStringLiteral("changed"), changed}});
+        }
+        const int total = m_tagsTotal;
+        const int done = total - static_cast<int>(m_tagQueue.size());
+        emit tagsRead(tracks, failed, done, total);
+        if (yearChanged) {
+            emit libraryChanged();
+        }
+        if (done == total) {
+            kLogger.warning() << "tags read again:" << total << "files";
+            if (!serverAvailable()) {
+                rematch(); // the songs only on this phone, with their new texts
+            }
+        }
+        readNextTags();
+    });
+    pWatcher->setFuture(QtConcurrent::run([part]() {
+        QList<FileTags> read;
+        for (const QString& path : part) {
+            read.append(readFileTags(path));
+        }
+        return read;
+    }));
 }
 
 void QmlPcSyncProxy::rematch() {
@@ -5677,7 +5838,9 @@ bool QmlPcSyncProxy::setOwnTrackField(
     m_pendingFields.append(QJsonObject{{QStringLiteral("path"), path},
             {QStringLiteral("field"), field},
             {QStringLiteral("value"), QJsonValue::fromVariant(value)}});
-    saveChanges();
+    if (!m_collectChanges) {
+        saveChanges();
+    }
     return true;
 #else
     Q_UNUSED(id);
@@ -6274,6 +6437,10 @@ void QmlPcSyncProxy::trackLoadedOnPhone(const TrackPointer& pTrack) {
             return;
         }
         const auto now = RekordboxFeature::trackCues(track, it->leadMs, list);
+        if (!RekordboxFeature::sameCues(now, list)) {
+            kLogger.warning() << "cues changed on this phone:" << track->getLocation()
+                              << now.size() << "cues," << list.size() << "from the computer";
+        }
         m_cueEdits.insert(key,
                 {RekordboxFeature::sameCues(now, list) ? before
                                                        : RekordboxFeature::cuesToText(now),
@@ -6319,6 +6486,21 @@ void QmlPcSyncProxy::noteCueEdits() {
     }
 }
 
+namespace {
+// Every cue of `now` is one of `before`: nothing was set or moved, some are only missing.
+bool onlyMissing(const QList<RekordboxFeature::LocalCue>& now,
+        const QList<RekordboxFeature::LocalCue>& before) {
+    return now.size() < before.size() &&
+            std::all_of(now.cbegin(), now.cend(), [&before](const RekordboxFeature::LocalCue& cue) {
+                return std::any_of(before.cbegin(),
+                        before.cend(),
+                        [&cue](const RekordboxFeature::LocalCue& other) {
+                            return RekordboxFeature::sameCues({cue}, {other});
+                        });
+            });
+}
+} // namespace
+
 // The cues on a track of this phone and those of the computer: taken over, or noted as changed
 // here.
 void QmlPcSyncProxy::compareCues(const TrackPointer& pTrack) {
@@ -6350,7 +6532,16 @@ void QmlPcSyncProxy::compareCues(const TrackPointer& pTrack) {
         }
         const auto before = RekordboxFeature::cuesFromText(applied.value_or(QString()));
         const auto now = RekordboxFeature::trackCues(pTrack, synced.leadMs, before);
-        if (!RekordboxFeature::sameCues(now, before)) {
+        if (onlyMissing(now, before)) {
+            // Not deleted by the user: that is noted at once on the deck (trackLoadedOnPhone).
+            // The library of the phone lost them (Android ended the app before the track was
+            // saved, or the file was read in anew) while the <id>.CUES stayed: it was asked
+            // whether to delete them on the computer (user report 2026-12-28).
+            kLogger.warning() << "cues missing on this phone, taken from the computer again:"
+                              << pTrack->getLocation() << now.size() << "of" << before.size();
+        } else if (!RekordboxFeature::sameCues(now, before)) {
+            kLogger.warning() << "cues differ from the computer:" << pTrack->getLocation()
+                              << now.size() << "here," << before.size() << "from the computer";
             m_cueEdits.insert(key,
                     {RekordboxFeature::cuesToText(now), applied.value_or(QString())});
             noteCueEdits();
@@ -6363,6 +6554,14 @@ void QmlPcSyncProxy::compareCues(const TrackPointer& pTrack) {
     const bool done = RekordboxFeature::setTrackCues(pTrack, synced.leadMs, pc);
     m_puttingCues = false;
     if (done) {
+        // First the track, then the note that it has them (Android can end the app any time).
+        Library* pLibrary = QmlLibraryProxy::get();
+        if (pLibrary && pLibrary->trackCollectionManager() &&
+                pLibrary->trackCollectionManager()->saveTrack(pTrack) ==
+                        TrackCollectionManager::SaveTrackResult::Failed) {
+            kLogger.warning() << "cues of the computer not saved:" << pTrack->getLocation();
+            return;
+        }
         setAppliedCues(synced.id, synced.text);
         kLogger.info() << "cues of the computer:" << pTrack->getLocation() << pc.size();
     }
@@ -6484,6 +6683,10 @@ void QmlPcSyncProxy::takePlayerNotes() {
     }
     int taken = 0;
     bool ownChanged = false;
+    // Many at once (tags read again): files are written and the lists told only once.
+    const auto changesBefore = m_changes.size();
+    pNotes->beginBatch();
+    m_collectChanges = true;
     for (const QVariant& value : pending) {
         const QVariantMap note = value.toMap();
         const QString key = note.value(QStringLiteral("key")).toString();
@@ -6535,6 +6738,13 @@ void QmlPcSyncProxy::takePlayerNotes() {
                     accepted,
                     QVariantMap());
         }
+    }
+    m_collectChanges = false;
+    pNotes->endBatch();
+    if (m_changes.size() != changesBefore) {
+        changesAdded(); // (also saves)
+    } else if (ownChanged) {
+        saveChanges();
     }
     if (ownChanged) {
         emit libraryChanged();

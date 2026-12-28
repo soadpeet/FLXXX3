@@ -33,6 +33,7 @@
 #include "qml/qmlrecordingproxy.h"
 #include "soundio/soundmanager.h"
 #include "util/flxhealthlog.h"
+#include "util/flxidlesound.h"
 #include "util/versionstore.h"
 #include "waveform/guitick.h"
 #include "waveform/overviewtype.h"
@@ -426,6 +427,9 @@ QmlApplication::QmlApplication(
     flxStartMark("main window built (ready)");
 #ifdef FLXXX3
     new FlxHealthLog(this);
+#ifdef Q_OS_ANDROID
+    new FlxIdleSound(m_pCoreServices->getSoundManager(), this);
+#endif
 #endif
 
     connect(&m_autoReload,

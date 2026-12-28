@@ -2919,6 +2919,77 @@ Rectangle {
         Mixxx.Config.setAndroidSetting("player_show_waves", root.showWaves ? "1" : "0");
     }
 
+    // ---- tags read again (changed with another program, Mp3tag for example) ----
+    // Phone: only songs that do not come from the computer (it sends the infos of the others,
+    // and an older tag of the phone must not replace them there).
+    property var tagTracks: ({}) // url -> track
+    property int tagsChanged: 0
+    property int tagsFailed: 0
+    property string tagNote: ""
+    function tagUrlsOf(tracks) {
+        return tracks.filter(t => t.url && (root.desktop || root.rekordboxIdOf(t) === "")).map(t => String(t.url));
+    }
+    function readTags(tracks) {
+        const urls = root.tagUrlsOf(tracks);
+        if (urls.length === 0)
+            return;
+        const known = Object.assign({}, root.tagTracks);
+        for (const t of tracks)
+            known[String(t.url)] = t;
+        root.tagTracks = known;
+        root.tagNote = "Reading tags …";
+        tagNoteTimer.stop();
+        Mixxx.PcSync.readTags(urls);
+    }
+    Timer {
+        id: tagNoteTimer
+
+        interval: 5000
+        onTriggered: root.tagNote = ""
+    }
+    Connections {
+        function onTagsRead(tracks, failed, done, total) {
+            Mixxx.TrackNotes.beginBatch();
+            for (const tags of tracks) {
+                const info = root.tagTracks[tags.url];
+                let changed = tags.changed;
+                if (info) {
+                    const track = Object.assign({}, info, { url: tags.url });
+                    const note = Mixxx.TrackNotes.note(tags.url);
+                    for (const name of ["title", "artist", "album", "genre"]) {
+                        // The phone reads the new text from its library, only a text given in
+                        // FLXXX3 would still cover it.
+                        if (tags[name] === "" || tags[name] === root.fieldOf(track, name)
+                                || (!root.desktop && !(note && note.fields && note.fields[name] !== undefined)))
+                            continue;
+                        Mixxx.TrackNotes.setField(track, name, tags[name]);
+                        changed = true;
+                    }
+                    if (root.desktop && tags.comment !== "" && root.fieldOf(track, "comment").trim() === "") {
+                        Mixxx.TrackNotes.setComment(track, tags.comment);
+                        changed = true;
+                    }
+                }
+                if (changed)
+                    root.tagsChanged++;
+            }
+            Mixxx.TrackNotes.endBatch();
+            root.tagsFailed += failed;
+            if (done < total) {
+                root.tagNote = "Reading tags: " + done + " of " + total;
+                return;
+            }
+            root.tagNote = (root.tagsChanged === 0 ? "Tags read, nothing new"
+                : root.tagsChanged === 1 ? "New infos for 1 track" : "New infos for " + root.tagsChanged + " tracks")
+                + (root.tagsFailed > 0 ? "  ·  " + root.tagsFailed + " not readable" : "");
+            root.tagTracks = {};
+            root.tagsChanged = 0;
+            root.tagsFailed = 0;
+            tagNoteTimer.restart();
+        }
+        target: Mixxx.PcSync
+    }
+
     // A text of a track as changed in FLXXX3 (title, artist, album, genre, comment).
     function fieldOf(info, name) {
         if (!info)
@@ -5941,6 +6012,8 @@ Rectangle {
             }
             if (selectBar.tracks.length === 1)
                 list.push({ id: "edit", t: "Edit info", icon: "edit" });
+            if (root.tagUrlsOf(selectBar.tracks).length > 0)
+                list.push({ id: "tags", t: "Read tags", icon: "sync" });
             return list;
         }
         function run(id) {
@@ -5960,6 +6033,8 @@ Rectangle {
                 playlistPicker.openFor(ids, title);
             else if (id === "edit")
                 infoDialog.openFor(tracks[0], tracks[0].url);
+            else if (id === "tags")
+                root.readTags(tracks);
         }
 
         color: "#26262e"
@@ -7649,6 +7724,18 @@ Rectangle {
                     infoDialog.openFor(i, u);
                 }
             }
+            // The chosen tracks when the menu was opened on one of them.
+            MenuRow {
+                readonly property int count: trackMenu.playlistTargets.length
+
+                text: count > 1 ? "Read tags of " + count + " tracks again" : "Read tags again"
+                visible: root.desktop
+                onClicked: {
+                    const tracks = trackMenu.playlistTargets;
+                    trackMenu.close();
+                    root.readTags(tracks);
+                }
+            }
             MenuRow {
                 text: trackMenu.rekordboxIds.length > 1 ? "Add " + trackMenu.rekordboxIds.length + " tracks to playlist …" : "Add to playlist …"
                 visible: Mixxx.PcSync.playlistsEditable && trackMenu.rekordboxIds.length > 0
@@ -8881,6 +8968,32 @@ Rectangle {
                     onClicked: playlistPicker.close()
                 }
             }
+        }
+    }
+
+    // "Read tags again": how far it is and what came out (only shown, takes no input).
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.barHeight + (root.selecting ? selectBar.height : (miniPlayer.visible ? miniPlayer.height : 0) + root.navInset) + root.u
+        border.color: Qt.rgba(1, 1, 1, 0.12)
+        border.width: 1
+        color: "#e626262e"
+        height: tagNoteLabel.implicitHeight + Math.round(root.u * 0.9)
+        radius: height / 2
+        visible: root.tagNote !== "" && !root.nowPlayingOpen
+        width: Math.min(parent.width - 2 * root.u, tagNoteLabel.implicitWidth + Math.round(root.u * 2))
+        z: 21
+
+        Text {
+            id: tagNoteLabel
+
+            anchors.centerIn: parent
+            color: root.textMain
+            elide: Text.ElideRight
+            font.pixelSize: Math.round(root.f * 0.78)
+            text: root.tagNote
+            width: Math.min(implicitWidth, parent.width - Math.round(root.u * 1.6))
         }
     }
 

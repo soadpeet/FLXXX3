@@ -36,7 +36,7 @@ HARMLESS = re.compile(
 # Normal events of the app, not faults.
 EVENT = re.compile(
     r"^FLXXX3 (start|end|loaded|level|mode|status|system command|sound opened|controller"
-    r"|player without mixer|output changed|last exit|window|settings|player: track came|send log)"
+    r"|player without mixer|output changed|sound asleep|sound awake|last exit|window|settings|player: track came|send log)"
 )
 BAD_EXIT = re.compile(r"CRASH|NOT RESPONDING|LOW MEMORY|TOO MUCH|start failed|killed by a signal")
 FAULT = re.compile(r"^FLXXX3 (blocked|dropouts|load failed|deck key empty)")
@@ -134,7 +134,9 @@ def report(title, files, since, show_all, ends_normally=False):
             stamp = f"{start:%d.%m.} {clock}"
             if text.startswith("FLXXX3 last exit"):
                 if BAD_EXIT.search(text):
-                    faults.append((stamp, text, path.name))
+                    # (Named again by the next starts until there is a newer one.)
+                    if all(known != text for _, known, _ in faults):
+                        faults.append((stamp, text, path.name))
                 continue
             if FAULT.search(text) or level in ("Critical", "Fatal"):
                 faults.append((stamp, text, path.name))

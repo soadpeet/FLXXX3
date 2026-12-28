@@ -12,6 +12,7 @@
 #include "platform/platformservices.h"
 #include "qml/qmlproductproxy.h"
 #include "util/cmdlineargs.h"
+#include "util/flxidlesound.h"
 #include "util/flxlogbundle.h"
 #include "util/logging.h"
 
@@ -48,6 +49,9 @@ QmlDeviceStatusProxy::QmlDeviceStatusProxy(QObject* parent)
     update();
     // At once (Android Auto asks for its lists before anything plays).
     platform::setMediaCommandHandler([this](const QString& command, qint64 positionMs) {
+        if (!command.startsWith(QLatin1String("browse")) && command != QLatin1String("pause")) {
+            FlxIdleSound::wake();
+        }
         emit mediaCommand(command, static_cast<double>(positionMs));
     });
 }
@@ -231,6 +235,9 @@ void QmlDeviceStatusProxy::updateMediaPlayer(const QString& title,
         double positionSeconds,
         bool playing) {
     platform::setMediaCommandHandler([this](const QString& command, qint64 positionMs) {
+        if (!command.startsWith(QLatin1String("browse")) && command != QLatin1String("pause")) {
+            FlxIdleSound::wake();
+        }
         emit mediaCommand(command, static_cast<double>(positionMs));
     });
     platform::updateMediaPlayer(title,

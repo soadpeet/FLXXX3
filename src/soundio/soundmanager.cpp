@@ -634,6 +634,47 @@ void SoundManager::reopenSystemOutput() {
 #endif
 }
 
+bool SoundManager::sleepSystemOutput() {
+#ifdef __ANDROID__
+    if (m_outputAsleep || m_pControlObjectSoundStatusCO->get() != SOUNDMANAGER_CONNECTED) {
+        return false;
+    }
+    const auto outputs = m_config.getOutputs();
+    if (outputs.isEmpty() || !m_config.getInputs().isEmpty()) {
+        return false;
+    }
+    for (auto it = outputs.cbegin(); it != outputs.cend(); ++it) {
+        if (it.key().name != QLatin1String(SoundManagerConfig::kAndroidSystemOutput)) {
+            return false;
+        }
+    }
+    const bool sleepAfterClosing = false;
+    closeDevices(sleepAfterClosing);
+    m_outputAsleep = true;
+    qWarning() << "FLXXX3 sound asleep: nothing plays in the background";
+    return true;
+#else
+    return false;
+#endif
+}
+
+void SoundManager::wakeSystemOutput() {
+#ifdef __ANDROID__
+    if (!m_outputAsleep) {
+        return;
+    }
+    m_outputAsleep = false;
+    if (m_pControlObjectSoundStatusCO->get() != SOUNDMANAGER_DISCONNECTED) {
+        return; // opened by something else meanwhile (a controller came)
+    }
+    QElapsedTimer timer;
+    timer.start();
+    const SoundDeviceStatus status = setupDevices();
+    qWarning() << "FLXXX3 sound awake after" << timer.elapsed() << "ms"
+               << (status == SoundDeviceStatus::Ok ? "" : "| FAILED");
+#endif
+}
+
 void SoundManager::applyPreferredRoutingAgain() {
 #ifndef __ANDROID__
     // PortAudio knows only the devices of its start: close the devices, restart it and

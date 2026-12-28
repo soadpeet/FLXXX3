@@ -1690,6 +1690,7 @@ add_library(
   src/util/fileinfo.cpp
   src/util/filename.cpp
   src/util/flxhealthlog.cpp
+  src/util/flxidlesound.cpp
   src/util/flxlogbundle.cpp
   src/util/font.cpp
   src/util/imagefiledata.cpp

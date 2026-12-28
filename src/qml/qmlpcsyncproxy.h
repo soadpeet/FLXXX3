@@ -240,6 +240,12 @@ class QmlPcSyncProxy : public QObject {
     Q_INVOKABLE void disconnectFromPc();
     /// Finds the fetched tracks among the files of the phone again (after reading in folders).
     Q_INVOKABLE void rematch();
+    /// Reads the tags of these files again (changed with another program, Mp3tag for example):
+    /// title, artist, album, genre, year and cover go onto the tracks of the library; empty
+    /// tags change nothing, and stars, key, BPM, beat grid and cues stay. In the background,
+    /// answers with tagsRead() in parts. The player puts the texts into its lists (and those
+    /// of rekordbox tracks on the way to rekordbox), like with "Edit info".
+    Q_INVOKABLE void readTags(const QStringList& urls);
 
     // ---- playlists ----
     bool playlistsEditable() const;
@@ -408,6 +414,9 @@ class QmlPcSyncProxy : public QObject {
     void exportChanged();
     /// Files were moved by moveFiles: old url -> new url.
     void filesMoved(const QVariantMap& urls);
+    /// readTags(): [{ url, title, artist, album, genre, comment, changed }], `failed`: files of
+    /// this part that could not be read; `done` of `total` files so far.
+    void tagsRead(const QVariantList& tracks, int failed, int done, int total);
 
   private:
     struct FileMove {
@@ -422,6 +431,10 @@ class QmlPcSyncProxy : public QObject {
     QList<FileMove> loadFileMoves(QString* pState, QString* pTime) const;
     void recoverFileMoves(); // FLXXX3 was ended in the middle of it
     bool m_fileMovesChecked = false;
+    void readNextTags();
+    QStringList m_tagQueue; // files whose tags are still to be read
+    int m_tagsTotal = 0;
+    bool m_tagsReading = false;
     // server
     void startServer();
     void stopServer();
