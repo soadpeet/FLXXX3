@@ -252,7 +252,8 @@ void QmlTrackNotesProxy::setField(
     static const QStringList kFields = {QStringLiteral("title"),
             QStringLiteral("artist"),
             QStringLiteral("album"),
-            QStringLiteral("genre")};
+            QStringLiteral("genre"),
+            QStringLiteral("year")};
     if (keyOf(track.value(QStringLiteral("url")).toString()).isEmpty() ||
             !kFields.contains(name)) {
         return;
@@ -261,7 +262,10 @@ void QmlTrackNotesProxy::setField(
     QVariantMap fields = note.value(QStringLiteral("fields")).toMap();
     QVariantMap baseFields = note.value(QStringLiteral("baseFields")).toMap();
     if (!baseFields.contains(name)) {
-        baseFields.insert(name, track.value(name).toString());
+        const QString base = track.value(name).toString();
+        // (A track without a year has the number 0.)
+        baseFields.insert(name,
+                name == QLatin1String("year") && base == QLatin1String("0") ? QString() : base);
     }
     if (value == baseFields.value(name).toString()) {
         fields.remove(name);
@@ -320,6 +324,7 @@ const QStringList kTextFields = {QStringLiteral("title"),
         QStringLiteral("artist"),
         QStringLiteral("album"),
         QStringLiteral("genre"),
+        QStringLiteral("year"),
         QStringLiteral("cues")};
 
 QVariant valueOf(const QVariantMap& note, const QString& field, bool base) {

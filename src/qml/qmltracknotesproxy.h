@@ -70,7 +70,7 @@ class QmlTrackNotesProxy : public QObject {
     Q_INVOKABLE void setRating(const QVariantMap& track, int rating);
     /// Only the comment (the stars stay as they are).
     Q_INVOKABLE void setComment(const QVariantMap& track, const QString& comment);
-    /// Changes a text of a track: "title", "artist", "album" or "genre". Kept in the note as
+    /// Changes a text of a track: "title", "artist", "album", "genre" or "year". Kept in the note as
     /// `fields` (with the value before the first change in `baseFields`); the value it had
     /// before removes the change again.
     Q_INVOKABLE void setField(const QVariantMap& track, const QString& name, const QString& value);

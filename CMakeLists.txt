@@ -1692,6 +1692,7 @@ add_library(
   src/util/flxhealthlog.cpp
   src/util/flxidlesound.cpp
   src/util/flxlogbundle.cpp
+  src/util/flxtagwriter.cpp
   src/util/font.cpp
   src/util/imagefiledata.cpp
   src/util/imagefiledata.cpp

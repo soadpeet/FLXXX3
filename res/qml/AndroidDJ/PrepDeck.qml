@@ -2520,39 +2520,70 @@ Item {
         }
     }
 
-    // ---- keyboard (also without a DJ mixer) ----
-    Shortcut {
-        enabled: deck.visible && deck.keysFree && deck.loaded
-        sequence: "Space"
-        onActivated: playControl.value = playControl.value > 0 ? 0 : 1
+    // ---- keyboard (also without a DJ mixer): what a key of PrepKeys does ----
+    function runKey(id) {
+        const number = Number(id.slice(-1));
+        if (id === "play") {
+            playControl.value = playControl.value > 0 ? 0 : 1;
+        } else if (id === "cue") {
+            deck.tap(cueControl);
+        } else if (id === "back") {
+            deck.jumpBackward();
+        } else if (id === "forward") {
+            deck.jumpForwards();
+        } else if (id === "quantize") {
+            deck.setQuantize(quantizeControl.value > 0 ? 0 : 1);
+        } else if (id === "memory") {
+            deck.setMemory();
+        } else if (id === "loop") {
+            deck.tap(loopEnabled.value > 0 ? reloopToggle : loopActivate);
+        } else if (id === "loophalf" || id === "loopdouble") {
+            deck.stepLoop(id === "loopdouble");
+        } else if (id === "hotnext") {
+            deck.setNextHotCue();
+        } else if (id.startsWith("hot")) {
+            keyCues.itemAt(number - 1).press();
+        } else if (id.startsWith("clear")) {
+            keyCues.itemAt(number - 1).clear();
+        }
     }
-    Shortcut {
-        enabled: deck.visible && deck.keysFree && deck.loaded
-        sequence: "M"
-        onActivated: deck.setMemory()
-    }
-    Shortcut {
-        enabled: deck.visible && deck.keysFree && deck.loaded
-        sequence: "Q"
-        onActivated: deck.setQuantize(quantizeControl.value > 0 ? 0 : 1)
-    }
-    Shortcut {
-        enabled: deck.visible && deck.keysFree && deck.loaded
-        sequence: "Left"
-        onActivated: deck.jumpBackward()
-    }
-    Shortcut {
-        enabled: deck.visible && deck.keysFree && deck.loaded
-        sequence: "Right"
-        onActivated: deck.jumpForwards()
+    // The first free one of the hot cues 1 to 8 at the play position (not twice at one place).
+    function setNextHotCue() {
+        let free = null;
+        for (let i = 0; i < 8; ++i) {
+            const item = keyCues.itemAt(i);
+            const cue = deck.cueOf(i);
+            if (item.isSet && cue && Math.abs(cue.position - deck.elapsed) < 0.02) {
+                message.show("Hot cue " + (i + 1) + " is already here");
+                return;
+            }
+            if (!item.isSet && !free)
+                free = item;
+        }
+        if (free)
+            free.press();
+        else
+            message.show("All 8 hot cues are set");
     }
     Repeater {
+        id: keyCues
+
         model: 8
 
         Item {
             id: keyCue
 
             required property int index
+            readonly property bool isSet: keyHotcue.isSet
+
+            function press() {
+                keyHotcue.activate = 1;
+                keyHotcue.activate = 0;
+            }
+            function clear() {
+                if (keyHotcue.isSet)
+                    deck.tap(keyClear);
+            }
 
             Skin.Hotcue {
                 id: keyHotcue
@@ -2560,13 +2591,11 @@ Item {
                 group: deck.group
                 hotcueNumber: keyCue.index + 1
             }
-            Shortcut {
-                enabled: deck.visible && deck.keysFree && deck.loaded
-                sequences: [String(keyCue.index + 1), "Num+" + (keyCue.index + 1)]
-                onActivated: {
-                    keyHotcue.activate = 1;
-                    keyHotcue.activate = 0;
-                }
+            Mixxx.ControlProxy {
+                id: keyClear
+
+                group: deck.group
+                key: "hotcue_" + (keyCue.index + 1) + "_clear"
             }
         }
     }

@@ -127,7 +127,10 @@ Rectangle {
             const n = t.url ? Mixxx.TrackNotes.note(t.url) : null;
             let v;
             if (numbers[column]) {
-                v = Number((column === "rating" && n && n.rating !== undefined ? n.rating : t[numbers[column]]) || 0);
+                v = Number((column === "rating" && n && n.rating !== undefined ? n.rating
+                    : column === "year" && n && n.fields && n.fields.year !== undefined ? n.fields.year : t[numbers[column]]) || 0);
+            } else if (column === "file") {
+                v = root.fileNameOf(t.url);
             } else if (column === "key") {
                 // "8A" before "10A".
                 v = root.keyTextOf(t);
@@ -202,21 +205,28 @@ Rectangle {
         root.setColumnOrder(order);
     }
     readonly property var columnDefaults: ({ title: 16, waveform: 14, artist: 11, album: 9, genre: 7, year: 3.8, bpm: 4.2, key: 3.8, time: 4.0, rating: 5.6, added: 5.6, created: 6.2, comment: 12 })
-    property var colWidths: {
+    property var colWidths: root.widthsFrom("player_col_widths")
+    function widthsFrom(setting) {
         const o = {};
-        String(Mixxx.Config.androidSetting("player_col_widths", "")).split(";").forEach(p => {
+        String(Mixxx.Config.androidSetting(setting, "")).split(";").forEach(p => {
             const kv = p.split("=");
             if (kv.length === 2 && Number(kv[1]) > 0)
                 o[kv[0]] = Number(kv[1]);
         });
         return o;
     }
+    // The tag view has its own columns (only what can be edited) and widths.
+    readonly property var tagColumns: ["file", "title", "artist", "album", "genre", "year", "rating", "comment"]
+    readonly property var tagDefaults: ({ file: 17, title: 14, artist: 11, album: 9, genre: 7, year: 3.8, rating: 5.6, comment: 10 })
+    property var tagWidths: root.widthsFrom("player_tag_widths")
+    // Every column there is, in the order on the screen (the hidden ones have no width).
+    readonly property var allColumns: root.tagShown ? root.tagColumns.concat(root.columnOrder.filter(k => root.tagColumns.indexOf(k) < 0)) : root.columnOrder.concat(["file"])
     function columnUnits(k) {
-        return root.colWidths[k] || root.columnDefaults[k];
+        return root.tagShown ? root.tagWidths[k] || root.tagDefaults[k] : root.colWidths[k] || root.columnDefaults[k];
     }
     function saveColumnWidths() {
-        const o = root.colWidths;
-        Mixxx.Config.setAndroidSetting("player_col_widths", Object.keys(o).map(x => x + "=" + o[x].toFixed(3)).join(";"));
+        const o = root.tagShown ? root.tagWidths : root.colWidths;
+        Mixxx.Config.setAndroidSetting(root.tagShown ? "player_tag_widths" : "player_col_widths", Object.keys(o).map(x => x + "=" + o[x].toFixed(3)).join(";"));
     }
     // The right edge of the column `k` moved by `dx`, from the columns `start` (as they were
     // shown when the drag began). Everything left of the edge stays. To the right the columns
@@ -236,22 +246,27 @@ Rectangle {
         if (need > 0) {
             need -= Math.min(need, Math.max(0, Math.floor(start[vis[last]] - u * root.lastColumnMin) - 1));
             for (let i = at + 1; i < last && need > 0; ++i) {
-                const spare = Math.min(need, Math.max(0, start[vis[i]] - Math.round(u * root.columnDefaults[vis[i]])));
+                const spare = Math.min(need, Math.max(0, start[vis[i]] - Math.round(u * (root.tagShown ? root.tagDefaults : root.columnDefaults)[vis[i]])));
                 px[vis[i]] -= spare;
                 need -= spare;
             }
             px[k] -= need;
         }
         // As shown: also when all were narrower than set (a small window).
-        const o = Object.assign({}, root.colWidths);
+        const o = Object.assign({}, root.tagShown ? root.tagWidths : root.colWidths);
         for (let i = 0; i < last; ++i)
             o[vis[i]] = px[vis[i]] / u;
-        root.colWidths = o;
+        if (root.tagShown)
+            root.tagWidths = o;
+        else
+            root.colWidths = o;
     }
     // The last column keeps at least this much.
     readonly property real lastColumnMin: 4
     // (The waveform only in PREPARATION.)
     function shownColumns() {
+        if (root.tagShown)
+            return root.tagColumns;
         return root.columnOrder.filter(k => k === "title" || (root.tableCols.indexOf(k) >= 0 && (k !== "waveform" || root.prep)));
     }
     function columns(w) {
@@ -269,7 +284,7 @@ Rectangle {
         const room = w - c.num - minLast;
         const scale = others > room && others > 0 ? Math.max(0.2, room / others) : 1;
         let used = c.num;
-        for (const k of root.columnOrder) {
+        for (const k of root.allColumns) {
             c[k] = vis.indexOf(k) >= 0 && k !== last ? Math.round(u * root.columnUnits(k) * scale) : 0;
             used += c[k];
         }
@@ -277,7 +292,7 @@ Rectangle {
         c.last = last;
         c.scale = scale;
         let x = 0;
-        for (const k of ["num"].concat(root.columnOrder)) {
+        for (const k of ["num"].concat(root.allColumns)) {
             c[k + "X"] = x;
             x += c[k];
         }
@@ -1122,7 +1137,9 @@ Rectangle {
     // The Android BACK key (from the main window): one step back; at the top the app goes to
     // the background and keeps playing (Android), elsewhere the question whether to close it.
     function backPressed() {
-        if (cdjExport.opened) {
+        if (prepKeys.opened) {
+            return;
+        } else if (cdjExport.opened) {
             // EXPORT FOR CDJ: closes itself when it is not running.
             return;
         } else if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
@@ -1660,6 +1677,7 @@ Rectangle {
         root.carTell("");
         root.stopPreview();
         root.clearSelection();
+        root.endTagMode();
         if (root.prep) {
             root.nowPlayingOpen = false;
             playProxy.value = 0;
@@ -1758,7 +1776,7 @@ Rectangle {
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
         || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened
-        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened
+        || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened || prepKeys.opened
         || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
         || (root.nowPlayingOpen && nowPlaying.y <= 0)
@@ -2823,6 +2841,185 @@ Rectangle {
         target: root.previewPlayer
     }
 
+    // ================= computer, PREPARATION: the tag view =================
+    // The list shows the file name and every text of the songs, a click on one edits it. It goes
+    // into FLXXX3, into the tags of the file and (with EXPORT) to rekordbox.
+    property bool tagMode: false
+    readonly property bool tagShown: root.tagMode && root.desktop && root.prep && root.pcSource && !root.historyTab && !root.specialTab
+    readonly property bool tagEditing: tagEditor.visible
+    function toggleTagMode() {
+        if (root.tagShown) {
+            root.endTagMode();
+            return;
+        }
+        // Where there is no list of songs: all of them.
+        if (root.historyTab || root.specialTab)
+            root.selectTab("tracks");
+        root.nowPlayingOpen = false;
+        root.tagMode = true;
+    }
+    function endTagMode() {
+        if (!root.tagMode)
+            return;
+        tagEditor.commit();
+        tagEditor.close();
+        if (root.sortColumn === "file")
+            root.setSort("");
+        root.tagMode = false;
+    }
+    // The field of a row at x ("": the number).
+    function tagColumnAt(x, width) {
+        const cols = root.columns(width);
+        return root.tagColumns.find(k => x >= cols[k + "X"] && x < cols[k + "X"] + cols[k]) || "";
+    }
+    function tagValue(info, column) {
+        // (The ending of the file name stays, it is not edited.)
+        return column === "file" ? root.fileNameOf(info.url).replace(/\.[^.]*$/, "") : root.fieldOf(info, column);
+    }
+    function showNote(text) {
+        root.tagNote = text;
+        tagNoteTimer.restart();
+    }
+    // False: it cannot be this text (a message says why).
+    function saveTag(info, column, text) {
+        const before = root.tagValue(info, column);
+        if (text === before.trim())
+            return true;
+        if (column === "file") {
+            const problem = Mixxx.PcSync.renameFile(info.url, text);
+            if (problem !== "")
+                root.showNote(problem);
+            return problem === "";
+        }
+        if (column === "year" && !/^(\d{4})?$/.test(text)) {
+            root.showNote("A year has four digits, for example 2026");
+            return false;
+        }
+        root.putTag(info, column, text);
+        const fields = {};
+        const was = {};
+        fields[column] = text;
+        was[column] = before;
+        root.freePreview();
+        Mixxx.PcSync.writeTags(info.url, fields, was);
+        return true;
+    }
+    function putTag(info, column, text) {
+        if (column === "comment")
+            Mixxx.TrackNotes.setComment(info, text);
+        else
+            Mixxx.TrackNotes.setField(info, column, text);
+    }
+    function undoTagEdit(tries) {
+        // A field that is just being edited: only that.
+        if (tagEditor.changed) {
+            tagEditor.close();
+            return;
+        }
+        tagEditor.close();
+        const edit = Mixxx.PcSync.undoTagEdit();
+        if (edit.busy) {
+            // A file is just being written.
+            if (tries < 20) {
+                undoAgain.tries = tries + 1;
+                undoAgain.restart();
+            }
+            return;
+        }
+        if (!edit.url)
+            return;
+        const info = root.pcAll.find(t => t.url !== "" && root.sameUrl(t.url, edit.url)) || { url: edit.url };
+        Object.keys(edit.fields).forEach(k => root.putTag(info, k, String(edit.fields[k])));
+        root.showNote("Taken back: " + (root.fieldOf(info, "title") || root.fileNameOf(edit.url)));
+    }
+    // (A url can be written with or without %20.)
+    function sameUrl(a, b) {
+        if (a === b)
+            return true;
+        try {
+            return decodeURIComponent(a) === decodeURIComponent(b);
+        } catch (e) {
+            return false;
+        }
+    }
+    Timer {
+        id: undoAgain
+
+        property int tries: 0
+
+        interval: 250
+        onTriggered: root.undoTagEdit(tries)
+    }
+    // The preview deck holds its last song open: out of it when nobody listens.
+    Mixxx.ControlProxy { id: previewEject; group: "[PreviewDeck1]"; key: "eject" }
+    function freePreview() {
+        if (!root.desktop || root.previewActive || root.previewPending || previewPlay.value > 0)
+            return;
+        root.previewUrl = "";
+        previewEject.value = 1;
+        previewEject.value = 0;
+    }
+    Connections {
+        function onTagFileInPreview() {
+            root.freePreview();
+        }
+        function onTagEditFailed(file, error) {
+            root.showNote("Not in the file: " + file + "  ·  " + error);
+        }
+
+        target: Mixxx.PcSync
+    }
+
+    // ---- PREPARATION: keys of the list (PrepKeys) ----
+    // The row of selectedUrl (a song can be in a list twice).
+    property int selectedIndex: -1
+    function chosenIndex() {
+        const list = root.simpleList;
+        const at = list[root.selectedIndex];
+        return at && at.url !== "" && at.url === root.selectedUrl ? root.selectedIndex
+            : root.selectedUrl === "" ? -1 : list.findIndex(t => t.url === root.selectedUrl);
+    }
+    function stepList(by) {
+        const list = root.simpleList;
+        if (!pcTrackView.visible || list.length === 0)
+            return;
+        let i = root.chosenIndex();
+        // Nothing chosen yet: the first song in view.
+        if (i < 0)
+            i = Math.max(0, Math.ceil((pcTrackView.contentY - pcTrackView.originY) / root.tableRowHeight)) - by;
+        do
+            i += by;
+        while (list[i] && list[i].url === "");
+        if (!list[i])
+            return;
+        root.clearSelection();
+        root.selectedIndex = i;
+        root.selectedUrl = list[i].url;
+        pcTrackView.positionViewAtIndex(i, ListView.Contain);
+    }
+    function runKey(id) {
+        if (id === "listup" || id === "listdown") {
+            root.stepList(id === "listup" ? -1 : 1);
+        } else if (id === "load") {
+            const i = root.chosenIndex();
+            if (i >= 0 && pcTrackView.visible && !(root.current && root.current.url === root.selectedUrl))
+                root.playPc(i);
+        } else if (id === "search") {
+            if (root.searchOpen)
+                searchField.forceActiveFocus();
+            else
+                root.openSearch();
+        } else if (id === "tags") {
+            root.toggleTagMode();
+        } else if (id === "undotag") {
+            root.undoTagEdit(0);
+        } else if (id === "help") {
+            prepKeys.open();
+        } else if (id.startsWith("star") && root.current) {
+            Mixxx.TrackNotes.setRating(root.current, Number(id.slice(4)));
+        }
+    }
+
     // A click on the stars of a row.
     function setRatingFor(info, stars) {
         if (!info || !info.url)
@@ -2999,7 +3196,19 @@ Rectangle {
             return n && n.comment !== undefined ? n.comment : (info.comment || "");
         if (n && n.fields && n.fields[name] !== undefined)
             return n.fields[name];
+        // (rekordbox makes 60771 of a whole date like 20180323: that is no year.)
+        if (name === "year" && info.year > 9999)
+            return "";
         return String(info[name] || "");
+    }
+    // "Song.mp3" of a file url.
+    function fileNameOf(url) {
+        const name = String(url || "").split("/").pop();
+        try {
+            return decodeURIComponent(name);
+        } catch (e) {
+            return name;
+        }
     }
     function setField(name, value) {
         if (!root.current)
@@ -3182,6 +3391,63 @@ Rectangle {
                 verticalCenter: parent.verticalCenter
             }
         }
+        // Tag view: what it is, "Undo" and the way out (in place of the title).
+        Row {
+            spacing: Math.round(root.u * 0.7)
+            visible: root.tagShown && !root.searchOpen && !header.titled
+
+            anchors {
+                left: parent.left
+                leftMargin: Math.round(root.u * 1.0)
+                verticalCenter: parent.verticalCenter
+            }
+            Repeater {
+                model: [{ id: "done", t: "Done" }, { id: "undo", t: "Undo" }]
+
+                Rectangle {
+                    id: tagButton
+
+                    required property var modelData
+                    readonly property bool usable: modelData.id === "done" || Mixxx.PcSync.tagUndoCount + Mixxx.PcSync.tagsWaiting > 0
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: modelData.id === "done" ? (tagButtonArea.pressed ? Qt.darker(root.accent, 1.2) : root.accent) : (tagButtonArea.containsMouse && usable ? Qt.rgba(1, 1, 1, 0.14) : root.card)
+                    height: Math.round(root.u * 1.7)
+                    opacity: usable ? 1 : 0.4
+                    radius: height / 2
+                    width: tagButtonText.implicitWidth + Math.round(root.u * 1.6)
+
+                    Text {
+                        id: tagButtonText
+
+                        anchors.centerIn: parent
+                        color: tagButton.modelData.id === "done" ? "#111111" : root.textMain
+                        font.pixelSize: Math.round(root.f * 0.78)
+                        font.weight: Font.DemiBold
+                        text: tagButton.modelData.t
+                    }
+                    MouseArea {
+                        id: tagButtonArea
+
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        enabled: tagButton.usable
+                        hoverEnabled: true
+                        onClicked: tagButton.modelData.id === "done" ? root.toggleTagMode() : root.undoTagEdit(0)
+                    }
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                color: Mixxx.PcSync.tagsWaiting > 0 ? root.accent : root.textDim
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(root.f * 0.75)
+                text: Mixxx.PcSync.tagsWaiting > 0
+                    ? (Mixxx.PcSync.tagsWaiting === 1 ? "1 change goes" : Mixxx.PcSync.tagsWaiting + " changes go") + " into the file when the song is out of the deck"
+                    : "Click a field  ·  Enter: next song  ·  Tab: next field  ·  Esc: leave it as it was"
+                width: Math.max(0, Math.min(implicitWidth, header.width - headerIcons.width - Math.round(root.u * 15)))
+            }
+        }
         // Search field (in place of the title).
         Rectangle {
             color: root.card
@@ -3262,7 +3528,7 @@ Rectangle {
 
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Math.round(root.u * 0.6)
-                visible: root.desktop && root.prep && root.pcSource && (busy || open > 0)
+                visible: root.desktop && root.prep && root.pcSource && !root.tagShown && (busy || open > 0)
 
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
@@ -3614,6 +3880,8 @@ Rectangle {
             acceptedButtons: Qt.RightButton
             anchors.fill: parent
             onClicked: mouse => {
+                if (root.tagShown)
+                    return;
                 const p = tableHeader.mapToItem(Overlay.overlay, mouse.x, mouse.y);
                 columnMenu.atX = p.x;
                 columnMenu.atY = p.y;
@@ -3632,7 +3900,7 @@ Rectangle {
             tableHeader.movedBefore = next || "";
         }
         Repeater {
-            model: ["num"].concat(root.columnOrder)
+            model: ["num"].concat(root.allColumns)
 
             MouseArea {
                 id: columnArea
@@ -3657,7 +3925,7 @@ Rectangle {
                         root.clickColumn(modelData);
                 }
                 onPositionChanged: mouse => {
-                    if (modelData === "num" || (!moved && Math.abs(mouse.x - pressX) < root.u * 0.6))
+                    if (modelData === "num" || root.tagShown || (!moved && Math.abs(mouse.x - pressX) < root.u * 0.6))
                         return;
                     moved = true;
                     tableHeader.movedColumn = modelData;
@@ -3711,7 +3979,7 @@ Rectangle {
         // Drag the edge between two column names to change the width (the line follows the
         // mouse; nothing to the left of it moves, see dragColumn()).
         Repeater {
-            model: root.columnOrder
+            model: root.allColumns
 
             Item {
                 id: grip
@@ -4954,27 +5222,46 @@ Rectangle {
                 player: root
                 visible: root.desktop
             }
+            // Tag view: the field under the mouse.
+            Rectangle {
+                readonly property string column: root.tagShown && pcHover.hovered && pcRow.here ? root.tagColumnAt(pcHover.point.position.x, pcRow.width) : ""
+                readonly property var cols: column !== "" ? root.columns(pcRow.width) : null
+
+                border.color: Qt.rgba(1, 1, 1, 0.28)
+                border.width: 1
+                color: "transparent"
+                height: parent.height
+                radius: Math.round(root.lu * 0.2)
+                visible: column !== "" && column !== "rating"
+                width: cols ? cols[column] : 0
+                x: cols ? cols[column + "X"] : 0
+            }
             TapHandler {
                 id: pcTap
 
                 // Computer: Ctrl / Shift choose several (below).
                 acceptedModifiers: root.multiSelect ? Qt.NoModifier : Qt.KeyboardModifierMask
                 enabled: pcRow.here && !root.reorderMode
-                onTapped: {
+                onTapped: eventPoint => {
                     if (root.selecting) {
                         root.toggleSelect(pcRow.modelData, pcRow.modelData.url);
                         return;
                     }
                     root.clearSelection();
-                    if (root.desktop)
+                    if (root.desktop) {
                         root.selectedUrl = pcRow.modelData.url;
-                    else if (pcRow.isCurrent)
+                        root.selectedIndex = pcRow.index;
+                        const column = root.tagShown ? root.tagColumnAt(eventPoint.position.x, pcRow.width) : "";
+                        if (column !== "" && column !== "rating")
+                            tagEditor.edit(pcRow.index, column);
+                    } else if (pcRow.isCurrent)
                         root.nowPlayingOpen = true;
                     else
                         root.playPc(pcRow.index);
                 }
-                onDoubleTapped: {
-                    if (!root.desktop)
+                onDoubleTapped: eventPoint => {
+                    // (Tag view: only the number loads the song, the fields are for editing.)
+                    if (!root.desktop || (root.tagShown && root.tagColumnAt(eventPoint.position.x, pcRow.width) !== ""))
                         return;
                     if (pcRow.isCurrent)
                         root.nowPlayingOpen = true;
@@ -6783,6 +7070,20 @@ Rectangle {
                 visible: root.prep && Mixxx.PcSync.serverAvailable
                 onClicked: cdjExport.open()
             }
+            // PREPARATION on the computer: every text of the songs right in the list.
+            SideItem {
+                active: root.tagShown
+                icon: "edit"
+                text: "Edit tags"
+                visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
+                onClicked: root.toggleTagMode()
+            }
+            SideItem {
+                icon: "more"
+                text: "Shortcuts"
+                visible: root.prep && root.desktop
+                onClicked: prepKeys.open()
+            }
         }
         // The right edge: drag it to make the sidebar wider or narrower.
         MouseArea {
@@ -7247,6 +7548,9 @@ Rectangle {
             const plain = url => { try { return decodeURIComponent(url); } catch (e) { return String(url); } };
             const now = {};
             Object.keys(urls).forEach(url => now[plain(url)] = urls[url]);
+            if (now[plain(root.selectedUrl)] !== undefined)
+                root.selectedUrl = now[plain(root.selectedUrl)];
+            tagEditor.fileMoved(url => now[plain(url)]);
             if (root.queue.some(e => now[plain(e.url)] !== undefined))
                 root.queue = root.queue.map(e => {
                     const url = now[plain(e.url)];
@@ -7380,6 +7684,13 @@ Rectangle {
     }
     DJ.CdjExportDialog {
         id: cdjExport
+    }
+    // PREPARATION: the keys of the keyboard and their overview (F1).
+    DJ.PrepKeys {
+        id: prepKeys
+
+        deck: prepDeck
+        player: root
     }
     DJ.PlayerSettings {
         id: settingsDialog
@@ -8967,6 +9278,185 @@ Rectangle {
                     text: "Done"
                     onClicked: playlistPicker.close()
                 }
+            }
+        }
+    }
+
+    // Tag view: the field that is edited lies over its place in the list (the rows are built
+    // anew after a change, the field stays).
+    Item {
+        id: tagEditor
+
+        property string url: ""
+        property string column: ""
+        property int row: -1
+        property string initial: ""
+        property var info: null
+        property bool busy: false
+        readonly property bool changed: visible && tagField.text.trim() !== initial.trim()
+        readonly property var cols: root.tagShown ? root.columns(pcTrackView.width) : null
+
+        function edit(index, name) {
+            if (busy || !commit())
+                return;
+            const song = root.simpleList[index];
+            if (!song || song.url === "")
+                return;
+            info = song;
+            row = index;
+            url = song.url;
+            column = name;
+            initial = root.tagValue(song, name);
+            tagField.text = initial;
+            root.selectedUrl = song.url;
+            root.selectedIndex = index;
+            visible = true;
+            pcTrackView.positionViewAtIndex(index, ListView.Contain);
+            tagField.forceActiveFocus();
+            tagField.selectAll();
+        }
+        // True: saved (or nothing to save).
+        function commit() {
+            if (!changed || busy)
+                return true;
+            const text = tagField.text.trim();
+            busy = true;
+            const ok = root.saveTag(info, column, text);
+            if (ok)
+                initial = text;
+            busy = false;
+            return ok;
+        }
+        function close() {
+            visible = false;
+            tagField.focus = false;
+            url = "";
+            row = -1;
+            info = null;
+        }
+        // To another field: `rows` songs further, `fields` fields further.
+        function go(rows, fields) {
+            const names = root.tagColumns.filter(k => k !== "rating");
+            let f = names.indexOf(column) + fields;
+            let next = row + rows;
+            if (f < 0) {
+                f = names.length - 1;
+                next -= 1;
+            } else if (f >= names.length) {
+                f = 0;
+                next += 1;
+            }
+            // Before saving: which song that is (the list can be sorted anew then).
+            const list = root.simpleList;
+            while (list[next] && list[next].url === "")
+                next += rows < 0 || (rows === 0 && fields < 0) ? -1 : 1;
+            const target = list[next] ? list[next].url : "";
+            if (!commit())
+                return;
+            if (target === "") {
+                close();
+                return;
+            }
+            const now = root.simpleList;
+            // (A renamed file of the same song has another url: its row.)
+            const at = now[next] && now[next].url === target ? next : now.findIndex(t => t.url === target);
+            edit(at >= 0 ? at : next, names[f]);
+        }
+        function fileMoved(newUrl) {
+            const now = newUrl(url);
+            if (visible && now !== undefined) {
+                url = now;
+                info = Object.assign({}, info, { url: now });
+                if (column === "file")
+                    initial = root.tagValue({ url: now }, "file");
+            }
+        }
+        // The rows were built anew: where is the song now?
+        function follow() {
+            if (!visible || busy)
+                return;
+            const list = root.simpleList;
+            if (list[row] && list[row].url === url)
+                return;
+            const at = list.findIndex(t => t.url === url);
+            if (at >= 0) {
+                row = at;
+                return;
+            }
+            // Another list: saved, then away.
+            commit();
+            close();
+        }
+
+        anchors.fill: pcTrackView
+        clip: true
+        visible: false
+        z: pcTrackView.z + 1
+
+        Connections {
+            function onRowsChanged() {
+                // (After a rename the new url comes in the same moment.)
+                Qt.callLater(tagEditor.follow);
+            }
+
+            target: pcTrackView
+        }
+        Connections {
+            function onTagShownChanged() {
+                if (!root.tagShown)
+                    tagEditor.close();
+            }
+            function onLibraryBlockedChanged() {
+                // A menu or a dialog is over the list.
+                if (root.libraryBlocked && tagEditor.visible && tagEditor.commit())
+                    tagEditor.close();
+            }
+
+            target: root
+        }
+        TextField {
+            id: tagField
+
+            color: "#ffffff"
+            font.pixelSize: Math.round(root.lf * 0.78)
+            height: root.tableRowHeight
+            leftPadding: Math.round(root.u * 0.6)
+            rightPadding: Math.round(root.u * 0.3)
+            selectByMouse: true
+            selectedTextColor: "#111111"
+            selectionColor: root.accent
+            verticalAlignment: TextInput.AlignVCenter
+            // A narrow column (the year) gives the field some more room.
+            width: tagEditor.cols ? Math.min(Math.max(tagEditor.cols[tagEditor.column] || 0, Math.round(root.lu * 5)), parent.width - x) : 0
+            x: tagEditor.cols ? tagEditor.cols[tagEditor.column + "X"] || 0 : 0
+            y: tagEditor.row * root.tableRowHeight - (pcTrackView.contentY - pcTrackView.originY)
+
+            background: Rectangle {
+                border.color: root.accent
+                border.width: Math.max(1, Math.round(root.u * 0.1))
+                color: "#26262e"
+                radius: Math.round(root.lu * 0.2)
+            }
+
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down)
+                    tagEditor.go(1, 0);
+                else if (event.key === Qt.Key_Up)
+                    tagEditor.go(-1, 0);
+                else if (event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier))
+                    tagEditor.go(0, -1);
+                else if (event.key === Qt.Key_Tab)
+                    tagEditor.go(0, 1);
+                else if (event.key === Qt.Key_Escape)
+                    tagEditor.close();
+                else
+                    return;
+                event.accepted = true;
+            }
+            // A click somewhere else saves as well; what cannot be saved stays open.
+            onActiveFocusChanged: {
+                if (!activeFocus && tagEditor.visible && !tagEditor.busy && tagEditor.commit())
+                    tagEditor.close();
             }
         }
     }

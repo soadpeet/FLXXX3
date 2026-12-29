@@ -96,6 +96,10 @@ class QmlPcSyncProxy : public QObject {
     // "" (all written / sent), "waiting" (computer: rekordbox is open), "sending" (phone),
     // otherwise an error.
     Q_PROPERTY(QString changesState READ changesState NOTIFY changesChanged)
+    // Tag view of the computer: texts that are not in their files yet (the song is loaded), and
+    // how many edits can be taken back.
+    Q_PROPERTY(int tagsWaiting READ tagsWaiting NOTIFY tagEditsChanged)
+    Q_PROPERTY(int tagUndoCount READ tagUndoCount NOTIFY tagEditsChanged)
     // IMPORT FROM REKORDBOX: "" (not yet), "importing", "done HH:mm" or the error.
     Q_PROPERTY(QString importState READ importState NOTIFY importStateChanged)
     // EXPORT FOR CDJ: "" (nothing), "running", "done", "error"; the text and 0..1 with it.
@@ -246,6 +250,25 @@ class QmlPcSyncProxy : public QObject {
     /// answers with tagsRead() in parts. The player puts the texts into its lists (and those
     /// of rekordbox tracks on the way to rekordbox), like with "Edit info".
     Q_INVOKABLE void readTags(const QStringList& urls);
+
+    // ---- tag view of the computer ----
+    /// Writes texts into the tags of the file: `fields` name -> text ("title", "artist",
+    /// "album", "genre", "year", "comment"); `was`: what FLXXX3 showed before (for
+    /// undoTagEdit()). In the background; a song that is loaded waits until it is not any more
+    /// (also over a restart). An error comes with tagEditFailed(). The lists of FLXXX3 are not
+    /// changed here (TrackNotes).
+    Q_INVOKABLE void writeTags(
+            const QString& url, const QVariantMap& fields, const QVariantMap& was);
+    /// Gives the file another name (`name` without the ending). FLXXX3 follows at once,
+    /// rekordbox with EXPORT. Returns why not ("" when it is on its way).
+    Q_INVOKABLE QString renameFile(const QString& url, const QString& name);
+    /// Takes the last edit back, in the file as well: { url, fields } to show again in the
+    /// lists, { busy: true } while a file is being written, or empty.
+    Q_INVOKABLE QVariantMap undoTagEdit();
+    int tagsWaiting() const;
+    int tagUndoCount() const {
+        return static_cast<int>(m_tagsDone.size());
+    }
 
     // ---- playlists ----
     bool playlistsEditable() const;
@@ -417,8 +440,34 @@ class QmlPcSyncProxy : public QObject {
     /// readTags(): [{ url, title, artist, album, genre, comment, changed }], `failed`: files of
     /// this part that could not be read; `done` of `total` files so far.
     void tagsRead(const QVariantList& tracks, int failed, int done, int total);
+    void tagEditsChanged();
+    void tagEditFailed(const QString& file, const QString& error);
+    /// A text waits for a file that only the preview deck still holds.
+    void tagFileInPreview();
 
   private:
+    /// One edit of the tag view on its way into its file.
+    struct TagJob {
+        QString path;
+        QVariantMap fields; // name -> new text (empty: only another name)
+        QVariantMap was;    // what FLXXX3 showed before
+        QString to;         // the new path
+        bool undo = false;
+        int tries = 0;
+    };
+    void loadTagEdits();
+    void saveTagEdits();
+    void runTagJobs();
+    void tagJobDone(const TagJob& job, const QMap<QString, QString>& before);
+    void tagJobFailed(TagJob job, const QString& error);
+    QString renameNow(const TagJob& job);
+    void applyRenames(QJsonObject* pLibrary) const;
+    void addOldNames(QJsonObject* pLibrary) const;
+    QList<TagJob> m_tagJobs;
+    QJsonArray m_tagsDone;   // for undoTagEdit(), the newest last
+    QJsonObject m_oldNames;  // file (localKey) -> its earlier names
+    bool m_tagWriting = false;
+    QTimer* m_pTagTimer = nullptr;
     struct FileMove {
         QStringList ids; // the tracks with this file
         QString title;

@@ -888,7 +888,8 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 ++applied;
             } else if (op == QLatin1String("moveFile")) {
                 // The analysis files only hold the file name: FolderPath (the full path of the
-                // file) is all that changes, as when a track is located again in rekordbox.
+                // file) and the name are all that changes, as when a track is located again in
+                // rekordbox.
                 const QString track = change.value(QStringLiteral("track")).toString();
                 const auto keyOf = [](const QString& path) {
                     return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
@@ -903,18 +904,25 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                     }
                     const QString path = query.textAt(0);
                     if (keyOf(path) != keyOf(change.value(QStringLiteral("from")).toString())) {
+                        if (change.value(QStringLiteral("renamed")).toBool()) {
+                            // Renamed in FLXXX3 earlier, located somewhere else in rekordbox
+                            // since: its place counts, the other changes are written.
+                            kLogger.warning() << "rekordbox has another place for" << path;
+                            continue;
+                        }
                         return fail(QStringLiteral("rekordbox has another place for ") + path);
                     }
                 }
                 Statement update(db,
-                        "UPDATE djmdContent SET FolderPath = ?, updated_at = ?, "
+                        "UPDATE djmdContent SET FolderPath = ?, FileNameL = ?, updated_at = ?, "
                         "rb_local_usn = ? WHERE ID = ?");
-                update.text(1,
-                              QDir::fromNativeSeparators(
-                                      change.value(QStringLiteral("to")).toString()))
-                        .text(2, now)
-                        .integer(3, ++usn)
-                        .text(4, track);
+                const QString to =
+                        QDir::fromNativeSeparators(change.value(QStringLiteral("to")).toString());
+                update.text(1, to)
+                        .text(2, QFileInfo(to).fileName())
+                        .text(3, now)
+                        .integer(4, ++usn)
+                        .text(5, track);
                 if (!update.run()) {
                     return fail(update.error());
                 }
@@ -1110,6 +1118,10 @@ bool RekordboxMasterDb::applyChanges(const QString& dbPath,
                 } else if (field == QLatin1String("comment")) {
                     column = "Commnt";
                     text = change.value(QStringLiteral("value")).toString();
+                } else if (field == QLatin1String("year")) {
+                    column = "ReleaseYear";
+                    number = std::max(0, change.value(QStringLiteral("value")).toInt());
+                    isNumber = true;
                 } else if (field == QLatin1String("title")) {
                     column = "Title";
                     text = change.value(QStringLiteral("value")).toString();

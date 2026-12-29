@@ -112,6 +112,11 @@ Item {
         width: height
         x: row.cols.numX + Math.round(row.player.u * 0.15)
     }
+    // Only in the tag view (PREPARATION).
+    Cell {
+        column: "file"
+        text: row.header ? row.head("file", "FILE NAME") : row.cols.file > 0 ? row.player.fileNameOf(row.info.url) : ""
+    }
     Cell {
         column: "title"
         color: row.sortedBy("title") ? row.player.accent : row.mainColor
@@ -132,7 +137,7 @@ Item {
     }
     Cell {
         column: "year"
-        text: row.header ? row.head("year", "YEAR") : String(row.info.year || "")
+        text: row.header ? row.head("year", "YEAR") : row.player.fieldOf(row.info, "year")
     }
     // In a narrow column the number gets smaller instead of losing its decimals.
     Cell {

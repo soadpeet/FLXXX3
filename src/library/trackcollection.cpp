@@ -233,8 +233,11 @@ int TrackCollection::relocateFiles(const QList<QPair<QString, QString>>& moves) 
     // was free on the disk).
     QList<TrackId> inTheWay;
     for (const auto& move : moves) {
+        const auto here = rows.constFind(keyOf(move.first));
         const auto there = rows.constFind(keyOf(move.second));
-        if (rows.contains(keyOf(move.first)) && there != rows.constEnd()) {
+        // (Only the case of the letters changed: that is the song itself.)
+        if (here != rows.constEnd() && there != rows.constEnd() &&
+                there->trackId != here->trackId) {
             inTheWay.append(there->trackId);
         }
     }

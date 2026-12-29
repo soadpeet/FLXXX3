@@ -4,6 +4,7 @@
 #include "track/keyfactory.h"
 #include "track/keyutils.h"
 #include "util/flxstartmark.h"
+#include "util/flxtagwriter.h"
 #include "qml/qmlpcsyncproxy.h"
 
 #include <QtConcurrent>
@@ -103,6 +104,9 @@ const QString kHiddenFilesFile = QStringLiteral("flxxx3_hidden_files.json");
 // Computer: the rules of "Sort into folders" and the last files it moved (for Undo).
 const QString kFolderRulesFile = QStringLiteral("flxxx3_folder_rules.json");
 const QString kFileMovesFile = QStringLiteral("flxxx3_folder_moves.json");
+const QString kTagEditsFile = QStringLiteral("flxxx3_tag_edits.json");
+constexpr int kKeepTagEdits = 1000; // that can be taken back
+constexpr int kTagTries = 6;        // when another program holds the file
 // Computer: from this many changes on (a deleted playlist counts its tracks) they are written
 // to master.db only after a confirmation.
 constexpr int kConfirmWeight = 20;
@@ -347,6 +351,9 @@ QmlPcSyncProxy::QmlPcSyncProxy(QObject* parent)
     loadClient();
     loadLibrary();
     loadChanges();
+    if (serverAvailable()) {
+        loadTagEdits();
+    }
     if (!serverAvailable()) {
         // The files of this device that the computer does not know are not saved: found
         // again a moment after the start (the library of the phone is open then).
@@ -644,6 +651,7 @@ void QmlPcSyncProxy::loadLocalCollection() {
         }
         m_dbStamp = stamp;
         m_foldersStamp = foldersStamp;
+        applyRenames(&library);
         mergeMusicFolders(&library);
         const qint64 flxMerge = flxTimer.restart();
         library.insert(QStringLiteral("protocol"), kProtocol);
@@ -1330,6 +1338,7 @@ void QmlPcSyncProxy::handleRequest(QTcpSocket* pSocket,
             }
             library.insert(QStringLiteral("newIds"), newIds);
             addCuesForPhone(&library);
+            addOldNames(&library);
             if (library.isEmpty()) {
                 error = QStringLiteral("rekordbox library cannot be read");
             }
@@ -2343,6 +2352,390 @@ void QmlPcSyncProxy::readTags(const QStringList& urls) {
     }
 }
 
+// ---- tag view of the computer: texts into the files, other file names ----
+
+namespace {
+QString localPathOf(const QString& url) {
+    const QUrl parsed(url);
+    return parsed.isLocalFile() ? parsed.toLocalFile() : url;
+}
+
+/// Why a file cannot have this name ("" if it can); `name` with its ending.
+QString nameProblem(const QString& name) {
+    const QString base = QFileInfo(name).completeBaseName();
+    if (base.trimmed().isEmpty()) {
+        return QStringLiteral("A file needs a name.");
+    }
+    for (const QChar c : name) {
+        if (c.unicode() < 32 || QStringLiteral("\\/:*?\"<>|").contains(c)) {
+            return QStringLiteral("These characters cannot be in a file name: \\ / : * ? \" < > |");
+        }
+    }
+    static const QStringList kReserved = {QStringLiteral("con"),
+            QStringLiteral("prn"),
+            QStringLiteral("aux"),
+            QStringLiteral("nul")};
+    const QString first = name.section(QLatin1Char('.'), 0, 0).trimmed().toLower();
+    if (kReserved.contains(first) ||
+            (first.size() == 4 && first.at(3).isDigit() &&
+                    (first.startsWith(QLatin1String("com")) ||
+                            first.startsWith(QLatin1String("lpt"))))) {
+        return QStringLiteral("Windows does not allow this name.");
+    }
+    return {};
+}
+} // namespace
+
+int QmlPcSyncProxy::tagsWaiting() const {
+    return static_cast<int>(m_tagJobs.size());
+}
+
+void QmlPcSyncProxy::loadTagEdits() {
+    const QJsonObject root = readJsonFile(settingsFile(kTagEditsFile));
+    m_tagsDone = root.value(QStringLiteral("done")).toArray();
+    m_oldNames = root.value(QStringLiteral("oldNames")).toObject();
+    for (const QJsonValue& value : root.value(QStringLiteral("waiting")).toArray()) {
+        const QJsonObject entry = value.toObject();
+        TagJob job;
+        job.path = entry.value(QStringLiteral("path")).toString();
+        job.fields = entry.value(QStringLiteral("fields")).toObject().toVariantMap();
+        job.was = entry.value(QStringLiteral("was")).toObject().toVariantMap();
+        job.undo = entry.value(QStringLiteral("undo")).toBool();
+        if (!job.path.isEmpty() && !job.fields.isEmpty()) {
+            m_tagJobs.append(job);
+        }
+    }
+    if (!m_tagJobs.isEmpty()) {
+        kLogger.warning() << "texts that wait for their files:" << m_tagJobs.size();
+        QTimer::singleShot(10000, this, &QmlPcSyncProxy::runTagJobs);
+    }
+}
+
+void QmlPcSyncProxy::saveTagEdits() {
+    QJsonArray waiting;
+    for (const TagJob& job : std::as_const(m_tagJobs)) {
+        if (!job.fields.isEmpty()) { // (another name is given at once or not at all)
+            waiting.append(QJsonObject{{QStringLiteral("path"), job.path},
+                    {QStringLiteral("fields"), QJsonObject::fromVariantMap(job.fields)},
+                    {QStringLiteral("was"), QJsonObject::fromVariantMap(job.was)},
+                    {QStringLiteral("undo"), job.undo}});
+        }
+    }
+    while (m_tagsDone.size() > kKeepTagEdits) {
+        m_tagsDone.removeFirst();
+    }
+    writeJsonFile(settingsFile(kTagEditsFile),
+            QJsonObject{{QStringLiteral("waiting"), waiting},
+                    {QStringLiteral("done"), m_tagsDone},
+                    {QStringLiteral("oldNames"), m_oldNames}});
+}
+
+void QmlPcSyncProxy::writeTags(
+        const QString& url, const QVariantMap& fields, const QVariantMap& was) {
+    TagJob job;
+    job.path = QDir::cleanPath(localPathOf(url));
+    job.fields = fields;
+    job.was = was;
+    if (job.path.isEmpty() || fields.isEmpty()) {
+        return;
+    }
+    if (!flxTagsWritable(job.path)) {
+        emit tagEditFailed(QFileInfo(job.path).fileName(),
+                QStringLiteral("this kind of file has no tags FLXXX3 can write"));
+        return;
+    }
+    m_tagJobs.append(job);
+    saveTagEdits();
+    emit tagEditsChanged();
+    runTagJobs();
+}
+
+QString QmlPcSyncProxy::renameFile(const QString& url, const QString& name) {
+    TagJob job;
+    job.path = QDir::cleanPath(localPathOf(url));
+    const QFileInfo file(job.path);
+    if (!file.exists()) {
+        return QStringLiteral("The file is not there.");
+    }
+    // (Windows drops dots and spaces at the end.)
+    QString base = name.trimmed();
+    const QString suffix = file.suffix().isEmpty() ? QString() : QLatin1Char('.') + file.suffix();
+    if (!suffix.isEmpty() && base.endsWith(suffix, Qt::CaseInsensitive)) {
+        base.chop(suffix.size());
+    }
+    base = base.trimmed();
+    const QString problem = nameProblem(base + suffix);
+    if (!problem.isEmpty()) {
+        return problem;
+    }
+    job.to = file.absolutePath() + QLatin1Char('/') + base + suffix;
+    if (job.to == job.path) {
+        return {};
+    }
+    if (job.to.size() > 255) {
+        return QStringLiteral("The name is too long.");
+    }
+    if (QFileInfo::exists(job.to) &&
+            RekordboxFeature::localKey(job.to) != RekordboxFeature::localKey(job.path)) {
+        return QStringLiteral("A file with this name is there already.");
+    }
+    if (PlayerInfo::instance().isFileLoaded(job.path)) {
+        emit tagFileInPreview();
+        if (PlayerInfo::instance().isFileLoaded(job.path)) {
+            return QStringLiteral(
+                    "This song is loaded. Load another one into the deck, then rename the file.");
+        }
+    }
+    m_tagJobs.append(job);
+    emit tagEditsChanged();
+    runTagJobs();
+    return {};
+}
+
+QVariantMap QmlPcSyncProxy::undoTagEdit() {
+    if (m_tagWriting) {
+        return {{QStringLiteral("busy"), true}};
+    }
+    // Not in its file yet: it just does not go there.
+    for (int i = static_cast<int>(m_tagJobs.size()) - 1; i >= 0; --i) {
+        if (m_tagJobs.at(i).undo || m_tagJobs.at(i).fields.isEmpty()) {
+            continue;
+        }
+        const TagJob job = m_tagJobs.takeAt(i);
+        saveTagEdits();
+        emit tagEditsChanged();
+        return {{QStringLiteral("url"), QUrl::fromLocalFile(job.path).toString()},
+                {QStringLiteral("fields"), job.was}};
+    }
+    if (m_tagsDone.isEmpty()) {
+        return {};
+    }
+    const QJsonObject edit = m_tagsDone.last().toObject();
+    TagJob job;
+    job.undo = true;
+    job.path = edit.value(QStringLiteral("path")).toString();
+    const QString name = edit.value(QStringLiteral("name")).toString();
+    if (!name.isEmpty()) {
+        job.to = QFileInfo(job.path).absolutePath() + QLatin1Char('/') + name;
+        if (PlayerInfo::instance().isFileLoaded(job.path)) {
+            emit tagFileInPreview();
+        }
+        if (PlayerInfo::instance().isFileLoaded(job.path)) {
+            emit tagEditFailed(QFileInfo(job.path).fileName(),
+                    QStringLiteral("the song is loaded, its old name cannot come back now"));
+            return {};
+        }
+    } else {
+        job.fields = edit.value(QStringLiteral("before")).toObject().toVariantMap();
+    }
+    m_tagsDone.removeLast();
+    m_tagJobs.append(job);
+    saveTagEdits();
+    emit tagEditsChanged();
+    const QVariantMap result{{QStringLiteral("url"), QUrl::fromLocalFile(job.path).toString()},
+            {QStringLiteral("fields"),
+                    edit.value(QStringLiteral("was")).toObject().toVariantMap()}};
+    runTagJobs();
+    return result;
+}
+
+// One after the other. A loaded song is held open by its deck (Windows): its texts wait.
+void QmlPcSyncProxy::runTagJobs() {
+    if (m_tagWriting || m_tagJobs.isEmpty()) {
+        return;
+    }
+    if (!m_pTagTimer) {
+        m_pTagTimer = new QTimer(this);
+        m_pTagTimer->setSingleShot(true);
+        m_pTagTimer->setInterval(3000);
+        connect(m_pTagTimer, &QTimer::timeout, this, &QmlPcSyncProxy::runTagJobs);
+    }
+    int next = -1;
+    bool inPreview = false;
+    const auto loaded = PlayerInfo::instance().getLoadedTracks();
+    for (int i = 0; i < m_tagJobs.size() && next < 0; ++i) {
+        const QString key = RekordboxFeature::localKey(m_tagJobs.at(i).path);
+        bool preview = false;
+        bool deck = false;
+        for (auto it = loaded.cbegin(); it != loaded.cend(); ++it) {
+            if (it.value() && RekordboxFeature::localKey(it.value()->getLocation()) == key) {
+                (it.key().startsWith(QLatin1String("[PreviewDeck")) ? preview : deck) = true;
+            }
+        }
+        if (!deck && !preview) {
+            next = i;
+        } else if (!deck) {
+            inPreview = true;
+        }
+    }
+    if (next < 0) {
+        if (inPreview) {
+            emit tagFileInPreview();
+        }
+        m_pTagTimer->start();
+        return;
+    }
+    const TagJob job = m_tagJobs.takeAt(next);
+    if (job.fields.isEmpty()) {
+        const QString error = renameNow(job);
+        if (error.isEmpty()) {
+            tagJobDone(job, {});
+        } else {
+            tagJobFailed(job, error);
+        }
+        QTimer::singleShot(0, this, &QmlPcSyncProxy::runTagJobs);
+        return;
+    }
+    m_tagWriting = true;
+    QMap<QString, QString> fields;
+    for (auto it = job.fields.cbegin(); it != job.fields.cend(); ++it) {
+        fields.insert(it.key(), it.value().toString());
+    }
+    auto* pWatcher = new QFutureWatcher<FlxTagResult>(this);
+    connect(pWatcher, &QFutureWatcherBase::finished, this, [this, pWatcher, job]() {
+        pWatcher->deleteLater();
+        m_tagWriting = false;
+        const FlxTagResult result = pWatcher->result();
+        if (result.ok) {
+            tagJobDone(job, result.before);
+        } else {
+            tagJobFailed(job, result.error);
+        }
+        runTagJobs();
+    });
+    const QString path = job.path;
+    pWatcher->setFuture(QtConcurrent::run([path, fields]() {
+        return flxWriteTags(path, fields);
+    }));
+}
+
+void QmlPcSyncProxy::tagJobDone(const TagJob& job, const QMap<QString, QString>& before) {
+    if (!job.undo) {
+        QJsonObject edit{{QStringLiteral("path"), job.to.isEmpty() ? job.path : job.to},
+                {QStringLiteral("time"),
+                        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))}};
+        if (!job.to.isEmpty()) {
+            edit.insert(QStringLiteral("name"), QFileInfo(job.path).fileName());
+        } else {
+            QJsonObject old;
+            for (auto it = before.cbegin(); it != before.cend(); ++it) {
+                old.insert(it.key(), it.value());
+            }
+            edit.insert(QStringLiteral("before"), old);
+            edit.insert(QStringLiteral("after"), QJsonObject::fromVariantMap(job.fields));
+            edit.insert(QStringLiteral("was"), QJsonObject::fromVariantMap(job.was));
+        }
+        m_tagsDone.append(edit);
+    }
+    saveTagEdits();
+    kLogger.warning() << (job.undo ? "tag edit taken back:" : "tag edit in the file:")
+                      << (job.to.isEmpty() ? QStringList(job.fields.keys()).join(QLatin1Char(' '))
+                                           : QStringLiteral("name"))
+                      << QFileInfo(job.path).fileName();
+    emit tagEditsChanged();
+}
+
+void QmlPcSyncProxy::tagJobFailed(TagJob job, const QString& error) {
+    if (!job.fields.isEmpty() && ++job.tries < kTagTries && QFileInfo::exists(job.path)) {
+        // A virus scanner or the analysis may just read it: again in a moment.
+        m_tagJobs.append(job);
+        if (m_pTagTimer) {
+            m_pTagTimer->start();
+        }
+        m_tagWriting = true;
+        QTimer::singleShot(1000, this, [this]() {
+            m_tagWriting = false;
+            runTagJobs();
+        });
+        return;
+    }
+    saveTagEdits();
+    kLogger.warning() << "tag edit not in the file:" << job.path << error;
+    emit tagEditsChanged();
+    emit tagEditFailed(QFileInfo(job.path).fileName(), error);
+}
+
+QString QmlPcSyncProxy::renameNow(const TagJob& job) {
+    QFile file(job.path);
+    if (!file.rename(job.to)) {
+        return file.errorString();
+    }
+    QStringList ids;
+    QString title;
+    const QString key = RekordboxFeature::localKey(job.path);
+    for (const QJsonValue& value : m_library.value(QStringLiteral("tracks")).toArray()) {
+        const QJsonObject track = value.toObject();
+        if (RekordboxFeature::localKey(track.value(QStringLiteral("path")).toString()) == key) {
+            ids.append(track.value(QStringLiteral("id")).toString());
+            title = track.value(QStringLiteral("title")).toString();
+        }
+    }
+    // A phone still has the file under this name (see match()).
+    QJsonArray names = m_oldNames.value(key).toArray();
+    const QString oldName = QFileInfo(job.path).fileName();
+    if (!names.contains(oldName)) {
+        names.append(oldName);
+    }
+    m_oldNames.insert(key, names);
+    fileMovesDone({FileMove{ids, title, job.path, job.to}});
+    m_collectChanges = true;
+    for (const QString& id : std::as_const(ids)) {
+        if (!id.startsWith(QLatin1String("fx:"))) {
+            addChange(QJsonObject{{QStringLiteral("op"), QStringLiteral("moveFile")},
+                    {QStringLiteral("renamed"), true},
+                    {QStringLiteral("track"), id},
+                    {QStringLiteral("from"), job.path},
+                    {QStringLiteral("to"), job.to}});
+        }
+    }
+    m_collectChanges = false;
+    changesAdded();
+    return {};
+}
+
+// Files renamed in FLXXX3 that rekordbox still looks for under their old name (until EXPORT).
+void QmlPcSyncProxy::applyRenames(QJsonObject* pLibrary) const {
+    QHash<QString, QString> pathOf; // track -> its file now
+    for (const QJsonValue& value : m_changes) {
+        const QJsonObject change = value.toObject();
+        if (change.value(QStringLiteral("op")).toString() == QLatin1String("moveFile")) {
+            pathOf.insert(change.value(QStringLiteral("track")).toString(),
+                    change.value(QStringLiteral("to")).toString());
+        }
+    }
+    if (pathOf.isEmpty()) {
+        return;
+    }
+    QJsonArray tracks = pLibrary->value(QStringLiteral("tracks")).toArray();
+    for (int i = 0; i < tracks.size(); ++i) {
+        QJsonObject track = tracks.at(i).toObject();
+        const QString path = pathOf.value(track.value(QStringLiteral("id")).toString());
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            track.insert(QStringLiteral("path"), path);
+            track.insert(QStringLiteral("file"), QFileInfo(path).fileName());
+            tracks[i] = track;
+        }
+    }
+    pLibrary->insert(QStringLiteral("tracks"), tracks);
+}
+
+void QmlPcSyncProxy::addOldNames(QJsonObject* pLibrary) const {
+    if (m_oldNames.isEmpty() || pLibrary->isEmpty()) {
+        return;
+    }
+    QJsonArray tracks = pLibrary->value(QStringLiteral("tracks")).toArray();
+    for (int i = 0; i < tracks.size(); ++i) {
+        QJsonObject track = tracks.at(i).toObject();
+        const QJsonValue names = m_oldNames.value(
+                RekordboxFeature::localKey(track.value(QStringLiteral("path")).toString()));
+        if (names.isArray()) {
+            track.insert(QStringLiteral("oldFiles"), names);
+            tracks[i] = track;
+        }
+    }
+    pLibrary->insert(QStringLiteral("tracks"), tracks);
+}
+
 void QmlPcSyncProxy::readNextTags() {
     const QStringList part = m_tagQueue.mid(0, kTagsPerPart);
     m_tagQueue = m_tagQueue.mid(part.size());
@@ -2575,6 +2968,13 @@ void QmlPcSyncProxy::match() {
                 QFileInfo(track.value(QStringLiteral("file")).toString()).completeBaseName());
         QList<Local> found = name.isEmpty() ? QList<Local>() : fitting(byName.values(name), duration);
         QString how = QStringLiteral("name");
+        // Renamed on the computer: the file here still has one of its earlier names.
+        const QJsonArray oldNames = track.value(QStringLiteral("oldFiles")).toArray();
+        for (int i = static_cast<int>(oldNames.size()) - 1; found.isEmpty() && i >= 0; --i) {
+            const QString old =
+                    normalized(QFileInfo(oldNames.at(i).toString()).completeBaseName());
+            found = old.isEmpty() ? QList<Local>() : fitting(byName.values(old), duration);
+        }
         if (found.isEmpty()) {
             const QString tags = normalized(track.value(QStringLiteral("artist")).toString()) +
                     QLatin1Char('|') + normalized(track.value(QStringLiteral("title")).toString());
@@ -3379,13 +3779,20 @@ QString QmlPcSyncProxy::describeChange(const QJsonObject& change) const {
         }
         return QStringLiteral("Set the %1 of ").arg(field) +
                 trackOf(change.value(QStringLiteral("track")).toString()) + QStringLiteral(" to \"") +
-                value.toString() + QLatin1Char('"');
+                value.toVariant().toString() + QLatin1Char('"');
     }
     if (op == QLatin1String("cues")) {
         return QStringLiteral("Set the cues of ") +
                 trackOf(change.value(QStringLiteral("track")).toString()) + QStringLiteral(" (") +
                 QString::number(change.value(QStringLiteral("cues")).toArray().size()) +
                 QStringLiteral(")");
+    }
+    if (op == QLatin1String("moveFile")) {
+        return QStringLiteral("The file of ") +
+                trackOf(change.value(QStringLiteral("track")).toString()) +
+                QStringLiteral(" is now \"") +
+                QFileInfo(change.value(QStringLiteral("to")).toString()).fileName() +
+                QLatin1Char('"');
     }
     if (op == QLatin1String("deleteTrack")) {
         return QStringLiteral("Delete ") +
@@ -3413,7 +3820,7 @@ int QmlPcSyncProxy::changesWeight() const {
         // confirmation (master.db is backed up before writing).
         const QString op = change.value(QStringLiteral("op")).toString();
         if (op == QLatin1String("field") || op == QLatin1String("cues") ||
-                op == QLatin1String("moveTrack")) {
+                op == QLatin1String("moveTrack") || op == QLatin1String("moveFile")) {
             continue;
         }
         weight += 1;
@@ -4821,6 +5228,35 @@ void QmlPcSyncProxy::fileMovesDone(const QList<FileMove>& moves) {
     if (QmlTrackNotesProxy::instance()) {
         QmlTrackNotesProxy::instance()->moveFiles(paths);
     }
+    // The edits of the tag view and the earlier names of a file follow it.
+    bool tagEdits = false;
+    for (TagJob& job : m_tagJobs) {
+        const auto it = newPaths.constFind(RekordboxFeature::localKey(job.path));
+        if (it != newPaths.constEnd()) {
+            job.path = it.value();
+            tagEdits = true;
+        }
+    }
+    for (int i = 0; i < m_tagsDone.size(); ++i) {
+        QJsonObject edit = m_tagsDone.at(i).toObject();
+        const auto it = newPaths.constFind(
+                RekordboxFeature::localKey(edit.value(QStringLiteral("path")).toString()));
+        if (it != newPaths.constEnd()) {
+            edit.insert(QStringLiteral("path"), it.value());
+            m_tagsDone[i] = edit;
+            tagEdits = true;
+        }
+    }
+    for (auto it = newPaths.cbegin(); it != newPaths.cend(); ++it) {
+        const QJsonValue names = m_oldNames.take(it.key());
+        if (names.isArray()) {
+            m_oldNames.insert(RekordboxFeature::localKey(it.value()), names);
+            tagEdits = true;
+        }
+    }
+    if (tagEdits) {
+        saveTagEdits();
+    }
     for (QJsonArray* pPending : {&m_pendingTracks, &m_pendingFields}) {
         for (int i = 0; i < pPending->size(); ++i) {
             QJsonObject pending = pPending->at(i).toObject();
@@ -4843,6 +5279,7 @@ void QmlPcSyncProxy::fileMovesDone(const QList<FileMove>& moves) {
             continue;
         }
         track.insert(QStringLiteral("path"), it.value());
+        track.insert(QStringLiteral("file"), QFileInfo(it.value()).fileName());
         tracks[i] = track;
         QVariantMap match;
         match.insert(QStringLiteral("url"), QUrl::fromLocalFile(it.value()).toString());
@@ -5192,7 +5629,8 @@ void QmlPcSyncProxy::addChange(QJsonObject change) {
         return; // nothing changes (already in the playlist, playlist gone, ...)
     }
     m_changes.append(change);
-    if (change.value(QStringLiteral("op")).toString() != QLatin1String("field")) {
+    const QString op = change.value(QStringLiteral("op")).toString();
+    if (op != QLatin1String("field") && op != QLatin1String("moveFile")) {
         m_listsChanged = true;
     }
     if (serverAvailable()) {
@@ -5246,6 +5684,9 @@ bool QmlPcSyncProxy::applyToLibrary(const QJsonObject& change) {
             }
         }
         return false;
+    }
+    if (op == QLatin1String("moveFile")) {
+        return true; // a renamed file: fileMovesDone() and applyRenames()
     }
     if (op == QLatin1String("cues")) {
         // Shown at once by the deck; the list of the computer has no cues.
@@ -5817,6 +6258,8 @@ bool QmlPcSyncProxy::setOwnTrackField(
         pTrack->setAlbum(text);
     } else if (field == QLatin1String("genre")) {
         pTrack->updateGenre(text);
+    } else if (field == QLatin1String("year")) {
+        pTrack->setYear(value.toInt() > 0 ? QString::number(value.toInt()) : QString());
     } else {
         return false;
     }
@@ -6705,10 +7148,12 @@ void QmlPcSyncProxy::takePlayerNotes() {
             const QString& field = it.key();
             const bool isRating = field == QLatin1String("rating");
             const QVariant wanted = it.value().toMap().value(QStringLiteral("value"));
+            const bool isYear = field == QLatin1String("year");
             const QVariant newValue = isRating ? QVariant(std::clamp(wanted.toInt(), 0, 5))
+                    : isYear                   ? QVariant(yearOf(wanted.toString()))
                                                : QVariant(wanted.toString());
             const QJsonValue current = track.value(field);
-            if (isRating ? current.toInt() == newValue.toInt()
+            if (isRating || isYear ? current.toInt() == newValue.toInt()
                          : current.toString() == newValue.toString()) {
                 accepted.append(field);
                 continue;
@@ -7104,6 +7549,8 @@ void QmlPcSyncProxy::takePcValuesIntoNotes() {
         for (const char* field : {"rating", "comment", "title", "artist", "album", "genre"}) {
             values.insert(QLatin1String(field), track.value(QLatin1String(field)).toVariant());
         }
+        const int year = track.value(QStringLiteral("year")).toInt();
+        values.insert(QStringLiteral("year"), year > 0 ? QString::number(year) : QString());
         if (m_library.value(QStringLiteral("cueSync")).toInt() == 1) {
             values.insert(QStringLiteral("cues"), track.value(QStringLiteral("cues")).toString());
         }
