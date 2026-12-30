@@ -95,6 +95,10 @@ class QmlLibraryProxy : public QObject {
     Q_PROPERTY(QQmlListProperty<mixxx::qml::QmlLibrarySource> sources READ sources CONSTANT)
     Q_PROPERTY(mixxx::qml::QmlLibraryScannerProxy* scanner MEMBER m_pScanner CONSTANT)
     Q_PROPERTY(bool libraryScanActive READ libraryScanActive NOTIFY libraryScanActiveChanged)
+    // FLXXX3: the last scan was the one at the start; how many songs were new, moved, missing
+    // or there again.
+    Q_PROPERTY(bool lastScanAutomatic MEMBER m_lastScanAutomatic NOTIFY lastScanChanged)
+    Q_PROPERTY(int lastScanChanges MEMBER m_lastScanChanges NOTIFY lastScanChanged)
     Q_PROPERTY(bool enginePrimeExportAvailable READ enginePrimeExportAvailable CONSTANT)
     Q_PROPERTY(QString waveformCacheDiskUsage READ waveformCacheDiskUsage NOTIFY
                     waveformCacheDiskUsageChanged)
@@ -222,6 +226,7 @@ class QmlLibraryProxy : public QObject {
 
   signals:
     void libraryScanActiveChanged();
+    void lastScanChanged();
     void waveformCacheDiskUsageChanged();
     void libraryScanSummaryAvailable(
             const QString& title,
@@ -233,6 +238,8 @@ class QmlLibraryProxy : public QObject {
     static inline std::shared_ptr<Library> s_pLibrary;
 
     QString m_waveformCacheDiskUsage;
+    bool m_lastScanAutomatic = false;
+    int m_lastScanChanges = 0;
 
     /// This needs to be a plain pointer because it's used as a `Q_PROPERTY` member variable.
     QmlLibraryTrackListModel* m_pModelProperty;

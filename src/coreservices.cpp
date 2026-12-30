@@ -92,6 +92,8 @@
 #include <X11/XKBlib.h>
 #endif
 #if defined(Q_OS_ANDROID)
+#include <android/api-level.h>
+
 #include <QtCore/private/qandroidextras_p.h>
 #endif
 
@@ -792,8 +794,13 @@ void CoreServices::initialize() {
     // Scan the library for new files and directories
     bool rescan = m_cmdlineArgs.getRescanLibrary() ||
             pConfig->getValue<bool>(library::prefs::kRescanOnStartupConfigKey);
-#if defined(FLXXX3) && !defined(__ANDROID__)
-    // FLXXX3 on the computer: the music folders are scanned at every start.
+#if defined(FLXXX3) && defined(__ANDROID__)
+    // FLXXX3: the music folders are scanned at every start. Without the permission for the
+    // files every song would count as missing.
+    rescan = rescan || android_get_device_api_level() < 30 ||
+            QJniObject::callStaticMethod<jboolean>(
+                    "android/os/Environment", "isExternalStorageManager");
+#elif defined(FLXXX3)
     rescan = true;
 #endif
     // rescan the library if we get a new plugin

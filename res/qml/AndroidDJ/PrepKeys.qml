@@ -63,7 +63,7 @@ Item {
             { t: "Search", ids: ["search"] }] },
         { t: "STARS AND TAGS", rows: [
             { t: "0 – 5 stars for the loaded song", ids: [0, 1, 2, 3, 4, 5].map(i => "star" + i) },
-            { t: "Edit tags", ids: ["tags"] }, { t: "Take the last tag edit back", ids: ["undotag"] }] },
+            { t: "Edit Tags", ids: ["tags"] }, { t: "Take the last tag edit back", ids: ["undotag"] }] },
         { t: "HELP", rows: [{ t: "This overview", ids: ["help"] }] }
     ]
     // Not to be given away (id "": they are not in the list above).

@@ -900,9 +900,30 @@ Item {
                 onClicked: deck.libraryRequested()
             }
         }
-        Row {
+        // UTILITY, at the same place and size as in the library.
+        Item {
+            id: utilityButton
+
             anchors.right: parent.right
-            anchors.rightMargin: Math.round(deck.u * 0.4)
+            height: parent.height
+            width: Math.round(deck.u * 3.4)
+
+            DJ.PlayerIcon {
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(deck.u * 0.8)
+                anchors.verticalCenter: parent.verticalCenter
+                color: deck.player.textMain
+                height: Math.round(deck.u * 2.1)
+                name: "more"
+                width: height
+            }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: deck.player.openUtility()
+            }
+        }
+        Row {
+            anchors.right: utilityButton.left
 
             Repeater {
                 model: [{ t: "1", v: "[Channel1]" }, { t: "DUAL", v: "dual" }, { t: "2", v: "[Channel2]" }]

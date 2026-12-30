@@ -309,6 +309,31 @@ Rectangle {
                 verticalCenter: libraryButton.verticalCenter
             }
         }
+        // Phone: UTILITY, at the same place and size as in the library.
+        DJ.PlayerIcon {
+            id: utilityButton
+
+            color: root.player.textMain
+            height: Math.round(root.u * 2.1)
+            name: "more"
+            visible: !root.player.desktop
+            width: height
+
+            anchors {
+                right: parent.right
+                rightMargin: Math.round(root.u * 0.8)
+                verticalCenter: libraryButton.verticalCenter
+            }
+            TapHandler {
+                margin: Math.round(root.u * 0.5)
+                onTapped: {
+                    // A text being typed is saved first.
+                    if (root.editing)
+                        root.finishComment(true);
+                    root.player.openUtility();
+                }
+            }
+        }
         // All infos of the track: see and change them.
         Rectangle {
             id: infoButton
@@ -320,8 +345,8 @@ Rectangle {
             width: infoText.implicitWidth + Math.round(root.u * 1.6)
 
             anchors {
-                right: parent.right
-                rightMargin: Math.round(root.u * 0.7)
+                right: utilityButton.visible ? utilityButton.left : parent.right
+                rightMargin: Math.round(root.u * (utilityButton.visible ? 1.0 : 0.7))
                 verticalCenter: libraryButton.verticalCenter
             }
             Text {

@@ -344,7 +344,7 @@ Item {
                     onClicked: Qt.callLater(() => root.player.menuAction("rescan"))
                 }
                 DJ.KitHint {
-                    text: "All folders are scanned at every start: new, changed, moved and missing songs."
+                    text: "All folders are scanned at every start: new, moved and missing songs."
                 }
             }
             DJ.KitCard {

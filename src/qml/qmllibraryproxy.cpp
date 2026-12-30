@@ -243,6 +243,10 @@ void QmlLibraryProxy::deliverPendingLibraryScanSummary() {
         return;
     }
     const auto& result = *pendingResult;
+    m_lastScanAutomatic = result.autoscan;
+    m_lastScanChanges = result.numNewTracks + result.numMovedTracks +
+            result.numNewMissingTracks + result.numRediscoveredTracks;
+    emit lastScanChanged();
     const UserSettingsPointer pConfig = QmlConfigProxy::get();
     if (!pConfig ||
             !pConfig->getValue<bool>(

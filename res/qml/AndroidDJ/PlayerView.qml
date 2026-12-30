@@ -1776,6 +1776,9 @@ Rectangle {
     // Computer: the song screen is open over the whole library (the library is hidden then,
     // the see-through song screen would show it).
     readonly property bool libraryCovered: root.desktop && root.nowPlayingOpen && nowPlaying.y <= 0
+    function openUtility() {
+        settingsDialog.open();
+    }
     // Something covers the library (a dialog, a menu, the song screen): nothing below may react
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
@@ -6122,11 +6125,15 @@ Rectangle {
 
         property int count: 0
         property string file: ""
+        // The scan at the start is running: the card shows only when it finds new songs.
+        property bool startScan: false
+
+        Component.onCompleted: startScan = Mixxx.Library.libraryScanActive
 
         color: "#26262e"
         height: Math.round(root.u * 4.2)
         radius: Math.round(root.u * 0.7)
-        visible: Mixxx.Library.libraryScanActive && !root.nowPlayingOpen
+        visible: Mixxx.Library.libraryScanActive && !root.nowPlayingOpen && (!startScan || count > 0)
         z: 5
 
         anchors {
@@ -7063,7 +7070,7 @@ Rectangle {
             }
             SideItem {
                 icon: "sync"
-                text: Mixxx.PcSync.serverAvailable ? "Connect phone" : "Connect to PC"
+                text: Mixxx.PcSync.serverAvailable ? "Connect Phone" : "Connect to PC"
                 onClicked: syncDialog.open()
             }
             SideItem {
@@ -7072,30 +7079,25 @@ Rectangle {
                 // Computer with rekordbox: one library; Source chooses its music folders.
                 onClicked: root.oneLibrary ? folderDialog.openList() : sourceMenu.open()
             }
-            SideItem {
-                icon: "sliders"
-                text: "Utility"
-                onClicked: settingsDialog.open()
-            }
-            // PREPARATION on the computer: playlists onto a stick for the CDJs.
-            SideItem {
-                icon: "usb"
-                text: "EXPORT"
-                visible: root.prep && Mixxx.PcSync.serverAvailable
-                onClicked: cdjExport.open()
-            }
             // PREPARATION on the computer: every text of the songs right in the list.
             SideItem {
                 active: root.tagShown
                 icon: "edit"
-                text: "Edit tags"
+                text: "Edit Tags"
                 visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
                 onClicked: root.toggleTagMode()
+            }
+            // PREPARATION on the computer: playlists onto a stick for the CDJs.
+            SideItem {
+                icon: "usb"
+                text: "Export"
+                visible: root.prep && Mixxx.PcSync.serverAvailable
+                onClicked: cdjExport.open()
             }
             // PREPARATION on the computer: the same loudness, another format.
             SideItem {
                 icon: "sliders"
-                text: "Normalize/Convert"
+                text: "Normalize / Convert"
                 visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
                 onClicked: convertDialog.open()
             }
@@ -7104,6 +7106,11 @@ Rectangle {
                 text: "Shortcuts"
                 visible: root.prep && root.desktop
                 onClicked: prepKeys.open()
+            }
+            SideItem {
+                icon: "sliders"
+                text: "Utility"
+                onClicked: settingsDialog.open()
             }
         }
         // The right edge: drag it to make the sidebar wider or narrower.
@@ -7520,7 +7527,7 @@ Rectangle {
             folderDialog.openList();
 
         } else if (a === "rescan") {
-            // New, changed and moved files of the music folders; the list refreshes when the
+            // New and moved files of the music folders; the list refreshes when the
             // scan ends (Connections below).
             if (!Mixxx.Library.libraryScanActive)
                 Mixxx.Library.rescanLibrary();
@@ -7671,7 +7678,7 @@ Rectangle {
                     }
                 }
             }
-            // New, changed and moved files of the music folders.
+            // New and moved files of the music folders.
             DJ.KitPill {
                 enabled: !Mixxx.Library.libraryScanActive
                 height: 40
@@ -10300,7 +10307,7 @@ Rectangle {
                               : (root.desktop && Qt.platform.os === "windows"
                                  ? [{ t: "Add folders …", a: "explorer" }, { t: "Browse here", a: "add" }]
                                  : [{ t: "Add folder", a: "add" }])
-                                // New, changed and moved files of the folders (not without a folder).
+                                // New and moved files of the folders (not without a folder).
                                 .concat(folderDialog.folders.length > 0 ? [{ t: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan", a: "rescan" }] : [])
                                 .concat([{ t: "Close", a: "close" }]))
                            : [{ t: folderDialog.selected.length > 0 ? "Add " + folderDialog.selected.length : "Use this folder", a: "take" }, { t: "Cancel", a: "list" }]
@@ -10364,7 +10371,16 @@ Rectangle {
 
         interval: 60
         onTriggered: {
-            Mixxx.PcSync.rematch();
+            // The scan at the start: nothing new, nothing to do. Otherwise the songs are found
+            // again, but an open playlist, the search or a place in the list stays.
+            const atStart = Mixxx.Library.lastScanAutomatic;
+            if (!atStart || Mixxx.Library.lastScanChanges > 0) {
+                if (!Mixxx.PcSync.serverAvailable)
+                    Mixxx.PcSync.rematch();
+                if (root.visible && root.host && root.host.chosenSource === "TABLET"
+                        && (!atStart || (!root.pcSource && root.detail === "" && !root.searchOpen)))
+                    Qt.callLater(() => root.selectTab(root.tab));
+            }
             root.matching = false;
         }
     }
@@ -10381,14 +10397,13 @@ Rectangle {
     Connections {
         // The scan of new folders ended: show the tracks it found.
         function onLibraryScanActiveChanged() {
-            // New or moved files: find the tracks of the computer among them again.
-            if (!Mixxx.Library.libraryScanActive && !Mixxx.PcSync.serverAvailable) {
-                // Shown first ("Finding the tracks of the PC …"), then the work.
-                root.matching = true;
-                matchLater.restart();
-            }
-            if (!Mixxx.Library.libraryScanActive && root.visible && root.host && root.host.chosenSource === "TABLET")
-                Qt.callLater(() => root.selectTab(root.tab));
+            if (Mixxx.Library.libraryScanActive)
+                return;
+            // New or moved files: find the tracks of the computer among them again. Shown first
+            // ("Finding the tracks of the PC …"), then the work.
+            scanCard.startScan = false;
+            root.matching = !Mixxx.PcSync.serverAvailable;
+            matchLater.restart();
         }
 
         target: Mixxx.Library
