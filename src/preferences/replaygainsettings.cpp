@@ -63,15 +63,11 @@ bool ReplayGainSettings::getReplayGainAnalyzerEnabled() const {
     // FLXXX3: AUTO GAIN (UTILITY). The loudness
     // analysis (EBU R128) costs about 20 % of the analysis time of a track; the
     // result is saved, so every track is measured only once.
-    // One switch for the DJ mode (off by default), one for PLAYER and PREPARATION (on by
-    // default): measured when one is on.
-    const QString dj = m_pConfig->getValue(ConfigKey(QStringLiteral("[AndroidDJ]"),
-                                                   QStringLiteral("adv_auto_gain")),
-            QStringLiteral("0"));
-    const QString player = m_pConfig->getValue(ConfigKey(QStringLiteral("[AndroidDJ]"),
-                                                       QStringLiteral("adv_auto_gain_player")),
-            QStringLiteral("1"));
-    return dj != QStringLiteral("0") || player != QStringLiteral("0");
+    // Not a question of the AUTO GAIN switches: the analyzer threads ask only once, when they
+    // start. With AUTO GAIN off at the start of the app no track was measured until its end,
+    // also after it was switched on (phone, 2026-12-30). Where nothing is to be measured (DJ
+    // mode of the computer without AUTO GAIN), PlayerManager::setMeasureLevels says so.
+    return true;
 #else
     return m_pConfig->getValue(
         ConfigKey(kConfigKey, kReplayGainAnalyzerEnabled), true);
@@ -119,6 +115,18 @@ bool ReplayGainSettings::isAnalyzerDisabled(int version, TrackPointer tio) const
     // not enabled, pretend we have already a stored value.
     return true;
 }
+
+#ifdef FLXXX3
+// static
+mixxx::ReplayGain ReplayGainSettings::fromDrop(double dropLufs, double peak) {
+    mixxx::ReplayGain replayGain;
+    replayGain.setRatio(db2ratio(-18.0 - (dropLufs - kDropAboveAverageDb)));
+    if (peak > 0.0) {
+        replayGain.setPeak(static_cast<CSAMPLE>(peak));
+    }
+    return replayGain;
+}
+#endif
 
 // static
 double ReplayGainSettings::deckRatio(const mixxx::ReplayGain& replayGain) {

@@ -259,6 +259,10 @@ void QmlDeviceStatusProxy::setMediaModes(bool shuffle, bool repeat) {
     platform::setMediaModes(shuffle, repeat);
 }
 
+void QmlDeviceStatusProxy::setFineVolume(bool on) {
+    platform::setFineVolume(on);
+}
+
 void QmlDeviceStatusProxy::stopMediaPlayer() {
     platform::stopMediaPlayer();
 }

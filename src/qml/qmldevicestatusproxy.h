@@ -138,6 +138,8 @@ class QmlDeviceStatusProxy : public QObject {
     Q_INVOKABLE void mediaBrowseReply(int id, const QString& json);
     Q_INVOKABLE void mediaListsChanged(const QString& parentId);
     Q_INVOKABLE void setMediaModes(bool shuffle, bool repeat);
+    /// Android: the volume keys go in smaller steps while the app is in front.
+    Q_INVOKABLE void setFineVolume(bool on);
 
   signals:
     void changed();

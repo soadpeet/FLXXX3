@@ -631,7 +631,7 @@ Rectangle {
     // A track counts as heard after 30 seconds (or half of a short track).
     property bool historyAdded: false
     function noteHeard() {
-        if (root.prep || root.historyAdded || !root.current)
+        if (!root.active || root.prep || root.historyAdded || !root.current)
             return;
         const seconds = positionProxy.value * durationProxy.value;
         if (seconds < Math.min(30, durationProxy.value / 2))
@@ -1139,8 +1139,8 @@ Rectangle {
     function backPressed() {
         if (prepKeys.opened) {
             return;
-        } else if (cdjExport.opened) {
-            // EXPORT FOR CDJ: closes itself when it is not running.
+        } else if (cdjExport.opened || normalizeDialog.opened) {
+            // They close themselves when nothing is running.
             return;
         } else if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
             syncDialog.close();
@@ -1315,8 +1315,9 @@ Rectangle {
         onValueChanged: {
             root.noteHeard();
             root.checkMediaJump();
-            // End of the track: the next one (or the same again with REPEAT).
-            if (!root.prep && value >= 0.998 && root.current && !root.endHandled) {
+            // End of the track: the next one (or the same again with REPEAT). Not in the DJ view:
+            // with REPEAT the track of the player came onto deck 1 there when its track ended.
+            if (root.active && !root.prep && value >= 0.998 && root.current && !root.endHandled) {
                 root.endHandled = true;
                 Qt.callLater(() => root.repeat ? root.playIndex(root.queueIndex) : root.next(true));
             } else if (value < 0.99) {
@@ -1615,13 +1616,16 @@ Rectangle {
                 stop();
                 return;
             }
-            const track = Mixxx.PlayerManager.getPlayer("[Channel1]").currentTrack;
             const plain = url => { try { return decodeURIComponent(String(url)); } catch (e) { return String(url); } };
-            if (loaded1.value > 0 && track && plain(track.trackLocationUrl) === plain(root.leftUrl)) {
-                console.warn("FLXXX3 player: track came after the change to the DJ view, ejected");
-                play1.value = 0;
-                eject1.value = 1;
-                eject1.value = 0;
+            // (Deck 2: PREPARATION with DUAL.)
+            for (const [group, play, eject, loaded] of [["[Channel1]", play1, eject1, loaded1], ["[Channel2]", play2, eject2, loaded2]]) {
+                const track = Mixxx.PlayerManager.getPlayer(group).currentTrack;
+                if (loaded.value > 0 && track && plain(track.trackLocationUrl) === plain(root.leftUrl)) {
+                    console.warn("FLXXX3 player: track came after the change to the DJ view, ejected");
+                    play.value = 0;
+                    eject.value = 1;
+                    eject.value = 0;
+                }
             }
         }
     }
@@ -1775,7 +1779,7 @@ Rectangle {
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
-        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened
+        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened || normalizeDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened || prepKeys.opened
         || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
@@ -1792,8 +1796,11 @@ Rectangle {
         interval: 4000
         onTriggered: {
             const next = root.queueIndex + 1;
-            if (next > 0 && next < root.queue.length && root.queue[next].url)
+            if (next > 0 && next < root.queue.length && root.queue[next].url) {
                 Mixxx.TrackNotes.sketch(root.queue[next].url, 200);
+                if (root.active && AdvSettings.values.autoGainPlayer !== 0)
+                    Mixxx.Analysis.measureAhead(String(root.queue[next].url));
+            }
         }
     }
     // Back from the song screen: the list the track was started from, at the track.
@@ -3105,6 +3112,12 @@ Rectangle {
         applyWindowOpacity();
         root.carTell("");
         Mixxx.DeviceStatus.setMediaModes(root.shuffle, root.repeat);
+        // Started in the DJ mode: this view is built when the mode is changed the first time, so
+        // onActiveChanged did not come and the tracks of the DJ view stayed on the decks.
+        if (root.active && (loaded1.value > 0 || loaded2.value > 0 || loaded3.value > 0 || loaded4.value > 0)) {
+            console.warn("FLXXX3 player: the decks of the DJ view are emptied");
+            root.emptyDecks();
+        }
     }
     function saveSettings() {
         Mixxx.Config.setAndroidSetting("player_show_lib", root.showLib.join(","));
@@ -7078,6 +7091,13 @@ Rectangle {
                 visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
                 onClicked: root.toggleTagMode()
             }
+            // PREPARATION on the computer: the same loudness for the files themselves.
+            SideItem {
+                icon: "sliders"
+                text: "Normalize"
+                visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
+                onClicked: normalizeDialog.open()
+            }
             SideItem {
                 icon: "more"
                 text: "Shortcuts"
@@ -7684,6 +7704,11 @@ Rectangle {
     }
     DJ.CdjExportDialog {
         id: cdjExport
+    }
+    DJ.NormalizeDialog {
+        id: normalizeDialog
+
+        player: root
     }
     // PREPARATION: the keys of the keyboard and their overview (F1).
     DJ.PrepKeys {

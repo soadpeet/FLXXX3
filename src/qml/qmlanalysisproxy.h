@@ -77,6 +77,12 @@ class QmlAnalysisProxy : public QObject {
     Q_INVOKABLE void analyze(const QStringList& urls, bool again = false);
     /// Beat grid, BPM and key of rekordbox again. Returns how many tracks got them.
     Q_INVOKABLE int backToRekordbox(const QStringList& urls);
+    /// The files have another loudness now (Normalize): their stored waveforms are drawn again.
+    /// Beat grid, key and the waveforms of rekordbox stay.
+    Q_INVOKABLE void redrawWaveforms(const QStringList& urls);
+    /// Music player: the loudness of the track that comes next, if it is not known yet. Measured
+    /// only once it plays, a new track changed its loudness in the first seconds.
+    Q_INVOKABLE void measureAhead(const QString& url);
     Q_INVOKABLE void stop();
     /// The track on this deck has no beat grid or no waveform.
     Q_INVOKABLE bool deckMissing(const QString& group) const;
@@ -89,6 +95,7 @@ class QmlAnalysisProxy : public QObject {
     void resultsChanged();
 
   private:
+    void schedule(const QList<AnalyzerScheduledTrack>& tracks);
     void onTrackProgress(TrackId trackId, AnalyzerProgress progress);
     void onProgress(AnalyzerProgress trackProgress, int number, int total);
     void onFinished();
@@ -97,6 +104,7 @@ class QmlAnalysisProxy : public QObject {
 
     bool m_allowed = true;
     bool m_measureLevels = true;
+    QString m_aheadUrl; // measured last by measureAhead()
     TrackAnalysisScheduler::Pointer m_pScheduler;
     QSet<TrackId> m_scheduled;
     QSet<TrackId> m_again; // of these: analysed before

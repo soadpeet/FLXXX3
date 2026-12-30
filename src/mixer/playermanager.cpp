@@ -917,6 +917,23 @@ void PlayerManager::setFullAnalysis(bool full) {
     }
 }
 
+void PlayerManager::setMeasureLevels(bool measure) {
+    if (measure == m_measureLevels) {
+        return;
+    }
+    m_measureLevels = measure;
+    if (!measure) {
+        return;
+    }
+    // AUTO GAIN was switched on: also for the tracks that are in the decks already.
+    for (const Deck* pDeck : std::as_const(m_decks)) {
+        const TrackPointer pTrack = pDeck->getLoadedTrack();
+        if (pTrack && !pTrack->getReplayGain().hasRatio()) {
+            slotAnalyzeTrack(pTrack);
+        }
+    }
+}
+
 void PlayerManager::slotAnalyzeTrack(TrackPointer track) {
     VERIFY_OR_DEBUG_ASSERT(track) {
         return;

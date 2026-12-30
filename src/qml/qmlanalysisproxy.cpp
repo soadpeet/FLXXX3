@@ -1,9 +1,11 @@
 #include "qml/qmlanalysisproxy.h"
 
 #include <QFileInfo>
+#include <QPointer>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <algorithm>
 #include <utility>
@@ -15,10 +17,12 @@
 #include "mixer/basetrackplayer.h"
 #include "mixer/playermanager.h"
 #include "moc_qmlanalysisproxy.cpp"
+#include "preferences/replaygainsettings.h"
 #include "qml/qmllibraryproxy.h"
 #include "qml/qmlplayermanagerproxy.h"
 #include "track/globaltrackcache.h"
 #include "track/track.h"
+#include "util/flxlevel.h"
 #include "util/logger.h"
 
 namespace mixxx {
@@ -120,7 +124,91 @@ void QmlAnalysisProxy::analyze(const QStringList& urls, bool again) {
             tracks.append(AnalyzerScheduledTrack(id, options));
         }
     }
-    if (tracks.isEmpty()) {
+    schedule(tracks);
+}
+
+void QmlAnalysisProxy::redrawWaveforms(const QStringList& urls) {
+    Library* pLibrary = QmlLibraryProxy::get();
+    if (!m_allowed || !pLibrary || !pLibrary->trackCollectionManager() ||
+            !pLibrary->trackCollectionManager()->internalCollection()) {
+        return;
+    }
+    QList<QUrl> files;
+    for (const QString& url : urls) {
+        if (!RekordboxFeature::hasLocalAnalysis(QUrl(url).toLocalFile())) {
+            files.append(QUrl(url));
+        }
+    }
+    QSqlQuery query(pLibrary->trackCollectionManager()->internalCollection()->database());
+    query.prepare(QStringLiteral(
+            "SELECT COUNT(*) FROM track_analysis WHERE type = 1 AND track_id = :id"));
+    const QList<TrackId> ids =
+            pLibrary->trackCollectionManager()->resolveTrackIdsFromUrls(files, false);
+    QList<AnalyzerScheduledTrack> tracks;
+    for (const TrackId& id : ids) {
+        query.bindValue(QStringLiteral(":id"), id.toVariant());
+        if (!id.isValid() || m_scheduled.contains(id) || !query.exec() || !query.next() ||
+                query.value(0).toInt() == 0) {
+            continue;
+        }
+        m_scheduled.insert(id);
+        AnalyzerTrack::Options options;
+        options.waveformAgain = true;
+        tracks.append(AnalyzerScheduledTrack(id, options));
+    }
+    m_changed = m_changed || !tracks.isEmpty();
+    schedule(tracks);
+}
+
+void QmlAnalysisProxy::measureAhead(const QString& url) {
+    Library* pLibrary = QmlLibraryProxy::get();
+    const QUrl file(url);
+    if (!m_measureLevels || !file.isLocalFile() || url == m_aheadUrl || !pLibrary ||
+            !pLibrary->trackCollectionManager()) {
+        return;
+    }
+    const auto loadTrack = [file]() {
+        Library* pLibrary = QmlLibraryProxy::get();
+        if (!pLibrary || !pLibrary->trackCollectionManager()) {
+            return TrackPointer();
+        }
+        const QList<TrackId> ids =
+                pLibrary->trackCollectionManager()->resolveTrackIdsFromUrls({file}, false);
+        return ids.isEmpty() || !ids.first().isValid()
+                ? TrackPointer()
+                : pLibrary->trackCollectionManager()->getTrackById(ids.first());
+    };
+    const TrackPointer pTrack = loadTrack();
+    if (!pTrack || pTrack->getReplayGain().hasRatio()) {
+        return;
+    }
+    m_aheadUrl = url;
+    const QPointer<QmlAnalysisProxy> pThis(this);
+    QThreadPool::globalInstance()->start([pThis, file, loadTrack]() {
+        const FlxLevelResult result = flxMeasureLevel(file.toLocalFile());
+        QMetaObject::invokeMethod(
+                pThis.data(),
+                [pThis, loadTrack, result]() {
+                    if (!pThis) {
+                        return;
+                    }
+                    const TrackPointer pTrack = result.ok ? loadTrack() : TrackPointer();
+                    // (Loaded and measured in a deck in the meantime.)
+                    if (pTrack && !pTrack->getReplayGain().hasRatio()) {
+                        pTrack->setReplayGain(ReplayGainSettings::fromDrop(
+                                result.loudness.dropLufs, result.loudness.peak));
+                        kLogger.warning() << "FLXXX3 loudness of the next track: drop"
+                                          << result.loudness.dropLufs << "LUFS |"
+                                          << pTrack->getInfo();
+                    }
+                },
+                Qt::QueuedConnection);
+    });
+}
+
+void QmlAnalysisProxy::schedule(const QList<AnalyzerScheduledTrack>& tracks) {
+    Library* pLibrary = QmlLibraryProxy::get();
+    if (tracks.isEmpty() || !pLibrary) {
         return;
     }
     if (!m_pScheduler) {
@@ -147,7 +235,7 @@ void QmlAnalysisProxy::analyze(const QStringList& urls, bool again) {
                 &QmlAnalysisProxy::onFinished);
     }
     m_total += tracks.size();
-    kLogger.warning() << "Analysing" << tracks.size() << "tracks" << (again ? "again" : "");
+    kLogger.warning() << "Analysing" << tracks.size() << "tracks";
     m_pScheduler->scheduleTracks(tracks);
     m_pScheduler->resume();
     emit changed();

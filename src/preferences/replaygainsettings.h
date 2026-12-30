@@ -7,11 +7,13 @@
 class ReplayGainSettings {
   public:
 #ifdef FLXXX3
-    /// AUTO GAIN measures the loudest drop of a track (AnalyzerEbur128), not the average of the
+    /// AUTO GAIN measures the loudest drop of a track (FlxDropMeter), not the average of the
     /// whole track: a long break lowered the average, so the drop of such a track played up to
     /// 3 dB louder than others. The stored value stays comparable to an EBU R128 average: in 105
     /// hard techno tracks the loudest drop lies 1.9 dB above it (median).
     static constexpr double kDropAboveAverageDb = 1.9;
+    /// The value to store for a drop of that loudness.
+    static mixxx::ReplayGain fromDrop(double dropLufs, double peak);
 #endif
 
     ReplayGainSettings(UserSettingsPointer pConfig);

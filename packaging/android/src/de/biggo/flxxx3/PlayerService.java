@@ -172,6 +172,7 @@ public class PlayerService extends Service {
                                 public void onAudioDevicesAdded(AudioDeviceInfo[] devices) {
                                     boolean first = mFirst;
                                     mFirst = false;
+                                    FineVolume.reset();
                                     if (!first && isCar(devices)) {
                                         outputChanged("device added");
                                     }
@@ -179,6 +180,7 @@ public class PlayerService extends Service {
 
                                 @Override
                                 public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) {
+                                    FineVolume.reset();
                                     if (isCar(devices)) {
                                         outputChanged("device removed");
                                     }
@@ -420,7 +422,7 @@ public class PlayerService extends Service {
     private static final String ACTION_SHUFFLE = "de.biggo.flxxx3.SHUFFLE";
     private static final String ACTION_REPEAT = "de.biggo.flxxx3.REPEAT";
 
-    private static void send(String command, long value) {
+    static void send(String command, long value) {
         try {
             mediaCommand(command, value);
         } catch (UnsatisfiedLinkError e) {

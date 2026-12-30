@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import androidx.core.view.ViewCompat;
@@ -218,6 +219,25 @@ public class MainActivity extends QtActivityBase {
             controller.hide(WindowInsetsCompat.Type.navigationBars()
                     | WindowInsetsCompat.Type.statusBars());
         }
+    }
+
+    // Called from native code: finer steps for the volume keys (music player without a mixer).
+    public static void setFineVolume(final boolean on) {
+        final MainActivity activity = sInstance;
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                FineVolume.enable(on);
+            }
+        });
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        return FineVolume.onKey(this, event) || super.dispatchKeyEvent(event);
     }
 
     @Override

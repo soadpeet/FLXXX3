@@ -1692,6 +1692,8 @@ add_library(
   src/util/flxhealthlog.cpp
   src/util/flxidlesound.cpp
   src/util/flxlogbundle.cpp
+  src/util/flxdropmeter.cpp
+  src/util/flxlevel.cpp
   src/util/flxtagwriter.cpp
   src/util/font.cpp
   src/util/imagefiledata.cpp
@@ -4191,6 +4193,8 @@ if(QML)
   # FLXXX3 PREPARATION mode: the analysis of one or many tracks.
   target_sources(mixxx-qml-lib PRIVATE src/qml/decktracksaver.cpp)
   target_sources(mixxx-qml-lib PRIVATE src/qml/qmlanalysisproxy.cpp)
+  # PREPARATION on the computer, Normalize: the same loudness for the files themselves.
+  target_sources(mixxx-qml-lib PRIVATE src/qml/qmlnormalizerproxy.cpp)
   # FLXXX3's own library database (flxxx3.db), next to master.db and the Mixxx library.
   target_sources(mixxx-lib PRIVATE src/library/flxxx3/flxxx3db.cpp)
   # EXPORT FOR CDJ: playlists onto a stick or into a folder like rekordbox (export.pdb, ANLZ).

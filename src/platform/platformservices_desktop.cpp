@@ -174,6 +174,10 @@ void setMediaModes(bool shuffle, bool repeat) {
     Q_UNUSED(repeat);
 }
 
+void setFineVolume(bool on) {
+    Q_UNUSED(on);
+}
+
 void setStartMonitor(int index) {
     Q_UNUSED(index);
 }

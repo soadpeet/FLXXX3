@@ -24,6 +24,7 @@ ControlPotmeter* EnginePregain::s_pReplayGainBoost = nullptr;
 ControlPotmeter* EnginePregain::s_pDefaultBoost = nullptr;
 ControlObject* EnginePregain::s_pEnableReplayGain = nullptr;
 ControlObject* EnginePregain::s_pPlayerLevel = nullptr;
+ControlObject* EnginePregain::s_pPlayerVolume = nullptr;
 
 EnginePregain::EnginePregain(const QString& group)
         : m_dSpeed(0.0),
@@ -47,6 +48,8 @@ EnginePregain::EnginePregain(const QString& group)
         s_pDefaultBoost = new ControlAudioTaperPot(ConfigKey("[ReplayGain]", "DefaultBoost"), -12, 12, 0.5);
         s_pEnableReplayGain = new ControlObject(ConfigKey("[ReplayGain]", "ReplayGainEnabled"));
         s_pPlayerLevel = new ControlObject(ConfigKey("[ReplayGain]", "PlayerLevel"));
+        s_pPlayerVolume = new ControlObject(ConfigKey("[ReplayGain]", "PlayerVolume"));
+        s_pPlayerVolume->set(1.0);
     }
 }
 
@@ -60,6 +63,8 @@ EnginePregain::~EnginePregain() {
     s_pEnableReplayGain = nullptr;
     delete s_pPlayerLevel;
     s_pPlayerLevel = nullptr;
+    delete s_pPlayerVolume;
+    s_pPlayerVolume = nullptr;
     delete s_pReplayGainBoost;
     s_pReplayGainBoost = nullptr;
     delete s_pDefaultBoost;
@@ -179,6 +184,7 @@ void EnginePregain::process(CSAMPLE* pInOut, const std::size_t bufferSize) {
         if (deckGain > 0.0f) {
             levelGain = m_playerGain / deckGain;
         }
+        levelGain *= math_clamp(static_cast<CSAMPLE_GAIN>(s_pPlayerVolume->get()), 0.0f, 1.0f);
     } else {
         m_playerGain = 1.0f;
     }

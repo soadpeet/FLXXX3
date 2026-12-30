@@ -42,6 +42,8 @@ class EnginePregain : public EngineObject {
     static ControlObject* s_pEnableReplayGain;
     // FLXXX3: the phone as a music player without a mixer (see process()).
     static ControlObject* s_pPlayerLevel;
+    /// The volume keys of the phone between two steps of the system (1: nothing taken away).
+    static ControlObject* s_pPlayerVolume;
     ControlObject* m_pCOReplayGainPeak;
     CSAMPLE_GAIN m_prevLevelGain;
     // Music player without a mixer: the gain of the track, follows a new value smoothly.

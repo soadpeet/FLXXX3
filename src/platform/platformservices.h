@@ -76,6 +76,10 @@ void mediaBrowseReply(int id, const QString& json);
 void mediaListsChanged(const QString& parentId);
 void setMediaModes(bool shuffle, bool repeat);
 
+/// Android, music player without a mixer: the volume keys go in smaller steps (FineVolume.java);
+/// what the app plays quieter comes as the media command "volume".
+void setFineVolume(bool on);
+
 /// Root of the device's own storage, where own music folders live (the folder picker starts
 /// here), and its name on the SOURCE screen.
 QString internalStoragePath();

@@ -337,6 +337,13 @@ void setMediaModes(bool shuffle, bool repeat) {
             static_cast<jboolean>(repeat));
 }
 
+void setFineVolume(bool on) {
+    QJniObject::callStaticMethod<void>("de/biggo/flxxx3/MainActivity",
+            "setFineVolume",
+            "(Z)V",
+            static_cast<jboolean>(on));
+}
+
 void setSystemOutputHandler(std::function<void()> handler) {
     s_systemOutputHandler = std::move(handler);
     registerMediaCommand();

@@ -451,12 +451,10 @@ Item {
         } catch (e) {
         }
         // Up to 2026-12-30 one switch for all modes, on by default: now the DJ mode starts with
-        // it off, the player with it on (off if it was switched off).
-        if (own.autoGainPlayer === undefined && own.autoGain !== undefined) {
-            if (own.autoGain === 0)
-                own.autoGainPlayer = 0;
+        // it off, the player with it on, whatever the one switch said.
+        const oneSwitch = own.autoGainPlayer === undefined && own.autoGain !== undefined;
+        if (oneSwitch)
             own.autoGain = 0;
-        }
         const v = {};
         root.defs.forEach(d => {
             if (d.control) {
@@ -471,6 +469,9 @@ Item {
             }
         });
         root.values = v;
+        // Kept at once: both switches are there from now on.
+        if (oneSwitch)
+            Qt.callLater(root.store);
         try {
             const played = JSON.parse(Mixxx.Config.androidSetting("played_tracks", "[]"));
             const map = {};

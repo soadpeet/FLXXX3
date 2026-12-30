@@ -239,9 +239,7 @@ class PlayerManager : public PlayerManagerInterface {
     /// analyses only in the PREPARATION mode). On again: the loaded tracks get what is missing.
     void setFullAnalysis(bool full);
     /// FLXXX3: off = nor is its loudness or silence measured (DJ mode of the computer).
-    void setMeasureLevels(bool measure) {
-        m_measureLevels = measure;
-    }
+    void setMeasureLevels(bool measure);
 
   private slots:
     void slotAnalyzeTrack(TrackPointer track);

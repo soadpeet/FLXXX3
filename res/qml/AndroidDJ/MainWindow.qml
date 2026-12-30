@@ -393,7 +393,97 @@ Item {
     // down, an EQ cut) until the app started anew. Without a controller: all neutral. A controller
     // that comes back reports its positions itself (position query of its script).
     readonly property bool playerWithoutMixer: root.mobile && root.playerMode && !Mixxx.DeviceStatus.controllerConnected
-    onPlayerWithoutMixerChanged: if (playerWithoutMixer) neutralMixerTimer.restart()
+    onPlayerWithoutMixerChanged: {
+        if (playerWithoutMixer)
+            neutralMixerTimer.restart();
+        Mixxx.DeviceStatus.setFineVolume(playerWithoutMixer);
+    }
+    // The volume keys of the phone in the music player: smaller steps than those of Android
+    // (FineVolume.java). "volume", what the app plays quieter in dB, where the bar stands
+    // (0 - 1, -1: no bar).
+    Mixxx.ControlProxy { id: playerVolumeProxy; group: "[ReplayGain]"; key: "PlayerVolume" }
+    Connections {
+        function onMediaCommand(command, value) {
+            if (!command.startsWith("volume\n"))
+                return;
+            const parts = command.split("\n");
+            playerVolumeProxy.value = Math.pow(10, -Math.max(0, Number(parts[1])) / 20);
+            const level = Number(parts[2]);
+            if (level < 0)
+                return;
+            volumeBar.level = Math.min(1, level);
+            volumeBar.shown = true;
+            volumeBarTimer.restart();
+        }
+
+        target: Mixxx.DeviceStatus
+    }
+    Timer {
+        id: volumeBarTimer
+
+        interval: 1400
+        onTriggered: volumeBar.shown = false
+    }
+    Rectangle {
+        id: volumeBar
+
+        property real level: 0
+        property bool shown: false
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        color: "#e6202026"
+        height: 52
+        opacity: shown ? 1 : 0
+        radius: 26
+        visible: opacity > 0
+        width: Math.min(root.width * 0.8, 340)
+        y: Math.round(root.height * 0.09)
+        z: 20000
+
+        Behavior on opacity { NumberAnimation { duration: 150 } }
+
+        DJ.PlayerIcon {
+            id: volumeBarIcon
+
+            anchors.left: parent.left
+            anchors.leftMargin: 18
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#ffffff"
+            height: 22
+            level: volumeBar.level <= 0 ? 0 : (volumeBar.level < 0.34 ? 1 : (volumeBar.level < 0.67 ? 2 : 3))
+            name: "volume"
+            width: 22
+        }
+        Rectangle {
+            anchors.left: volumeBarIcon.right
+            anchors.leftMargin: 14
+            anchors.right: volumeBarText.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#40ffffff"
+            height: 5
+            radius: 2.5
+
+            Rectangle {
+                color: "#ff7a1a"
+                height: parent.height
+                radius: 2.5
+                width: parent.width * volumeBar.level
+            }
+        }
+        Text {
+            id: volumeBarText
+
+            anchors.right: parent.right
+            anchors.rightMargin: 18
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#ffffff"
+            font.pixelSize: 15
+            horizontalAlignment: Text.AlignRight
+            text: Math.round(volumeBar.level * 100)
+            width: 30
+        }
+    }
     Timer {
         id: neutralMixerTimer
 
@@ -462,6 +552,7 @@ Item {
             root.applyStartMode(false, true);
         // PLAYER mode: upright on Android (the activity already starts so, see MainActivity).
         Mixxx.DeviceStatus.setPortrait(root.playerMode);
+        Mixxx.DeviceStatus.setFineVolume(root.playerWithoutMixer);
         // Computer: the music player in a normal window, the DJ view full screen (main.qml).
         if (Window.window && Window.window.setPlayerMode)
             Window.window.setPlayerMode(root.playerMode);
