@@ -96,9 +96,7 @@ Item {
             ? Math.max(Math.round(u * 4),
                     height - titleGap - viewBar.height - header.height - overviewRow.height - phoneTime.height - phonePanel.height
                     - phoneBar.height - phoneTabBar.height - bottomInset - Math.round(u * 0.6))
-            : Math.min(Math.round(u * 9), Math.max(Math.round(u * 4),
-                    (height - header.height - overviewRow.height - buttonRow.height
-                     - bottomInset - Math.round(u * 1.6) - 6) / (twoDecks ? 2 : 1)))
+            : Math.round(u * 4)
     // Phone: the buttons in two pages (cues and loops / beat grid).
     property string phonePage: "cues"
     // Half of the free room goes to the waveform, the other half makes the buttons bigger and
@@ -215,10 +213,12 @@ Item {
             return "";
         if (!deck.twoDecks)
             return deck.group;
-        return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : (y < lanes.y + lanes.height ? "[Channel2]" : "");
+        if (y >= pcDecks.y)
+            return x < width / 2 ? "[Channel1]" : "[Channel2]";
+        return y < lanes.y + lanes.children[0].height + 1 ? "[Channel1]" : "[Channel2]";
     }
 
-    implicitHeight: Math.max(buttonRow.y + buttonRow.height, gridBlock.visible ? gridBlock.y + gridBlock.height : 0) + Math.round(u * 0.45)
+    implicitHeight: pcDecks.y + pcDecks.height + Math.round(u * 0.6)
     readonly property real elapsed: durationControl.value * positionControl.value
 
     // ---- cues of the deck (hot cues 0-7 on the pads, memory cues from index 16) ----
@@ -467,7 +467,9 @@ Item {
             anchors.right: parent.right
             beat: deck.quantizeBeat
             on: deck.quantized
-            size: Math.round(deck.u * (deck.phone ? 1.8 : 1.1))
+            size: Math.round(deck.u * 1.8)
+            // (Computer: with the tools at the top right.)
+            visible: deck.phone
             onToggled: deck.setQuantize(deck.quantized ? 0 : 1)
         }
         // 2 DECKS: the number of the deck, framed while it is the one the buttons work on.
@@ -583,9 +585,9 @@ Item {
         readonly property bool hovered: !deck.phone && (cellArea.containsMouse || colorArea.containsMouse)
 
         border.color: cell.dropHere ? "#ffffff" : "#33333b"
-        border.width: cell.dropHere ? 2 : 1
-        color: cellArea.pressed ? "#2e2e38" : deck.phone ? "#26262d" : cell.hovered ? "#26262d" : (cue.isSet ? "#1e1e24" : "#141418")
-        radius: Math.round(deck.u * 0.3)
+        border.width: cell.dropHere ? 2 : deck.phone ? 1 : 0
+        color: cellArea.pressed ? "#2e2e38" : deck.phone ? "#26262d" : cell.hovered ? "#292932" : (cue.isSet ? deck.pcSoft : "#16161b")
+        radius: Math.round(deck.u * (deck.phone ? 0.3 : 0.45))
 
         Skin.Hotcue {
             id: cue
@@ -644,11 +646,11 @@ Item {
             id: letterTile
 
             anchors.left: parent.left
-            anchors.leftMargin: Math.round((cell.height - height) / 2)
+            anchors.leftMargin: Math.round(Math.min((cell.height - height) / 2, deck.u * 0.4))
             anchors.verticalCenter: parent.verticalCenter
             color: cue.isSet ? cue.color : "transparent"
-            height: Math.round(cell.height * 0.68)
-            radius: Math.round(deck.u * 0.15)
+            height: Math.round(Math.min(cell.height * 0.68, deck.u * 1.5))
+            radius: Math.round(deck.u * 0.25)
             visible: !deck.phone
             width: Math.round(height * 1.1)
 
@@ -662,13 +664,13 @@ Item {
         }
         Text {
             anchors.left: letterTile.right
-            anchors.leftMargin: Math.round(deck.u * 0.25)
+            anchors.leftMargin: Math.round(deck.u * 0.4)
             anchors.right: colorButton.visible ? colorButton.left : parent.right
             anchors.rightMargin: colorButton.visible ? 0 : Math.round(deck.u * 0.2)
             anchors.verticalCenter: parent.verticalCenter
             color: cell.name !== "" ? "#e8e8ee" : "#a6a6b0"
             elide: Text.ElideRight
-            font.pixelSize: Math.round(deck.f * 0.54)
+            font.pixelSize: Math.round(deck.f * 0.62)
             text: cell.name !== "" ? cell.name : cell.cueInfo ? deck.timeText(cell.cueInfo.position) : ""
             visible: !deck.phone
         }
@@ -812,9 +814,7 @@ Item {
         }
     }
 
-    // ---- header: the track, the buttons of the player (they are not at the bottom in
-    // PREPARATION), time, BPM, key and the volume ----
-    Mixxx.ControlProxy { id: headerVolume; group: deck.group; key: "volume" }
+    // ---- header (phone): the track, BPM and key ----
     readonly property string keyText: deck.keyOfTrack(deck.track)
     function keyOfTrack(track) {
         const entry = deck.entryOfTrack(track);
@@ -985,14 +985,14 @@ Item {
 
         // Phone with the list open: hidden, so nothing of it catches taps on the list
         // (clip only hides it).
-        visible: deck.singleShown
+        visible: deck.phone && deck.singleShown
 
         anchors.left: parent.left
         anchors.leftMargin: Math.round(deck.u * 0.8)
         anchors.right: parent.right
         anchors.rightMargin: Math.round(deck.u * 0.8)
         anchors.top: viewBar.bottom
-        height: Math.round(deck.u * (deck.phone ? 4.3 : 2.5))
+        height: Math.round(deck.u * 4.3)
 
         // Phone: a tap on the title opens the library (the deck covers it).
         MouseArea {
@@ -1011,55 +1011,14 @@ Item {
             prep: deck
             z: 11
         }
-        Rectangle {
-            id: libraryButton
-
-            border.color: "#3a3a44"
-            color: libraryArea.pressed ? "#2e2e38" : "#16161b"
-            height: Math.round(deck.u * 2.0)
-            radius: height / 2
-            visible: false
-            width: libraryRow.implicitWidth + Math.round(deck.u * 1.2)
-            x: parent.width - width
-            y: Math.round(deck.u * 0.2)
-
-            Row {
-                id: libraryRow
-
-                anchors.centerIn: parent
-                spacing: Math.round(deck.u * 0.3)
-
-                DJ.PlayerIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#d4d4dc"
-                    height: Math.round(deck.u * 0.9)
-                    name: "list"
-                    width: height
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#d4d4dc"
-                    font.pixelSize: Math.round(deck.f * 0.5)
-                    font.weight: Font.DemiBold
-                    text: "LIBRARY"
-                }
-            }
-            MouseArea {
-                id: libraryArea
-
-                anchors.fill: parent
-                anchors.margins: -Math.round(deck.u * 0.2)
-                onClicked: deck.libraryRequested()
-            }
-        }
         Column {
-            width: deck.phone ? parent.width - (phonePlaylist.visible ? phonePlaylist.width + Math.round(deck.u * 0.8) : 0) : headButtons.x - deck.u
+            width: parent.width - (phonePlaylist.visible ? phonePlaylist.width + Math.round(deck.u * 0.8) : 0)
             y: Math.round((parent.height - height) / 2)
 
             Text {
                 color: deck.loaded ? "#ffffff" : "#8a8a96"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * (deck.phone ? 1.1 : 0.85))
+                font.pixelSize: Math.round(deck.f * 1.1)
                 font.weight: Font.DemiBold
                 text: deck.loaded && deck.track ? (deck.track.title || "?") : "PREPARATION"
                 width: parent.width
@@ -1067,160 +1026,16 @@ Item {
             Text {
                 color: "#a6a6b0"
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(deck.f * (deck.phone ? 0.88 : 0.65))
+                font.pixelSize: Math.round(deck.f * 0.88)
                 text: deck.loaded && deck.track
-                      ? (deck.phone ? (deck.track.artist || "") + (bpmControl.value > 0 ? "  ·  " + bpmControl.value.toFixed(2) : "") + (deck.keyText ? "  ·  " + deck.keyText : "")
-                                    : (deck.twoDecks ? "DECK " + (deck.group === "[Channel2]" ? "2" : "1") + "  ·  " : "") + (deck.track.artist || ""))
-                      : (deck.phone ? "tap here to choose a track" : "click or drag a track")
+                      ? (deck.track.artist || "") + (bpmControl.value > 0 ? "  ·  " + bpmControl.value.toFixed(2) : "") + (deck.keyText ? "  ·  " + deck.keyText : "")
+                      : "tap here to choose a track"
                 width: parent.width
-            }
-        }
-        Row {
-            id: headButtons
-
-            // Phone: in the bar at the bottom instead.
-            visible: !deck.phone
-            x: Math.round((parent.width - width) / 2)
-            y: Math.round((parent.height - height) / 2)
-            spacing: Math.round(deck.u * 0.7)
-
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "shuffle"
-                on: deck.player.shuffle
-                onClicked: deck.player.shuffle = !deck.player.shuffle
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "prev"
-                onClicked: deck.player.previous()
-            }
-            // CUE and PLAY side by side, as on the phone.
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                border.color: headCueArea.pressed ? deck.player.accent : headCueArea.containsMouse ? "#c8c8d0" : "#6e6e78"
-                border.width: 1.5
-                color: "transparent"
-                height: Math.round(deck.u * 2.3)
-                opacity: deck.loaded ? 1 : 0.4
-                radius: height / 2
-                width: height
-
-                Text {
-                    anchors.centerIn: parent
-                    color: deck.player.accent
-                    font.pixelSize: Math.round(deck.f * 0.56)
-                    font.weight: Font.DemiBold
-                    text: "CUE"
-                }
-                MouseArea {
-                    id: headCueArea
-
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: deck.loaded
-                    hoverEnabled: true
-                    onCanceled: cueControl.value = 0
-                    onPressed: cueControl.value = 1
-                    onReleased: cueControl.value = 0
-                }
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: playControl.value > 0 ? "pause" : "play"
-                main: true
-                onClicked: if (deck.loaded) playControl.value = playControl.value > 0 ? 0 : 1
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "next"
-                onClicked: deck.player.next(false)
-            }
-            HeadButton {
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "repeat"
-                on: deck.player.repeat
-                onClicked: deck.player.repeat = !deck.player.repeat
-            }
-        }
-        Row {
-            spacing: Math.round(deck.u * 0.9)
-            visible: !deck.phone
-            x: parent.width - width
-            y: Math.round((parent.height - height) / 2)
-
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                color: "#c8c8d0"
-                font.family: "monospace"
-                font.pixelSize: Math.round(deck.f * 0.75)
-                text: deck.loaded ? deck.timeText(deck.elapsed) + " / -" + deck.timeText(durationControl.value - deck.elapsed) : ""
-            }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                color: "#a6a6b0"
-                font.pixelSize: Math.round(deck.f * 0.75)
-                text: deck.loaded && bpmControl.value > 0 ? bpmControl.value.toFixed(2) + " BPM" : ""
-
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -Math.round(deck.u * 0.2)
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: parent.text !== ""
-                    onClicked: bpmPopup.openFor(parent)
-                }
-            }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                color: "#ffffff"
-                font.pixelSize: Math.round(deck.f * 0.9)
-                font.weight: Font.Bold
-                text: deck.loaded ? deck.keyText : ""
-            }
-            DJ.PlayerIcon {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: !deck.phone
-                color: "#c8c8d0"
-                height: Math.round(deck.u * 1.1)
-                level: headerVolume.value <= 0.001 ? 0 : (headerVolume.value < 0.34 ? 1 : (headerVolume.value < 0.67 ? 2 : 3))
-                name: "volume"
-                width: height
-            }
-            Item {
-                anchors.verticalCenter: parent.verticalCenter
-                height: Math.round(deck.u * 1.0)
-                visible: !deck.phone
-                width: Math.round(deck.u * 5)
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Qt.rgba(1, 1, 1, 0.14)
-                    height: 3
-                    radius: 1.5
-                    width: parent.width
-
-                    Rectangle {
-                        color: "#e6e6ea"
-                        height: parent.height
-                        radius: height / 2
-                        width: parent.width * Math.max(0, Math.min(1, headerVolume.value))
-                    }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onPositionChanged: mouse => {
-                        if (pressed)
-                            headerVolume.value = Math.max(0, Math.min(1, mouse.x / width));
-                    }
-                    onPressed: mouse => headerVolume.value = Math.max(0, Math.min(1, mouse.x / width))
-                    onWheel: wheel => headerVolume.value = Math.max(0, Math.min(1, headerVolume.value + (wheel.angleDelta.y / 120) * 0.05))
-                }
             }
         }
     }
 
-    // ---- top: the waveforms, the hot cue pads, the deck panels of the DJ mode and the buttons ----
+    // ---- the moving waveforms ----
     Column {
         id: lanes
 
@@ -1228,34 +1043,33 @@ Item {
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: deck.phone ? phoneTime.bottom : header.bottom
+        anchors.top: deck.phone ? phoneTime.bottom : pcTop.bottom
         spacing: 2
 
         Lane {
-            height: deck.fill ? deck.fillLaneHeight : Math.round(deck.u * (deck.twoDecks ? 3.0 : 5.2))
+            height: deck.fill ? deck.fillLaneHeight : Math.round(deck.u * (deck.twoDecks ? 3.8 : 6.6))
             laneGroup: deck.twoDecks ? "[Channel1]" : deck.group
         }
         Lane {
-            height: deck.fill ? deck.fillLaneHeight : Math.round(deck.u * 3.0)
+            height: deck.fill ? deck.fillLaneHeight : Math.round(deck.u * 3.8)
             laneGroup: "[Channel2]"
             visible: deck.twoDecks
         }
     }
-    // The whole track of each deck with its cues (a click jumps there; 2 DECKS: side by side).
+    // Phone: the whole track with its cues (a tap jumps there).
     Row {
         id: overviewRow
 
-        visible: deck.singleShown
+        visible: deck.phone && deck.singleShown
 
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: deck.phone ? header.bottom : lanes.bottom
-        anchors.topMargin: deck.phone ? deck.titleGap : 2
-        height: Math.round(deck.u * (deck.twoDecks ? 1.5 : (deck.phone ? 2.6 : 1.9)))
-        spacing: 2
+        anchors.top: header.bottom
+        anchors.topMargin: deck.titleGap
+        height: Math.round(deck.u * 2.6)
 
         Repeater {
-            model: deck.twoDecks ? ["[Channel1]", "[Channel2]"] : [deck.group]
+            model: deck.phone ? [deck.group] : []
 
             Skin.WaveformOverview {
                 required property string modelData
@@ -1264,7 +1078,7 @@ Item {
                 backgroundColor: "#000000"
                 group: modelData
                 height: overviewRow.height
-                width: (overviewRow.width - (deck.twoDecks ? 2 : 0)) / (deck.twoDecks ? 2 : 1)
+                width: overviewRow.width
             }
         }
     }
@@ -1339,461 +1153,909 @@ Item {
         }
     }
 
-    // ---- computer: the same groups as on the phone, as blocks next to each other. All have two
-    // rows and the same height, whatever the track has (the list below must not jump). ----
-    readonly property real pcGap: Math.round(u * 0.25)
-    readonly property real pcRowH: Math.round(u * 1.5)
-    // The width of the buttons: a wide window gives them more room.
-    // The block BEAT GRID is only there when it is wanted (kept, off at first).
-    property bool gridShown: Mixxx.Config.androidSetting("prep_grid_shown", "0") === "1"
-    function toggleGrid() {
-        deck.gridShown = !deck.gridShown;
-        Mixxx.Config.setAndroidSetting("prep_grid_shown", deck.gridShown ? "1" : "0");
-    }
-    readonly property real pcU: u * Math.max(1, Math.min(1.2, width / (u * 90)))
-    component PcBlock: Rectangle {
-        id: block
+    // ================= computer =================
+    // One deck is one block, always in the same order: the song, its waveforms, CUE / PLAY with
+    // the hot cues, and in a quiet last row memory cues, loop, jump and beat grid.
+    // 1 DECK: one block over the whole width. 2 DECKS: the moving waveforms on top of each
+    // other (to compare the beats), below them two equal blocks side by side; every button
+    // works on the deck it lies on. All rows keep their height whatever the track has (the list
+    // below must not jump).
+    readonly property real pcPad: Math.round(u * 0.8)
+    readonly property real pcGap: Math.round(u * 0.35)
+    readonly property real pcToolH: Math.round(u * 1.75)
+    readonly property color pcSoft: "#1d1d24"
 
-        property string title: ""
-        property bool titleLit: false
-        default property alias content: blockRows.data
-        readonly property real pad: Math.round(deck.u * 0.5)
+    // A flat button: a text and / or an icon.
+    component PcButton: Rectangle {
+        id: pcButton
 
-        color: "#131318"
-        height: blockRows.y + 2 * deck.pcRowH + deck.pcGap + pad
-        radius: Math.round(deck.u * 0.4)
-        width: blockRows.width + 2 * pad
+        property string text: ""
+        property string icon: ""
+        property string tip: ""
+        property bool lit: false
+        property color litColor: deck.player.accent
+        // Without a ground of its own (inside a stepper, round icons).
+        property bool bare: false
+        property bool usable: true
+        property color textColor: "#d4d4dc"
+        signal pressed
+        signal released
+
+        color: lit ? Qt.rgba(litColor.r, litColor.g, litColor.b, 0.24)
+                   : pcButtonArea.pressed && usable ? "#3a3a46" : pcButtonArea.containsMouse && usable ? (bare ? "#2c2c36" : "#292932") : bare ? "transparent" : deck.pcSoft
+        height: deck.pcToolH
+        opacity: usable ? 1 : 0.4
+        radius: Math.round(deck.u * 0.45)
+        width: icon !== "" ? height : pcButtonText.implicitWidth + Math.round(deck.u * 1.2)
+
+        // Not the ToolTip of Qt: while that was shown, clicks on the button got lost.
+        readonly property bool tipWanted: pcButton.tip !== "" && pcButtonArea.containsMouse
+        onTipWantedChanged: tipWanted ? deck.player.hint.showFor(pcButton, pcButton.tip) : deck.player.hint.hideFor(pcButton)
 
         Text {
-            id: blockTitle
+            id: pcButtonText
 
-            color: block.titleLit ? deck.player.accent : "#7c7c88"
-            font.letterSpacing: 1
-            font.pixelSize: Math.round(deck.f * 0.48)
-            text: block.title
-            x: block.pad
-            y: Math.round(deck.u * 0.3)
+            anchors.centerIn: parent
+            color: pcButton.lit ? Qt.lighter(pcButton.litColor, 1.35) : pcButton.textColor
+            font.pixelSize: Math.round(deck.f * 0.62)
+            font.weight: Font.Medium
+            text: pcButton.text
+            visible: pcButton.icon === ""
+        }
+        DJ.PlayerIcon {
+            anchors.centerIn: parent
+            color: pcButton.lit ? pcButton.litColor : pcButtonArea.containsMouse ? "#ffffff" : "#b4b4be"
+            height: Math.round(parent.height * 0.56)
+            name: pcButton.icon !== "" ? pcButton.icon : "more"
+            visible: pcButton.icon !== ""
+            width: height
+        }
+        MouseArea {
+            id: pcButtonArea
+
+            anchors.fill: parent
+            cursorShape: pcButton.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+            enabled: pcButton.usable
+            hoverEnabled: true
+            onPressed: pcButton.pressed()
+            onReleased: pcButton.released()
+        }
+    }
+    // ‹ what › : the arrows go back and forward, the middle does it.
+    component PcStepper: Rectangle {
+        id: stepper
+
+        property string text: ""
+        property string tip: ""
+        property string backTip: ""
+        property string forwardTip: ""
+        property bool lit: false
+        property color litColor: deck.player.accent
+        property color textColor: "#d4d4dc"
+        property bool usable: true
+        property bool backUsable: true
+        property bool forwardUsable: true
+        // The middle works also without a track.
+        property bool middleUsable: usable
+        // Fixed, so nothing moves when the text changes.
+        property real middle: Math.round(deck.u * (narrow ? 3.4 : 4))
+        property bool narrow: false
+        readonly property real side: Math.round(deck.u * (narrow ? 1.25 : 1.6))
+        readonly property alias middleItem: stepMiddle
+        signal back
+        signal forward
+        signal act
+
+        color: deck.pcSoft
+        height: deck.pcToolH
+        radius: Math.round(deck.u * 0.45)
+        width: stepRow.width
+
+        Row {
+            id: stepRow
+
+            PcButton {
+                bare: true
+                text: "‹"
+                tip: stepper.backTip
+                usable: stepper.usable && stepper.backUsable
+                width: stepper.side
+                onPressed: stepper.back()
+            }
+            PcButton {
+                id: stepMiddle
+
+                bare: true
+                lit: stepper.lit
+                litColor: stepper.litColor
+                text: stepper.text
+                textColor: stepper.textColor
+                tip: stepper.tip
+                usable: stepper.middleUsable
+                width: stepper.middle
+                onPressed: stepper.act()
+            }
+            PcButton {
+                bare: true
+                text: "›"
+                tip: stepper.forwardTip
+                usable: stepper.usable && stepper.forwardUsable
+                width: stepper.side
+                onPressed: stepper.forward()
+            }
+        }
+    }
+    // The volume of a deck.
+    component PcVolume: Item {
+        id: volume
+
+        property string group: "[Channel1]"
+
+        height: Math.round(deck.u * 1.6)
+        width: Math.round(deck.u * 6)
+
+        Mixxx.ControlProxy { id: volumeControl; group: volume.group; key: "volume" }
+
+        DJ.PlayerIcon {
+            id: volumeIcon
+
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#9a9aa6"
+            height: Math.round(deck.u * 1.1)
+            level: volumeControl.value <= 0.001 ? 0 : (volumeControl.value < 0.34 ? 1 : (volumeControl.value < 0.67 ? 2 : 3))
+            name: "volume"
+            width: height
+        }
+        Rectangle {
+            id: volumeLine
+
+            anchors.left: volumeIcon.right
+            anchors.leftMargin: Math.round(deck.u * 0.5)
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            color: Qt.rgba(1, 1, 1, 0.14)
+            height: 3
+            radius: 1.5
+
+            Rectangle {
+                color: "#d4d4dc"
+                height: parent.height
+                radius: height / 2
+                width: parent.width * Math.max(0, Math.min(1, volumeControl.value))
+            }
+        }
+        MouseArea {
+            function set(x) {
+                volumeControl.value = Math.max(0, Math.min(1, x / width));
+            }
+
+            anchors.fill: volumeLine
+            anchors.bottomMargin: -Math.round(deck.u * 0.7)
+            anchors.topMargin: -Math.round(deck.u * 0.7)
+            cursorShape: Qt.PointingHandCursor
+            onPositionChanged: mouse => {
+                if (pressed)
+                    set(mouse.x);
+            }
+            onPressed: mouse => set(mouse.x)
+            onWheel: wheel => volumeControl.value = Math.max(0, Math.min(1, volumeControl.value + (wheel.angleDelta.y / 120) * 0.05))
+        }
+    }
+    // What belongs to both decks, always at the top right: SHUFFLE, REPEAT, QUANTIZE, 1 or 2 decks.
+    component PcTools: Row {
+        spacing: deck.pcGap
+
+        PcButton {
+            bare: true
+            icon: "shuffle"
+            lit: deck.player.shuffle
+            tip: "Shuffle"
+            onPressed: deck.player.shuffle = !deck.player.shuffle
+        }
+        PcButton {
+            bare: true
+            icon: "repeat"
+            lit: deck.player.repeat
+            tip: "Repeat the song"
+            onPressed: deck.player.repeat = !deck.player.repeat
+        }
+        PcButton {
+            lit: deck.quantized
+            text: "Q" + (deck.quantizeBeat !== "1" ? " " + deck.quantizeBeat : "")
+            tip: "Quantize: cues and loops go onto the beat"
+            onPressed: deck.setQuantize(deck.quantized ? 0 : 1)
+        }
+        Rectangle {
+            color: deck.pcSoft
+            height: deck.pcToolH
+            radius: Math.round(deck.u * 0.45)
+            width: deckChoice.width
+
+            Row {
+                id: deckChoice
+
+                PcButton {
+                    bare: true
+                    lit: !deck.twoDecks
+                    text: "1 deck"
+                    onPressed: Qt.callLater(() => deck.twoDecks = false)
+                }
+                PcButton {
+                    bare: true
+                    lit: deck.twoDecks
+                    text: "2 decks"
+                    onPressed: Qt.callLater(() => deck.twoDecks = true)
+                }
+            }
+        }
+    }
+    // The first row of a deck: which song, volume, BPM, key and time.
+    component PcSong: Item {
+        id: song
+
+        property string group: "[Channel1]"
+        // A small window with 2 DECKS: only what is left of the song, a short volume.
+        readonly property bool narrow: width < deck.u * 42
+        readonly property var track: deck.trackOf(group)
+        readonly property bool loaded: deck.loadedOf(group)
+        readonly property real elapsed: songLength.value * songPosition.value
+
+        height: Math.round(deck.u * 2.5)
+
+        Mixxx.ControlProxy { id: songPosition; group: song.group; key: "playposition" }
+        Mixxx.ControlProxy { id: songLength; group: song.group; key: "duration" }
+        Mixxx.ControlProxy { id: songBpm; group: song.group; key: "bpm" }
+
+        // 2 DECKS: orange: songs from the list and the keys go to this deck.
+        Rectangle {
+            id: songNumber
+
+            anchors.verticalCenter: parent.verticalCenter
+            color: song.group === deck.group ? deck.player.accent : "#2a2a33"
+            height: Math.round(deck.u * 1.8)
+            radius: Math.round(deck.u * 0.45)
+            visible: deck.twoDecks
+            width: visible ? height : 0
+
+            Text {
+                anchors.centerIn: parent
+                color: song.group === deck.group ? "#111111" : "#a6a6b0"
+                font.pixelSize: Math.round(deck.f * 0.8)
+                font.weight: Font.DemiBold
+                text: song.group === "[Channel2]" ? "2" : "1"
+            }
         }
         Column {
-            id: blockRows
+            anchors.left: songNumber.right
+            anchors.leftMargin: songNumber.visible ? Math.round(deck.u * 0.7) : 0
+            anchors.right: songVolume.left
+            anchors.rightMargin: deck.u
+            anchors.verticalCenter: parent.verticalCenter
 
-            spacing: deck.pcGap
-            x: block.pad
-            y: blockTitle.y + blockTitle.height + Math.round(deck.u * 0.25)
+            Text {
+                color: song.loaded ? "#ffffff" : "#8a8a96"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.85)
+                font.weight: Font.DemiBold
+                text: song.track ? (song.track.title || "?") : deck.twoDecks ? "Deck " + (song.group === "[Channel2]" ? "2" : "1") : "PREPARATION"
+                width: parent.width
+            }
+            Text {
+                color: "#9a9aa6"
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(deck.f * 0.65)
+                text: song.track ? (song.track.artist || "") : deck.twoDecks ? "Drag a song here" : "Click a song in the list or drag it here"
+                width: parent.width
+            }
+        }
+        PcVolume {
+            id: songVolume
+
+            anchors.right: songBpmText.left
+            anchors.rightMargin: Math.round(deck.u * (song.narrow ? 0.6 : 1.4))
+            anchors.verticalCenter: parent.verticalCenter
+            group: song.group
+            width: Math.round(deck.u * (song.narrow ? 4 : 6))
+        }
+        // (Fixed widths: the numbers do not push the rest around.)
+        Text {
+            id: songBpmText
+
+            anchors.right: songKey.left
+            anchors.verticalCenter: parent.verticalCenter
+            color: songBpmArea.containsMouse ? "#ffffff" : "#d4d4dc"
+            font.pixelSize: Math.round(deck.f * 0.85)
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignRight
+            text: song.loaded && songBpm.value > 0 ? songBpm.value.toFixed(2) : ""
+            width: Math.round(deck.u * 3.8)
+
+            readonly property bool tipWanted: songBpmArea.containsMouse
+            onTipWantedChanged: tipWanted ? deck.player.hint.showFor(songBpmText, "BPM: click to type it in") : deck.player.hint.hideFor(songBpmText)
+
+            MouseArea {
+                id: songBpmArea
+
+                anchors.fill: parent
+                anchors.margins: -Math.round(deck.u * 0.2)
+                cursorShape: Qt.PointingHandCursor
+                enabled: songBpmText.text !== ""
+                hoverEnabled: true
+                onClicked: {
+                    deck.chooseDeck(song.group);
+                    bpmPopup.openFor(songBpmText);
+                }
+            }
+        }
+        Text {
+            id: songKey
+
+            anchors.right: songTime.left
+            anchors.rightMargin: Math.round(deck.u * 0.4)
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#ffffff"
+            font.pixelSize: Math.round(deck.f * 0.85)
+            font.weight: Font.Bold
+            horizontalAlignment: Text.AlignRight
+            text: song.loaded ? deck.keyOfTrack(song.track) : ""
+            width: Math.round(deck.u * 3.2)
+        }
+        Text {
+            id: songTime
+
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#b4b4be"
+            font.family: "monospace"
+            font.pixelSize: Math.round(deck.f * 0.7)
+            horizontalAlignment: Text.AlignRight
+            text: song.loaded ? (song.narrow ? "-" : deck.timeText(song.elapsed) + " / -") + deck.timeText(songLength.value - song.elapsed) : ""
+            width: songTimeSize.width + 2
+
+            TextMetrics {
+                id: songTimeSize
+
+                font: songTime.font
+                text: song.narrow ? "-00:00" : "00:00 / -00:00"
+            }
         }
     }
-    component PcRow: Row {
-        spacing: deck.pcGap
-    }
-    // (A narrow window: the blocks go on below each other.)
-    Flow {
-        id: buttonRow
+    // The rest of a deck: the whole track, CUE / PLAY with the hot cues, the last row.
+    component PcDeck: Item {
+        id: pc
 
-        readonly property int hotBlocks: deck.twoDecks ? 2 : 1
-        // What all blocks but the memory cues take, without the hot cue pads and the beat grid.
-        readonly property real fixedWidth: loopBlock.width + deckBlock.width
-                + spacing * (2 + hotBlocks) + hotBlocks * (3 * deck.pcGap + Math.round(deck.u * 0.5) * 2)
-        readonly property real padMin: Math.round(deck.u * (deck.twoDecks ? 3.7 : 5))
-        readonly property real padMax: Math.round(deck.u * (deck.twoDecks ? 5 : 6.4))
-        readonly property real memoryMin: 4 * Math.round(deck.pcU * 3.7) + 3 * deck.pcGap + 2 * Math.round(deck.u * 0.5)
-        // No block may move when the beat grid is switched on or off. With room in the row it
-        // takes some of the width of the memory cues (the blocks right of it stay where they
-        // are), else it goes to the right of the last block (gridBeside) or below. The pads are the same with and without it.
-        readonly property real gridRoom: gridBlock.width + spacing
-        readonly property bool gridFits: width >= fixedWidth + gridRoom + 4 * hotBlocks * padMin + memoryMin + 1
-        readonly property bool gridBeside: deckBlock.x + deckBlock.width + gridRoom <= width
-        readonly property real padWidth: Math.max(padMin, Math.min(padMax,
-                Math.floor((width - fixedWidth - (gridFits ? gridRoom : 0) - deck.u * 24) / (4 * hotBlocks))))
-        readonly property real memoryWidth: Math.max(memoryMin, Math.floor(width - fixedWidth
-                - (gridFits && deck.gridShown ? gridRoom : 0) - 4 * hotBlocks * padWidth) - 1)
+        property string group: "[Channel1]"
+        readonly property bool loaded: deck.loadedOf(group)
+        readonly property var cues: pc.group === deck.group ? deck.cues : deck.otherCues
+        readonly property var memory: cues.filter(c => c.index >= deck.firstMemory)
+        readonly property real elapsed: pcLength.value * pcPosition.value
+        readonly property var memoryHere: memory.find(c => Math.abs(c.position - elapsed) < 0.05) || null
+        // The last row shows the beat grid instead.
+        property bool gridOpen: false
+        // A small window with 2 DECKS: shorter texts, less room between.
+        readonly property bool narrow: width < deck.u * 42
+        readonly property int padRows: deck.twoDecks ? 2 : 1
+        readonly property real padH: Math.round(deck.u * (deck.twoDecks ? 1.75 : 2.6))
 
-        spacing: Math.round(deck.u * 0.4)
-        visible: !deck.collapsed && !deck.phone
-
-        anchors {
-            left: parent.left
-            leftMargin: Math.round(deck.u * 0.8)
-            right: parent.right
-            rightMargin: Math.round(deck.u * 0.8)
-            top: overviewRow.bottom
-            topMargin: Math.round(deck.u * 0.45)
+        // The functions of the deck view work on the chosen deck.
+        function run(action) {
+            deck.chooseDeck(pc.group);
+            action();
         }
 
-        // 2 DECKS: the pads of both decks.
-        Repeater {
-            model: deck.twoDecks ? ["[Channel1]", "[Channel2]"] : [deck.group]
+        height: pcColumn.height
 
-            PcBlock {
-                id: hotBlock
+        Mixxx.ControlProxy { id: pcPlay; group: pc.group; key: "play" }
+        Mixxx.ControlProxy { id: pcCue; group: pc.group; key: "cue_default" }
+        Mixxx.ControlProxy { id: pcPosition; group: pc.group; key: "playposition" }
+        Mixxx.ControlProxy { id: pcLength; group: pc.group; key: "duration" }
+        Mixxx.ControlProxy { id: pcBpm; group: pc.group; key: "bpm" }
+        Mixxx.ControlProxy { id: pcLoopOn; group: pc.group; key: "loop_enabled" }
+        Mixxx.ControlProxy { id: pcLoopSize; group: pc.group; key: "beatloop_size" }
+        Mixxx.ControlProxy { id: pcLoopStart; group: pc.group; key: "loop_start_position" }
 
-                required property string modelData
+        Column {
+            id: pcColumn
 
-                title: deck.twoDecks ? "HOT CUES  ·  DECK " + (modelData === "[Channel2]" ? "2" : "1") : "HOT CUES"
-                titleLit: deck.twoDecks && modelData === deck.group
+            spacing: Math.round(deck.u * 0.5)
+            width: parent.width
 
+            Skin.WaveformOverview {
+                alwaysInteractive: true
+                backgroundColor: "#000000"
+                group: pc.group
+                height: Math.round(deck.u * (deck.twoDecks ? 1.7 : 2.1))
+                width: parent.width
+            }
+            Item {
+                height: pc.padRows * pc.padH + (pc.padRows - 1) * deck.pcGap
+                width: parent.width
+
+                Row {
+                    id: pcTransport
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.round(deck.u * (pc.narrow ? 0.15 : 0.4))
+
+                    PcButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        bare: true
+                        icon: "prev"
+                        radius: height / 2
+                        tip: "Previous song"
+                        onPressed: pc.run(() => deck.player.previous())
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        border.color: pcCueArea.pressed ? "#ffffff" : deck.player.accent
+                        border.width: 2
+                        color: pcCueArea.pressed ? Qt.rgba(1, 0.48, 0.1, 0.3) : pcCueArea.containsMouse ? Qt.rgba(1, 0.48, 0.1, 0.12) : "transparent"
+                        height: Math.round(deck.u * 2.7)
+                        opacity: pc.loaded ? 1 : 0.4
+                        radius: height / 2
+                        width: height
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: deck.player.accent
+                            font.pixelSize: Math.round(deck.f * 0.6)
+                            font.weight: Font.DemiBold
+                            text: "CUE"
+                        }
+                        MouseArea {
+                            id: pcCueArea
+
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: pc.loaded
+                            hoverEnabled: true
+                            onCanceled: pcCue.value = 0
+                            onPressed: {
+                                deck.chooseDeck(pc.group);
+                                pcCue.value = 1;
+                            }
+                            onReleased: pcCue.value = 0
+                        }
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pcPlayArea.pressed ? Qt.darker(deck.player.accent, 1.2) : pcPlayArea.containsMouse ? Qt.lighter(deck.player.accent, 1.1) : deck.player.accent
+                        height: Math.round(deck.u * 2.7)
+                        opacity: pc.loaded ? 1 : 0.4
+                        radius: height / 2
+                        width: height
+
+                        DJ.PlayerIcon {
+                            anchors.centerIn: parent
+                            color: "#111111"
+                            height: Math.round(parent.height * 0.42)
+                            name: pcPlay.value > 0 ? "pause" : "play"
+                            width: height
+                        }
+                        MouseArea {
+                            id: pcPlayArea
+
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: pc.loaded
+                            hoverEnabled: true
+                            onPressed: {
+                                deck.chooseDeck(pc.group);
+                                pcPlay.value = pcPlay.value > 0 ? 0 : 1;
+                            }
+                        }
+                    }
+                    PcButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        bare: true
+                        icon: "next"
+                        radius: height / 2
+                        tip: "Next song"
+                        onPressed: pc.run(() => deck.player.next(false))
+                    }
+                }
                 Grid {
-                    columns: 4
+                    id: pcPads
+
+                    readonly property real room: parent.width - x
+
+                    columns: 8 / pc.padRows
                     spacing: deck.pcGap
+                    x: pcTransport.width + Math.round(deck.u * (pc.narrow ? 0.4 : 1))
 
                     Repeater {
                         model: 8
 
                         CueCell {
-                            cellGroup: hotBlock.modelData
-                            height: deck.pcRowH
-                            width: buttonRow.padWidth
+                            cellGroup: pc.group
+                            height: pc.padH
+                            width: Math.floor((pcPads.room - (pcPads.columns - 1) * pcPads.spacing) / pcPads.columns)
                         }
                     }
                 }
             }
-        }
-        PcBlock {
-            id: memoryBlock
+            Item {
+                height: deck.pcToolH
+                width: parent.width
 
-            title: "MEMORY CUES"
-            width: buttonRow.memoryWidth
+                // ---- memory cues, loop, jump ----
+                PcStepper {
+                    id: memoryStep
 
-            PcRow {
-                id: memoryButtons
-
-                readonly property real bw: Math.round(deck.pcU * 3.7)
-
-                DeckButton {
-                    height: deck.pcRowH
-                    lit: deck.memoryHere() !== null
+                    backTip: "Memory cue before"
+                    backUsable: pc.memory.length > 0
+                    forwardTip: "Next memory cue"
+                    forwardUsable: pc.memory.length > 0
+                    lit: pc.memoryHere !== null
                     litColor: deck.memoryColor
-                    text: "MEMORY"
+                    middle: Math.round(deck.u * (pc.narrow ? 4.7 : 5))
+                    narrow: pc.narrow
+                    text: "+ Memory"
+                    textColor: "#ff9a94"
                     tip: "Memory cue at the play position (M)"
-                    width: memoryButtons.bw
-                    onPressed: deck.setMemory()
+                    usable: pc.loaded
+                    visible: !pc.gridOpen
+                    onAct: pc.run(deck.setMemory)
+                    onBack: pc.run(() => deck.callMemory(false))
+                    onForward: pc.run(() => deck.callMemory(true))
                 }
-                DeckButton {
-                    height: deck.pcRowH
-                    text: "‹ CALL"
-                    width: memoryButtons.bw
-                    onPressed: deck.callMemory(false)
-                }
-                DeckButton {
-                    height: deck.pcRowH
-                    text: "CALL ›"
-                    width: memoryButtons.bw
-                    onPressed: deck.callMemory(true)
-                }
-                DeckButton {
-                    height: deck.pcRowH
-                    opacity: deck.loaded && deck.memoryHere() !== null ? 1 : 0.4
-                    text: "DELETE"
-                    tip: "Deletes the memory cue at the play position"
-                    width: memoryButtons.bw
-                    onPressed: {
-                        const c = deck.memoryHere();
-                        if (c)
-                            memorySlots.itemAt(c.index - deck.firstMemory).remove();
+                // The memory cues of the track: a click jumps, right click or x deletes, the pencil
+                // opens the name. More than fit: the wheel moves them.
+                Flickable {
+                    id: memoryFlick
+
+                    // The one the track stands on is in sight.
+                    function show(item) {
+                        if (item.x < contentX)
+                            contentX = item.x;
+                        else if (item.x + item.width > contentX + width)
+                            contentX = item.x + item.width - width;
                     }
-                }
-            }
-            // The memory cues of the track in one row: click jumps, right click deletes, the
-            // pencil opens the name. More than fit: the wheel moves them.
-            Flickable {
-                id: memoryFlick
+                    function keepInside() {
+                        contentX = Math.max(0, Math.min(contentX, contentWidth - width));
+                    }
 
-                // The one the track stands on is in sight.
-                function show(item) {
-                    if (item.x < contentX)
-                        contentX = item.x;
-                    else if (item.x + item.width > contentX + width)
-                        contentX = item.x + item.width - width;
-                }
+                    anchors.left: memoryStep.right
+                    anchors.leftMargin: Math.round(deck.u * 0.5)
+                    anchors.right: loopStep.left
+                    anchors.rightMargin: Math.round(deck.u * (pc.narrow ? 0.4 : 0.8))
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    contentWidth: memoryChips.width
+                    height: parent.height
+                    interactive: false
+                    visible: !pc.gridOpen
 
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                contentWidth: memoryChips.width
-                height: deck.pcRowH
-                interactive: false
-                width: memoryBlock.width - 2 * memoryBlock.pad
+                    onContentWidthChanged: keepInside()
+                    onWidthChanged: keepInside()
 
-                onContentWidthChanged: contentX = Math.max(0, Math.min(contentX, contentWidth - width))
-                onWidthChanged: contentX = Math.max(0, Math.min(contentX, contentWidth - width))
+                    Row {
+                        id: memoryChips
 
-                Row {
-                    id: memoryChips
+                        spacing: Math.round(deck.u * 0.2)
 
-                    spacing: deck.pcGap
+                        Repeater {
+                            model: pc.memory
 
-                    Repeater {
-                        model: deck.memoryCues
+                            Rectangle {
+                                id: chip
 
-                        Rectangle {
-                            id: chip
+                                required property var modelData
+                                readonly property bool here: Math.abs(modelData.position - pc.elapsed) < 0.05
+                                readonly property bool hovered: chipArea.containsMouse || nameArea.containsMouse || dropArea.containsMouse
 
-                            required property var modelData
-                            readonly property bool here: Math.abs(modelData.position - deck.elapsed) < 0.05
-                            readonly property bool hovered: chipArea.containsMouse || nameArea.containsMouse
+                                onHereChanged: if (here) memoryFlick.show(chip)
 
-                            onHereChanged: if (here) memoryFlick.show(chip)
+                                color: here ? Qt.rgba(0.88, 0.19, 0.19, 0.24) : hovered ? "#292932" : "transparent"
+                                height: deck.pcToolH
+                                radius: Math.round(deck.u * 0.45)
+                                // (Room for the pencil and the x, which come with the mouse.)
+                                width: chipText.x + chipText.implicitWidth + Math.round(deck.u * 2.4)
 
-                            border.color: here ? deck.memoryColor : "#33333b"
-                            border.width: 1
-                            color: hovered ? "#26262d" : "#1e1e24"
-                            height: deck.pcRowH
-                            radius: Math.round(deck.u * 0.3)
-                            width: Math.max(memoryButtons.bw, chipText.x + chipText.implicitWidth + Math.round(deck.u * 1.4))
+                                // The mark of the waveform.
+                                Text {
+                                    id: chipMark
 
-                            // The mark of the waveform.
-                            Text {
-                                id: chipMark
-
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: deck.memoryColor
-                                font.pixelSize: Math.round(deck.f * 0.5)
-                                text: "▼"
-                                x: Math.round(deck.u * 0.35)
-                            }
-                            Text {
-                                id: chipText
-
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: "#d4d4dc"
-                                font.pixelSize: Math.round(deck.f * 0.54)
-                                text: deck.timeText(chip.modelData.position) + (chip.modelData.end >= 0 ? " LOOP" : "") + (chip.modelData.label ? "  " + chip.modelData.label : "")
-                                x: chipMark.x + chipMark.width + Math.round(deck.u * 0.3)
-                            }
-                            MouseArea {
-                                id: chipArea
-
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: mouse => {
-                                    const slot = memorySlots.itemAt(chip.modelData.index - deck.firstMemory);
-                                    if (mouse.button === Qt.RightButton)
-                                        slot.remove();
-                                    else
-                                        slot.go();
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: deck.memoryColor
+                                    font.pixelSize: Math.round(deck.f * 0.5)
+                                    text: "▼"
+                                    x: Math.round(deck.u * 0.4)
                                 }
-                            }
-                            DJ.PlayerIcon {
-                                anchors.right: parent.right
-                                anchors.rightMargin: Math.round(deck.u * 0.3)
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: nameArea.containsMouse ? "#ffffff" : "#a6a6b0"
-                                height: width
-                                name: "edit"
-                                visible: chip.hovered
-                                width: Math.round(deck.u * 0.8)
+                                Text {
+                                    id: chipText
 
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: chip.here || chip.hovered ? "#ffffff" : "#b4b4be"
+                                    font.pixelSize: Math.round(deck.f * 0.6)
+                                    text: deck.timeText(chip.modelData.position) + (chip.modelData.end >= 0 ? " Loop" : "") + (chip.modelData.label ? "  " + chip.modelData.label : "")
+                                    x: chipMark.x + chipMark.width + Math.round(deck.u * 0.3)
+                                }
                                 MouseArea {
-                                    id: nameArea
+                                    id: chipArea
 
+                                    function slot() {
+                                        return memorySlots.itemAt(chip.modelData.index - deck.firstMemory);
+                                    }
+
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     anchors.fill: parent
-                                    anchors.margins: -Math.round(deck.u * 0.3)
+                                    cursorShape: Qt.PointingHandCursor
                                     hoverEnabled: true
-                                    onClicked: colorPopup.openFor(chip, chip.modelData.index)
+                                    onClicked: mouse => pc.run(() => mouse.button === Qt.RightButton ? slot().remove() : slot().go())
+                                }
+                                DJ.PlayerIcon {
+                                    id: chipName
+
+                                    anchors.right: chipDelete.left
+                                    anchors.rightMargin: Math.round(deck.u * 0.25)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: nameArea.containsMouse ? "#ffffff" : "#a6a6b0"
+                                    height: width
+                                    name: "edit"
+                                    visible: chip.hovered
+                                    width: Math.round(deck.u * 0.8)
+
+                                    MouseArea {
+                                        id: nameArea
+
+                                        anchors.fill: parent
+                                        anchors.margins: -Math.round(deck.u * 0.12)
+                                        cursorShape: Qt.PointingHandCursor
+                                        hoverEnabled: true
+                                        onClicked: pc.run(() => colorPopup.openFor(chip, chip.modelData.index))
+                                    }
+                                }
+                                DJ.PlayerIcon {
+                                    id: chipDelete
+
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: Math.round(deck.u * 0.3)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: dropArea.containsMouse ? "#ff6a5a" : "#a6a6b0"
+                                    height: width
+                                    name: "close"
+                                    visible: chip.hovered
+                                    width: Math.round(deck.u * 0.8)
+
+                                    MouseArea {
+                                        id: dropArea
+
+                                        anchors.fill: parent
+                                        anchors.margins: -Math.round(deck.u * 0.12)
+                                        cursorShape: Qt.PointingHandCursor
+                                        hoverEnabled: true
+                                        onClicked: pc.run(() => chipArea.slot().remove())
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: "#5c5c66"
-                    font.pixelSize: Math.round(deck.f * 0.54)
-                    text: "None in this track"
-                    visible: deck.loaded && deck.memoryCues.length === 0
-                }
-                WheelHandler {
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    enabled: memoryFlick.contentWidth > memoryFlick.width
-                    onWheel: event => {
-                        const by = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x;
-                        memoryFlick.contentX = Math.max(0, Math.min(memoryFlick.contentWidth - memoryFlick.width,
-                                memoryFlick.contentX - by / 120 * deck.u * 4));
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        enabled: memoryFlick.contentWidth > memoryFlick.width
+                        onWheel: event => {
+                            const by = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x;
+                            memoryFlick.contentX = Math.max(0, Math.min(memoryFlick.contentWidth - memoryFlick.width,
+                                    memoryFlick.contentX - by / 120 * deck.u * 4));
+                        }
                     }
                 }
-            }
-        }
-        // The place of the beat grid (it lies on top of it, see gridBlock).
-        Item {
-            id: gridPlace
+                PcStepper {
+                    id: loopStep
 
-            height: gridBlock.height
-            visible: buttonRow.gridFits && deck.gridShown
-            width: gridBlock.width
-        }
-        PcBlock {
-            id: loopBlock
-
-            title: "LOOP  ·  BEAT JUMP"
-
-            PcRow {
-                id: loopRow
-
-                Repeater {
-                    model: [1, 2, 4, 8, 16]
-
-                    DeckButton {
-                        id: loopButton
-
-                        required property int modelData
-
-                        height: deck.pcRowH
-                        lit: loopActive.value > 0
-                        litColor: "#3ddc84"
-                        text: String(modelData)
-                        tip: modelData + " beat loop on / off"
-                        width: Math.round(deck.pcU * 1.9)
-                        onPressed: deck.tap(loopToggle)
-
-                        Mixxx.ControlProxy { id: loopToggle; group: deck.group; key: "beatloop_" + loopButton.modelData + "_toggle" }
-                        Mixxx.ControlProxy { id: loopActive; group: deck.group; key: "beatloop_" + loopButton.modelData + "_enabled" }
-                    }
-                }
-                DeckButton {
-                    height: deck.pcRowH
-                    lit: loopEnabled.value > 0
+                    anchors.right: reloopButton.left
+                    anchors.rightMargin: reloopButton.width > 0 ? deck.pcGap : 0
+                    narrow: pc.narrow
+                    backTip: "Half as long (-)"
+                    forwardTip: "Twice as long (+)"
+                    lit: pcLoopOn.value > 0
                     litColor: "#3ddc84"
-                    text: loopEnabled.value > 0 ? "EXIT" : "RELOOP"
-                    width: Math.round(deck.pcU * 3.7)
-                    onPressed: deck.tap(reloopToggle)
+                    text: "Loop " + deck.sizeText(pcLoopSize.value)
+                    tip: pcLoopOn.value > 0 ? "Leave the loop (L)" : "Loop of this many beats from here (L)"
+                    usable: pc.loaded
+                    visible: !pc.gridOpen
+                    onAct: pc.run(() => deck.runKey("loop"))
+                    onBack: pc.run(() => deck.stepLoop(false))
+                    onForward: pc.run(() => deck.stepLoop(true))
                 }
-            }
-            PcRow {
-                id: jumpRow
+                PcButton {
+                    id: reloopButton
 
-                readonly property real side: Math.floor((loopRow.width - 2 * deck.pcGap) / 4)
+                    // (No room for it: the key and the button of the loop are still there.)
+                    readonly property bool fits: pc.width >= deck.u * 35
 
-                DeckButton {
-                    height: deck.pcRowH
-                    text: "‹"
-                    tip: deck.jumpText + " back (left arrow)"
-                    width: jumpRow.side
-                    onPressed: deck.jumpBackward()
+                    anchors.right: jumpStep.left
+                    anchors.rightMargin: Math.round(deck.u * (pc.narrow ? 0.4 : 0.8))
+                    text: "Reloop"
+                    tip: "Back into the last loop"
+                    usable: pc.loaded && pcLoopOn.value <= 0 && pcLoopStart.value >= 0
+                    visible: !pc.gridOpen && fits
+                    width: fits ? Math.round(deck.u * 4.1) : 0
+                    onPressed: pc.run(() => deck.tap(reloopToggle))
                 }
-                DeckButton {
-                    id: jumpButton
+                PcStepper {
+                    id: jumpStep
 
-                    always: true
-                    height: deck.pcRowH
-                    text: deck.jumpText
+                    anchors.right: gridButton.left
+                    anchors.rightMargin: Math.round(deck.u * (pc.narrow ? 0.4 : 0.8))
+                    narrow: pc.narrow
+                    backTip: "Back (left arrow)"
+                    forwardTip: "Forward (right arrow)"
+                    middleUsable: true
+                    text: deck.jumpBars + (deck.jumpBars === 1 ? " bar" : " bars")
                     tip: "How far the arrows jump"
-                    width: loopRow.width - 2 * jumpRow.side - 2 * deck.pcGap
-                    onReleased: jumpPopup.openFor(jumpButton)
+                    usable: pc.loaded
+                    visible: !pc.gridOpen
+                    onAct: jumpPopup.openFor(jumpStep.middleItem)
+                    onBack: pc.run(deck.jumpBackward)
+                    onForward: pc.run(deck.jumpForwards)
                 }
-                DeckButton {
-                    height: deck.pcRowH
-                    text: "›"
-                    tip: deck.jumpText + " forward (right arrow)"
-                    width: jumpRow.side
-                    onPressed: deck.jumpForwards()
+
+                // ---- the beat grid, in the place of the row ----
+                Row {
+                    spacing: deck.pcGap
+                    visible: pc.gridOpen
+
+                    PcButton {
+                        text: pc.narrow ? "‹ Move" : "‹ Move grid"
+                        tip: "The grid a little earlier"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(gridEarlier))
+                    }
+                    PcButton {
+                        text: pc.narrow ? "1 here" : "First beat here"
+                        tip: "The first beat of a bar is at the play position"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(gridHere))
+                    }
+                    PcButton {
+                        text: pc.narrow ? "Move ›" : "Move grid ›"
+                        tip: "The grid a little later"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(gridLater))
+                    }
+                    Item {
+                        height: 1
+                        width: pc.narrow ? 0 : Math.round(deck.u * 0.4)
+                    }
+                    PcButton {
+                        id: setBpmButton
+
+                        text: pc.narrow ? "BPM" : "Set BPM"
+                        tip: "Type in the BPM; the first beat stays where it is"
+                        usable: pc.loaded
+                        onReleased: pc.run(() => bpmPopup.openFor(setBpmButton))
+                    }
+                    PcButton {
+                        text: "½"
+                        tip: "Half the BPM"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(bpmHalve))
+                    }
+                    PcButton {
+                        text: "×2"
+                        tip: "Twice the BPM"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(bpmDouble))
+                    }
+                    Item {
+                        height: 1
+                        width: pc.narrow ? 0 : Math.round(deck.u * 0.4)
+                    }
+                    PcButton {
+                        text: "Undo"
+                        tip: "Takes the last change of the grid back"
+                        usable: pc.loaded
+                        onPressed: pc.run(() => deck.tap(gridUndo))
+                    }
                 }
-            }
-        }
-        PcBlock {
-            id: deckBlock
+                PcButton {
+                    id: gridButton
 
-            title: "VIEW"
-
-            PcRow {
-                id: deckRow
-
-                readonly property real bw: Math.round(deck.pcU * 3.8)
-
-                DeckButton {
-                    always: true
-                    height: deck.pcRowH
-                    lit: !deck.twoDecks
-                    text: "1 DECK"
-                    width: deckRow.bw
-                    onPressed: deck.twoDecks = false
+                    anchors.right: parent.right
+                    lit: pc.gridOpen
+                    text: "Grid"
+                    tip: pc.gridOpen ? "Back to memory cues, loop and jump" : "Correct the beat grid and the BPM"
+                    onPressed: pc.gridOpen = !pc.gridOpen
                 }
-                DeckButton {
-                    always: true
-                    height: deck.pcRowH
-                    lit: deck.twoDecks
-                    text: "2 DECKS"
-                    width: deckRow.bw
-                    onPressed: deck.twoDecks = true
-                }
-            }
-            DeckButton {
-                always: true
-                height: deck.pcRowH
-                lit: deck.gridShown
-                text: "BEAT GRID"
-                width: deckRow.width
-                onPressed: deck.toggleGrid()
             }
         }
     }
 
-    PcBlock {
-        id: gridBlock
+    // ---- the view: the song with the tools (2 DECKS: only the tools), the waveforms (lanes),
+    // the decks ----
+    Item {
+        id: pcTop
 
-        title: "BEAT GRID"
-        visible: deck.gridShown && buttonRow.visible
-        x: buttonRow.x + (buttonRow.gridFits ? gridPlace.x : buttonRow.width - width)
-        y: buttonRow.y + (buttonRow.gridFits ? gridPlace.y : buttonRow.gridBeside ? deckBlock.y : buttonRow.height + buttonRow.spacing)
+        anchors.left: parent.left
+        anchors.leftMargin: deck.pcPad
+        anchors.right: parent.right
+        anchors.rightMargin: deck.pcPad
+        height: deck.phone ? 0 : Math.round(deck.u * (deck.twoDecks ? 2.5 : 3.1))
+        visible: !deck.phone
 
-        PcRow {
-            id: gridRow
-
-            readonly property real side: Math.floor((bpmRow.width - 2 * deck.pcGap) / 3)
-
-            DeckButton {
-                height: deck.pcRowH
-                text: "‹ GRID"
-                width: gridRow.side
-                onPressed: deck.tap(gridEarlier)
-            }
-            DeckButton {
-                height: deck.pcRowH
-                text: "1 HERE"
-                tip: "The first beat of a bar is at the play position"
-                width: bpmRow.width - 2 * gridRow.side - 2 * deck.pcGap
-                onPressed: deck.tap(gridHere)
-            }
-            DeckButton {
-                height: deck.pcRowH
-                text: "GRID ›"
-                width: gridRow.side
-                onPressed: deck.tap(gridLater)
+        Loader {
+            active: !deck.phone && !deck.twoDecks
+            anchors.left: parent.left
+            anchors.right: pcTools.left
+            anchors.rightMargin: Math.round(deck.u * 1.6)
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: PcSong {
+                group: deck.group
             }
         }
-        PcRow {
-            id: bpmRow
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            color: "#8a8a96"
+            font.pixelSize: Math.round(deck.f * 0.65)
+            text: "Songs from the list go to deck " + (deck.group === "[Channel2]" ? "2" : "1")
+            visible: deck.twoDecks
+        }
+        Loader {
+            id: pcTools
 
-            readonly property real bw: Math.round(deck.pcU * 3.8)
+            active: !deck.phone
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: PcTools {}
+        }
+    }
+    Row {
+        id: pcDecks
 
-            DeckButton {
-                id: bpmButton
+        readonly property real blockWidth: deck.twoDecks ? Math.floor((width - spacing) / 2) : width
 
-                height: deck.pcRowH
-                text: "SET BPM"
-                tip: "Type in the BPM; the first beat stays where it is"
-                width: bpmRow.bw
-                onReleased: {
-                    if (deck.loaded)
-                        bpmPopup.openFor(bpmButton);
+        anchors.left: parent.left
+        anchors.leftMargin: deck.pcPad
+        anchors.right: parent.right
+        anchors.rightMargin: deck.pcPad
+        anchors.top: lanes.bottom
+        anchors.topMargin: Math.round(deck.u * (deck.twoDecks ? 0.6 : 0.15))
+        spacing: Math.round(deck.u * 0.8)
+        visible: !deck.phone
+
+        Repeater {
+            model: deck.phone ? [] : deck.twoDecks ? ["[Channel1]", "[Channel2]"] : [deck.group]
+
+            Rectangle {
+                id: block
+
+                required property string modelData
+                readonly property real pad: deck.twoDecks ? Math.round(deck.u * 0.7) : 0
+
+                border.color: deck.twoDecks && deck.dropGroup === modelData ? deck.player.accent : "transparent"
+                border.width: 2
+                color: deck.twoDecks ? "#131318" : "transparent"
+                height: blockColumn.height + (deck.twoDecks ? Math.round(deck.u * 0.4) + pad : 0)
+                radius: Math.round(deck.u * 0.7)
+                width: pcDecks.blockWidth
+
+                // A click anywhere in the block chooses its deck.
+                PointHandler {
+                    onActiveChanged: {
+                        if (active)
+                            deck.chooseDeck(block.modelData);
+                    }
                 }
-            }
-            DeckButton {
-                height: deck.pcRowH
-                text: "BPM ½"
-                width: bpmRow.bw
-                onPressed: deck.tap(bpmHalve)
-            }
-            DeckButton {
-                height: deck.pcRowH
-                text: "BPM ×2"
-                width: bpmRow.bw
-                onPressed: deck.tap(bpmDouble)
-            }
-            DeckButton {
-                height: deck.pcRowH
-                text: "UNDO"
-                tip: "Takes the last change of the grid back"
-                width: bpmRow.bw
-                onPressed: deck.tap(gridUndo)
+                Column {
+                    id: blockColumn
+
+                    spacing: Math.round(deck.u * 0.35)
+                    width: parent.width - 2 * block.pad
+                    x: block.pad
+                    y: deck.twoDecks ? Math.round(deck.u * 0.4) : 0
+
+                    PcSong {
+                        group: block.modelData
+                        visible: deck.twoDecks
+                        width: parent.width
+                    }
+                    PcDeck {
+                        group: block.modelData
+                        width: parent.width
+                    }
+                }
             }
         }
     }

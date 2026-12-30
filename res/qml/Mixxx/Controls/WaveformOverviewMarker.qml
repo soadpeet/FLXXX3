@@ -31,7 +31,9 @@ Item {
 
                 property bool hovered: false
 
-                x: 0
+                // Math.round saves tons of CPU by avoiding redrawing for fractional pixel positions.
+                // (FLXXX3: bound, so the line is also right in a new or resized overview.)
+                x: Math.round(root.width * Math.max(0, control.value) * Screen.devicePixelRatio) / Screen.devicePixelRatio
                 y: root.height
             }
         }
@@ -42,9 +44,5 @@ Item {
 
         group: root.group
         key: root.key
-        onValueChanged: (value) => {
-            // Math.round saves tons of CPU by avoiding redrawing for fractional pixel positions.
-            marker.x = Math.round(root.width * value * Screen.devicePixelRatio) / Screen.devicePixelRatio;
-        }
     }
 }
