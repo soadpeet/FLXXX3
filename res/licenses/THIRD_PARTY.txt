@@ -8,7 +8,7 @@ Mixxx and the changes of FLXXX3: GNU General Public License version 2 or
 (at your option) any later version. The app as a whole is distributed under
 the GNU General Public License version 3, because it contains libraries
 under GPL-3.0. The source code of every release is published at
-https://github.com/soadpeet/FLXXX3 (branch android-midi, tag of the release).
+https://github.com/soadpeet/FLXXX3 (tag of the release).
 
 Libraries used by the app (license of each library; the full texts are in
 the source code of the libraries):
@@ -25,6 +25,7 @@ the source code of the libraries):
   libmad, libid3tag: GPL-2.0 or later
   mpg123: LGPL-2.1
   LAME (MP3 recording): LGPL-2.0
+  SQLite3 Multiple Ciphers (Windows): MIT, (c) 2019-2026 Ulrich Telle
   Opus, opusfile: BSD-3-Clause
   Ogg, Vorbis, FLAC: BSD-3-Clause
   WavPack: BSD-3-Clause

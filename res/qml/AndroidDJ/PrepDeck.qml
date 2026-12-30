@@ -117,8 +117,10 @@ Item {
     readonly property bool keysFree: keysEnabled && !deck.popupOpened
 
     function timeText(s) {
-        if (!(s >= 0))
+        // (A cue on the first beat can lie a few milliseconds before the track: 0:00.)
+        if (!(s > -0.5))
             return "-:--";
+        s = Math.max(0, s);
         const m = Math.floor(s / 60);
         const sec = Math.floor(s % 60);
         return m + ":" + (sec < 10 ? "0" : "") + sec;

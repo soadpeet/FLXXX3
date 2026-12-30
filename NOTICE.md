@@ -40,6 +40,7 @@ Welche Dateien neu von FLXXX3 stammen und welche aus Mixxx: `docs/android-port/A
 | `lib/mp3guessenc-0.27.4` | GPL |
 | `lib/portaudio` | MIT-artig (`LICENSE.txt`) |
 | `lib/kaitai` | MIT (`LICENSE`) |
+| `lib/sqlite3mc` | MIT (`LICENSE`), nur Windows |
 | `lib/rekordbox-metadata` | generiert aus den Formatbeschreibungen von Deep Symmetry (crate-digger): **EPL-2.0 oder MPL-2.0 oder LGPL-3.0-only**, FLXXX3 nutzt sie unter LGPL-3.0 (`LICENSE_AUDIT.md` L2) |
 | `lib/rigtorp/SPSCQueue`, `lib/hidapi`, `lib/replaygain`, `lib/reverb`, `lib/apple` | jeweils eigene Dateiköpfe |
 

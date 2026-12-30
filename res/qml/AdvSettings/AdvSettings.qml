@@ -17,7 +17,7 @@ Item {
     // controller and the trackLoading signal of the deck did not always reach the window.)
     signal trackLoadRequested(string group)
 
-    // UTILITY > SEND LOG (all modes): only in the test version 1.0.1; false = no button.
+    // UTILITY > SEND LOG (all modes), for problem reports; false = no button.
     readonly property bool sendLogButton: true
 
     // PLAYER mode (UTILITY > PLAYER MODE): a music player instead of the DJ screens (PlayerView).

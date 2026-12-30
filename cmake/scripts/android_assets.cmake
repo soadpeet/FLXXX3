@@ -3,6 +3,8 @@
 # (it made the APK about 25 MB bigger): translations (the interface is English), the legacy
 # skins other than LateNight (the QML library takes some styles from it), the mappings of all
 # other controllers and the files for macOS and Linux.
+# The key models are inside the program (Qt resources); as a file the weights of Keysh would
+# also get into the public version.
 # Call: cmake -DSRC=<res dir> -DDST=<assets dir> -P android_assets.cmake
 
 if(NOT SRC OR NOT DST)
@@ -16,7 +18,7 @@ file(MAKE_DIRECTORY "${DST}")
 file(GLOB entries RELATIVE "${SRC}" "${SRC}/*")
 foreach(entry IN LISTS entries)
   file(REMOVE_RECURSE "${DST}/${entry}")
-  if(entry MATCHES "^(translations|osx|linux|Mixxx-Keyboard-Shortcuts\\.pdf|skins|controllers)$")
+  if(entry MATCHES "^(translations|osx|linux|Mixxx-Keyboard-Shortcuts\\.pdf|skins|controllers|keymodel)$")
     continue()
   endif()
   file(COPY "${SRC}/${entry}" DESTINATION "${DST}")

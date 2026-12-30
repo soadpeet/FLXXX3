@@ -49,7 +49,7 @@ Rectangle {
     // Computer: the user drags the right edge of the sidebar (in units, saved).
     property real sideUnits: {
         const v = Number(Mixxx.Config.androidSetting("player_side_width", ""));
-        return v >= 9 && v <= 32 ? v : 13;
+        return v >= 9 && v <= 32 ? v : 15;
     }
     readonly property real sideWidth: desktop ? Math.round(u * sideUnits) : 0
     // PREPARATION: no bar at the bottom (its buttons are at the top of the deck).
@@ -7128,8 +7128,8 @@ Rectangle {
             z: 10
 
             onDoubleClicked: {
-                root.sideUnits = 13;
-                Mixxx.Config.setAndroidSetting("player_side_width", "13");
+                root.sideUnits = 15;
+                Mixxx.Config.setAndroidSetting("player_side_width", "15");
             }
             onPositionChanged: mouse => {
                 if (!pressed)
