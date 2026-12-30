@@ -1693,6 +1693,7 @@ add_library(
   src/util/flxidlesound.cpp
   src/util/flxlogbundle.cpp
   src/util/flxdropmeter.cpp
+  src/util/flxconvert.cpp
   src/util/flxlevel.cpp
   src/util/flxtagwriter.cpp
   src/util/font.cpp

@@ -20,7 +20,7 @@ namespace qml {
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
 //
-/// FLXXX3 on the computer, PREPARATION > Normalize: brings the loudest drop of songs to one
+/// FLXXX3 on the computer, PREPARATION > Normalize/Convert: brings the loudest drop of songs to one
 /// loudness, in the files themselves (FlxLevel).
 ///
 /// measure() reads the files (what was measured before and has not changed is kept), rows() says
@@ -29,9 +29,12 @@ namespace qml {
 /// then it is measured again; when that is not as expected the original comes back. undo() brings
 /// back the originals of the last run. The files keep their name and place, so rekordbox keeps
 /// the songs with cues and beat grid. Songs in a deck are left out.
+///
+/// The same for "Convert" (convertRows(), convert()): new files in another format in another
+/// folder, with the same loudness if wanted; the old files are only read (FlxConvert).
 class QmlNormalizerProxy : public QObject {
     Q_OBJECT
-    /// "" (nothing runs), "measuring", "writing", "undoing".
+    /// "" (nothing runs), "measuring", "writing", "undoing", "converting".
     Q_PROPERTY(QString running READ running NOTIFY changed)
     Q_PROPERTY(int done READ done NOTIFY changed)
     Q_PROPERTY(int total READ total NOTIFY changed)
@@ -78,6 +81,22 @@ class QmlNormalizerProxy : public QObject {
     /// Returns why not ("" when it runs).
     Q_INVOKABLE QString apply(const QStringList& urls, double target);
     Q_INVOKABLE QString undo();
+    /// Convert. `options`: { format: "aif", "wav", "flac", "mp3", "same" (as the song is);
+    /// keepMp3: MP3s stay MP3s whatever the format is (default); normalize; target (LUFS); folder: where the new files go; bases: url -> the folder it was
+    /// taken from (musicFrom()); roots: the music folders, for songs without a base }. The
+    /// folders below the base or the music folder are kept.
+    /// For every url: { url, file, kind, out, size, state, note, to, drop, change, after }.
+    /// state: "convert", "there" (the new file exists already), "no" (note says why). Without
+    /// "drop" the song is not measured yet, that happens while converting.
+    Q_INVOKABLE QVariantList convertRows(
+            const QStringList& urls, const QVariantMap& options) const;
+    /// Returns why not ("" when it runs).
+    Q_INVOKABLE QString convert(const QStringList& urls, const QVariantMap& options);
+    /// The music files in a folder and below, as urls.
+    Q_INVOKABLE QStringList musicIn(const QString& folder) const;
+    /// Files and folders (urls or paths, mixed, as they are dropped) -> { url, base } of every
+    /// song. The base of a folder is the folder around it, so its own name is kept too.
+    Q_INVOKABLE QVariantList musicFrom(const QVariantList& places) const;
     /// Measuring: gives up. Writing: the songs being written are finished.
     Q_INVOKABLE void stop();
     /// Free space where the originals go, in bytes.
@@ -88,6 +107,8 @@ class QmlNormalizerProxy : public QObject {
     void lastRunChanged();
     /// The files of these songs are different now (their waveforms are out of date).
     void filesChanged(const QStringList& urls);
+    /// convert() has made new files below this folder.
+    void filesMade(const QString& folder);
 
   private:
     struct Level {
@@ -105,7 +126,12 @@ class QmlNormalizerProxy : public QObject {
         bool lessThanWanted = false; // it would clip
     };
     struct Run;
-    static Plan planFor(const Level& level, FlxLevelKind kind, double target);
+    static Plan planFor(const Level& level,
+            FlxLevelKind kind,
+            double target,
+            double nearEnough);
+    struct ConvertJob;
+    static void convertOne(const std::shared_ptr<ConvertJob>& pJob);
     static Level levelOf(const QString& path, const FlxLevelResult& result);
     static void writeOne(const std::shared_ptr<Run>& pRun, int index);
     static void undoOne(const std::shared_ptr<Run>& pRun, int index);
@@ -125,6 +151,7 @@ class QmlNormalizerProxy : public QObject {
     QHash<QString, Level> m_levels;     // by RekordboxFeature::localKey()
     QHash<QString, QString> m_unreadable;
     QStringList m_changedUrls;
+    QString m_convertFolder;
     QString m_running;
     int m_done = 0;
     int m_total = 0;

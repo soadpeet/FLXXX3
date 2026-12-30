@@ -792,6 +792,10 @@ void CoreServices::initialize() {
     // Scan the library for new files and directories
     bool rescan = m_cmdlineArgs.getRescanLibrary() ||
             pConfig->getValue<bool>(library::prefs::kRescanOnStartupConfigKey);
+#if defined(FLXXX3) && !defined(__ANDROID__)
+    // FLXXX3 on the computer: the music folders are scanned at every start.
+    rescan = true;
+#endif
     // rescan the library if we get a new plugin
     QList<QString> prev_plugins_list =
             pConfig->getValueString(

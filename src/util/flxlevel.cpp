@@ -12,6 +12,7 @@
 
 #include "sources/soundsourceproxy.h"
 #include "track/track.h"
+#include "util/flxdither.h"
 #include "util/samplebuffer.h"
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
@@ -20,25 +21,7 @@ namespace {
 
 // ---- samples (AIFF, WAV, FLAC) ----
 
-// Triangular dither of +-1 of the last bit: rounding makes no distortion. Always the same
-// numbers, so the same change of the same file gives the same file.
-class Dither {
-  public:
-    double next() {
-        return uniform() - uniform();
-    }
-
-  private:
-    double uniform() {
-        m_state ^= m_state << 13;
-        m_state ^= m_state >> 7;
-        m_state ^= m_state << 17;
-        return static_cast<double>(m_state >> 11) * 0x1.0p-53;
-    }
-    quint64 m_state = 0x9E3779B97F4A7C15ULL;
-};
-
-qint32 scaled(qint32 sample, double gain, qint64 limit, Dither* pDither) {
+qint32 scaled(qint32 sample, double gain, qint64 limit, FlxDither* pDither) {
     if (sample == 0) {
         return 0; // silence stays silence
     }
@@ -49,7 +32,7 @@ qint32 scaled(qint32 sample, double gain, qint64 limit, Dither* pDither) {
 
 // `pData`: `count` samples of `bytes` bytes each.
 void scalePcm(uchar* pData, qint64 count, int bytes, bool bigEndian, double gain) {
-    Dither dither;
+    FlxDither dither;
     if (bytes == 2) {
         for (qint64 i = 0; i < count; ++i, pData += 2) {
             const qint16 in = bigEndian ? qFromBigEndian<qint16>(pData)
@@ -299,7 +282,7 @@ bool changeFlac(QByteArray* pFile, double gain, QString* pError) {
     sf_command(pOut, SFC_SET_COMPRESSION_LEVEL, &compression, sizeof(compression));
     const int shift = sub == SF_FORMAT_PCM_16 ? 16 : 8;
     const qint64 limit = 1LL << (31 - shift);
-    Dither dither;
+    FlxDither dither;
     std::vector<int> buffer(static_cast<size_t>(65536) * info.channels);
     sf_count_t total = 0;
     bool ok = true;

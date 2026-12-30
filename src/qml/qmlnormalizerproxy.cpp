@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -11,6 +12,7 @@
 #include <QMutex>
 #include <QPointer>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QThread>
@@ -30,6 +32,7 @@
 #include "qml/rekordboxmasterdb.h"
 #endif
 #include "track/track.h"
+#include "util/flxconvert.h"
 #include "util/logger.h"
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
@@ -167,7 +170,8 @@ QmlNormalizerProxy::QmlNormalizerProxy(QObject* parent)
         : QObject(parent),
           m_pStop(std::make_shared<std::atomic<bool>>(false)) {
     // Half of the cores, as for the analysis: the rest stays free for the interface.
-    m_pool.setMaxThreadCount(std::max(1, QThread::idealThreadCount() / 2));
+    // (A song that is changed is in memory as a whole.)
+    m_pool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 1, 12));
     m_pool.setThreadPriority(QThread::LowPriority);
     loadLevels();
     findLastRun();
@@ -308,6 +312,8 @@ void QmlNormalizerProxy::finish() {
         m_summary = songs + QStringLiteral(" as before");
     } else if (m_running == QLatin1String("measuring")) {
         m_summary = songs + QStringLiteral(" measured");
+    } else if (m_running == QLatin1String("converting")) {
+        m_summary = songs + QStringLiteral(" converted and checked");
     }
     if (stopped) {
         m_summary += QStringLiteral(", stopped");
@@ -316,7 +322,9 @@ void QmlNormalizerProxy::finish() {
         m_summary += QStringLiteral(", %1 not possible").arg(m_problems.size());
     }
     kLogger.warning() << m_running << "ended:" << m_summary << "|" << m_time.elapsed() / 1000 << "s";
-    const bool files = m_running != QLatin1String("measuring");
+    const bool files = m_running == QLatin1String("writing") ||
+            m_running == QLatin1String("undoing");
+    const bool made = m_running == QLatin1String("converting") && m_good > 0;
     m_running.clear();
     m_pRun.reset();
     saveLevels();
@@ -326,6 +334,9 @@ void QmlNormalizerProxy::finish() {
     emit changed();
     if (!m_changedUrls.isEmpty()) {
         emit filesChanged(std::exchange(m_changedUrls, {}));
+    }
+    if (made) {
+        emit filesMade(m_convertFolder);
     }
 }
 
@@ -383,10 +394,10 @@ void QmlNormalizerProxy::measure(const QStringList& urls) {
 }
 
 QmlNormalizerProxy::Plan QmlNormalizerProxy::planFor(
-        const Level& level, FlxLevelKind kind, double target) {
+        const Level& level, FlxLevelKind kind, double target, double nearEnough) {
     Plan plan;
     double change = target - level.drop;
-    if (std::abs(change) <= kNearEnoughDb) {
+    if (std::abs(change) <= nearEnough) {
         return plan;
     }
     // Louder only as far as nothing clips: no limiter, the song stays a little quieter then.
@@ -430,7 +441,7 @@ QVariantList QmlNormalizerProxy::rows(const QStringList& urls, double target) co
             state = QStringLiteral("no");
             note = m_unreadable.value(path);
         } else if (const Level* pLevel = known(path)) {
-            const Plan plan = planFor(*pLevel, kind, target);
+            const Plan plan = planFor(*pLevel, kind, target, kNearEnoughDb);
             state = plan.possible ? QStringLiteral("change") : QStringLiteral("ok");
             if (plan.lessThanWanted) {
                 note = QStringLiteral("no louder, it would clip");
@@ -469,7 +480,7 @@ QString QmlNormalizerProxy::apply(const QStringList& urls, double target) {
             continue;
         }
         seen.insert(path);
-        const Plan plan = planFor(*pLevel, flxLevelKind(path), target);
+        const Plan plan = planFor(*pLevel, flxLevelKind(path), target, kNearEnoughDb);
         if (!plan.possible) {
             continue;
         }
@@ -723,6 +734,346 @@ void QmlNormalizerProxy::songDone(const QString& path, const Level& level) {
         // (Written into the library when the last one using the track lets go of it.)
         pTrack->setReplayGain(ReplayGainSettings::fromDrop(level.drop, level.peak));
     }
+}
+
+// ---- Convert ----
+
+namespace {
+
+struct ConvertOptions {
+    explicit ConvertOptions(const QVariantMap& options)
+            : folder(QDir::cleanPath(options.value(QStringLiteral("folder")).toString())),
+              normalize(options.value(QStringLiteral("normalize")).toBool()),
+              target(options.value(QStringLiteral("target")).toDouble()) {
+        if (options.value(QStringLiteral("folder")).toString().isEmpty()) {
+            folder.clear();
+        }
+        const QString format = options.value(QStringLiteral("format")).toString();
+        keep = format == QLatin1String("same");
+        keepMp3 = options.value(QStringLiteral("keepMp3"), true).toBool();
+        for (const FlxLevelKind one : {FlxLevelKind::Aiff,
+                     FlxLevelKind::Wav,
+                     FlxLevelKind::Flac,
+                     FlxLevelKind::Mp3}) {
+            if (flxSuffixOf(one) == format) {
+                kind = one;
+            }
+        }
+        const QVariantMap given = options.value(QStringLiteral("bases")).toMap();
+        for (auto it = given.cbegin(); it != given.cend(); ++it) {
+            baseOf.insert(pathOf(it.key()), it.value().toString());
+        }
+        bases = options.value(QStringLiteral("roots")).toStringList();
+        for (QString& base : bases) {
+            base = base.isEmpty() ? QString() : withSlash(base);
+        }
+    }
+    // (A drive, "C:/", has its slash already.)
+    static QString withSlash(const QString& folder) {
+        const QString clean = QDir::cleanPath(folder);
+        return clean.endsWith(QLatin1Char('/')) ? clean : clean + QLatin1Char('/');
+    }
+    // None: the format of this song cannot be written.
+    FlxLevelKind kindFor(const QString& path) const {
+        const FlxLevelKind now = flxLevelKind(path);
+        return keep || (keepMp3 && now == FlxLevelKind::Mp3) ? now : kind;
+    }
+    // Where the new file of a song goes, below `folder`.
+    QString placeOf(const QString& path) const {
+        const QFileInfo info(path);
+        const QString place = keep
+                ? info.fileName()
+                : info.completeBaseName() + QLatin1Char('.') + flxSuffixOf(kindFor(path));
+        // The folder it was dropped with first, then the music folders.
+        QStringList all = bases;
+        if (const QString own = baseOf.value(path); !own.isEmpty()) {
+            all = {withSlash(own)};
+        }
+        for (const QString& base : std::as_const(all)) {
+            if (base.size() > 1 && path.startsWith(base, Qt::CaseInsensitive)) {
+                const QString below = info.path().mid(base.size());
+                return below.isEmpty() ? place : below + QLatin1Char('/') + place;
+            }
+        }
+        return place;
+    }
+    QString folder;
+    bool normalize = false;
+    double target = 0.0;
+    FlxLevelKind kind = FlxLevelKind::None;
+    bool keep = false;   // every song keeps its format
+    bool keepMp3 = true; // MP3s do, whatever the others get
+    QStringList bases;
+    QHash<QString, QString> baseOf;
+};
+
+// What FLXXX3 can read and what may be in a music folder.
+bool isMusic(const QString& path) {
+    static const QSet<QString> kSuffixes{QStringLiteral("aif"),
+            QStringLiteral("aiff"),
+            QStringLiteral("wav"),
+            QStringLiteral("flac"),
+            QStringLiteral("mp3"),
+            QStringLiteral("m4a"),
+            QStringLiteral("ogg"),
+            QStringLiteral("opus")};
+    return kSuffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+} // namespace
+
+struct QmlNormalizerProxy::ConvertJob {
+    QPointer<QmlNormalizerProxy> pOwner;
+    std::shared_ptr<std::atomic<bool>> pStop;
+    QString from;
+    QString to;
+    FlxLevelKind kind = FlxLevelKind::None;
+    bool normalize = false;
+    double target = 0.0;
+    bool measured = false;
+    Level level;
+};
+
+QStringList QmlNormalizerProxy::musicIn(const QString& folder) const {
+    QStringList paths;
+    QDirIterator it(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (isMusic(path) && !it.fileName().startsWith(QLatin1Char('~')) &&
+                !it.fileName().startsWith(QLatin1String("._"))) {
+            paths.append(path);
+        }
+    }
+    paths.sort(Qt::CaseInsensitive);
+    for (QString& path : paths) {
+        path = QUrl::fromLocalFile(path).toString();
+    }
+    return paths;
+}
+
+QVariantList QmlNormalizerProxy::musicFrom(const QVariantList& places) const {
+    QVariantList songs;
+    for (const QVariant& place : places) {
+        const QUrl url = place.toUrl();
+        const QString path = url.isLocalFile() ? QDir::cleanPath(url.toLocalFile())
+                                               : pathOf(place.toString());
+        const QFileInfo info(path);
+        // (A whole drive has no name: its folders are kept from the drive on.)
+        const QString base = info.isDir() && info.fileName().isEmpty() ? path : info.path();
+        const auto add = [&](const QString& song) {
+            songs.append(QVariantMap{
+                    {QStringLiteral("url"), song}, {QStringLiteral("base"), base}});
+        };
+        if (info.isDir()) {
+            const QStringList inside = musicIn(path);
+            for (const QString& song : inside) {
+                add(song);
+            }
+        } else if (info.isFile() && isMusic(path)) {
+            add(QUrl::fromLocalFile(path).toString());
+        }
+    }
+    return songs;
+}
+
+QVariantList QmlNormalizerProxy::convertRows(
+        const QStringList& urls, const QVariantMap& options) const {
+    const ConvertOptions wanted(options);
+    QVariantList rows;
+    rows.reserve(urls.size());
+    QSet<QString> places;
+    for (const QString& url : urls) {
+        const QString path = pathOf(url);
+        const QFileInfo info(path);
+        const QString place = wanted.placeOf(path);
+        const FlxLevelKind kind = wanted.kindFor(path);
+        QString state = QStringLiteral("convert");
+        QString note;
+        if (!info.exists()) {
+            state = QStringLiteral("no");
+            note = QStringLiteral("file is missing");
+        } else if (!isMusic(path)) {
+            state = QStringLiteral("no");
+            note = info.suffix().toUpper() + QStringLiteral(" cannot be read");
+        } else if (m_unreadable.contains(path)) {
+            state = QStringLiteral("no");
+            note = m_unreadable.value(path);
+        } else if (wanted.keep && kind == FlxLevelKind::None) {
+            state = QStringLiteral("no");
+            note = info.suffix().toUpper() + QStringLiteral(": choose a format");
+        } else if (!wanted.folder.isEmpty() && kind == flxLevelKind(path) &&
+                path.startsWith(wanted.folder + QLatin1Char('/'), Qt::CaseInsensitive)) {
+            // (Made before, or the folder for the new files was dropped too.)
+            state = QStringLiteral("there");
+            note = QStringLiteral("already in that folder");
+        } else if (!wanted.folder.isEmpty() &&
+                QFileInfo::exists(wanted.folder + QLatin1Char('/') + place)) {
+            state = QStringLiteral("there");
+            note = QStringLiteral("there already");
+        } else if (places.contains(place.toLower())) {
+            state = QStringLiteral("no");
+            note = QStringLiteral("same name as another song");
+        } else if (!wanted.keep && kind == FlxLevelKind::Mp3 && wanted.kind != kind) {
+            note = QStringLiteral("stays MP3");
+        }
+        places.insert(place.toLower());
+        QVariantMap row{{QStringLiteral("url"), url},
+                {QStringLiteral("file"), info.fileName()},
+                {QStringLiteral("kind"), info.suffix().toUpper()},
+                {QStringLiteral("out"),
+                        kind == flxLevelKind(path) ? info.suffix().toUpper()
+                                                   : flxSuffixOf(kind).toUpper()},
+                {QStringLiteral("size"), static_cast<double>(info.size())},
+                {QStringLiteral("to"), place},
+                {QStringLiteral("state"), state}};
+        if (const Level* pLevel = known(path)) {
+            const Plan plan = planFor(*pLevel,
+                    // (Steps only when the MP3 itself is taken over.)
+                    flxLevelKind(path) == FlxLevelKind::Mp3 && kind == FlxLevelKind::Mp3
+                            ? FlxLevelKind::Mp3
+                            : FlxLevelKind::Aiff,
+                    wanted.target,
+                    0.05);
+            const double change = wanted.normalize ? plan.change : 0.0;
+            row.insert(QStringLiteral("drop"), pLevel->drop);
+            row.insert(QStringLiteral("change"), change);
+            row.insert(QStringLiteral("after"), pLevel->drop + change);
+            if (wanted.normalize && plan.lessThanWanted && note.isEmpty()) {
+                note = QStringLiteral("no louder, it would clip");
+            }
+        }
+        row.insert(QStringLiteral("note"), note);
+        rows.append(row);
+    }
+    return rows;
+}
+
+QString QmlNormalizerProxy::convert(const QStringList& urls, const QVariantMap& options) {
+    if (!m_running.isEmpty()) {
+        return QStringLiteral("Something is still running.");
+    }
+    const ConvertOptions wanted(options);
+    if (wanted.keep && !wanted.normalize) {
+        return QStringLiteral("Choose a format or turn Normalize on.");
+    }
+    if (!wanted.keep && wanted.kind == FlxLevelKind::None) {
+        return QStringLiteral("Choose a format first.");
+    }
+    if (wanted.folder.isEmpty() || !QDir(wanted.folder).exists()) {
+        return QStringLiteral("Choose the folder for the new files first.");
+    }
+    QList<std::shared_ptr<ConvertJob>> jobs;
+    double bytes = 0.0;
+    const QVariantList rows = convertRows(urls, options);
+    for (const QVariant& entry : rows) {
+        const QVariantMap row = entry.toMap();
+        if (row.value(QStringLiteral("state")).toString() != QLatin1String("convert")) {
+            continue;
+        }
+        auto pJob = std::make_shared<ConvertJob>();
+        pJob->from = pathOf(row.value(QStringLiteral("url")).toString());
+        pJob->to = wanted.folder + QLatin1Char('/') + row.value(QStringLiteral("to")).toString();
+        pJob->kind = wanted.kindFor(pJob->from);
+        pJob->normalize = wanted.normalize;
+        pJob->target = wanted.target;
+        if (const Level* pLevel = known(pJob->from)) {
+            pJob->measured = true;
+            pJob->level = *pLevel;
+        }
+        // Packed files get up to about seven times as big as AIFF or WAV.
+        const double size = row.value(QStringLiteral("size")).toDouble();
+        const FlxLevelKind old = flxLevelKind(pJob->from);
+        const bool big = pJob->kind == FlxLevelKind::Aiff || pJob->kind == FlxLevelKind::Wav;
+        bytes += size *
+                (old == FlxLevelKind::None ||
+                                        (old == FlxLevelKind::Mp3 && old != pJob->kind)
+                                ? (big ? 7.0 : 5.0)
+                                : old == FlxLevelKind::Flac && big ? 2.5
+                                                                   : 1.05);
+        jobs.append(pJob);
+    }
+    if (jobs.isEmpty()) {
+        return QStringLiteral("There is nothing to convert.");
+    }
+    const double space = static_cast<double>(QStorageInfo(wanted.folder).bytesAvailable());
+    if (space < bytes + 2e8) {
+        return QStringLiteral("Not enough free space there (up to %1 GB needed, %2 GB free).")
+                .arg((bytes + 2e8) / 1e9, 0, 'f', 1)
+                .arg(space / 1e9, 0, 'f', 1);
+    }
+    begin(QStringLiteral("converting"), static_cast<int>(jobs.size()));
+    m_convertFolder = wanted.folder;
+    kLogger.warning() << "converting" << jobs.size() << "songs to"
+                      << (wanted.keep ? QStringLiteral("their own format")
+                                      : flxSuffixOf(wanted.kind))
+                      << (wanted.normalize ? QString::number(wanted.target, 'f', 1) +
+                                                 QStringLiteral(" LUFS in the drop")
+                                           : QStringLiteral("loudness as it is"))
+                      << "into" << wanted.folder;
+    for (const auto& pJob : std::as_const(jobs)) {
+        pJob->pOwner = this;
+        pJob->pStop = m_pStop;
+        m_pool.start([pJob]() { convertOne(pJob); });
+    }
+    return {};
+}
+
+// static
+void QmlNormalizerProxy::convertOne(const std::shared_ptr<ConvertJob>& pJob) {
+    QString error;
+    Level after;
+    if (*pJob->pStop) {
+        error = QStringLiteral("stopped");
+    } else {
+        FlxLevelResult before;
+        if (pJob->measured) {
+            before.ok = true;
+            before.frames = pJob->level.frames;
+            before.loudness.ok = true;
+            before.loudness.averageLufs = pJob->level.average;
+            before.loudness.dropLufs = pJob->level.drop;
+            before.loudness.dropSeconds = pJob->level.seconds;
+            before.loudness.peak = pJob->level.peak;
+        } else {
+            before = flxMeasureLevel(pJob->from, pJob->pStop.get());
+            error = before.error;
+            pJob->level = levelOf(pJob->from, before);
+        }
+        if (before.ok) {
+            const bool steps = pJob->kind == FlxLevelKind::Mp3 &&
+                    flxLevelKind(pJob->from) == FlxLevelKind::Mp3;
+            const double change = pJob->normalize
+                    ? planFor(pJob->level,
+                              steps ? FlxLevelKind::Mp3 : FlxLevelKind::Aiff,
+                              pJob->target,
+                              0.05)
+                              .change
+                    : 0.0;
+            const FlxConvertResult result = flxConvert(
+                    pJob->from, pJob->to, pJob->kind, before, change, pJob->pStop.get());
+            error = result.error;
+            if (result.ok) {
+                after = levelOf(pJob->to, result.after);
+            }
+        }
+    }
+    QMetaObject::invokeMethod(
+            pJob->pOwner.data(),
+            [pJob, error, after]() {
+                const QPointer<QmlNormalizerProxy> pThis = pJob->pOwner;
+                if (!pThis) {
+                    return;
+                }
+                // Both are known now, for the next time.
+                if (pJob->level.frames > 0) {
+                    pThis->m_levels.insert(RekordboxFeature::localKey(pJob->from), pJob->level);
+                }
+                if (error.isEmpty()) {
+                    pThis->m_levels.insert(RekordboxFeature::localKey(pJob->to), after);
+                }
+                pThis->step(pJob->from, error);
+            },
+            Qt::QueuedConnection);
 }
 
 void QmlNormalizerProxy::findLastRun() {

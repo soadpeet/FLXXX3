@@ -579,6 +579,8 @@ QVariantList QmlLibraryProxy::libraryDirectories() const {
         QVariantMap entry;
         entry.insert(QStringLiteral("path"), directory.path);
 #ifdef FLXXX3
+        // Deleted, renamed or on a drive that is not connected.
+        entry.insert(QStringLiteral("missing"), !QDir(directory.path).exists());
         // With the sub-folders (the number of Mixxx is only of the folder itself).
         QSqlQuery count(s_pLibrary->trackCollectionManager()->internalCollection()->database());
         count.prepare(QStringLiteral(

@@ -3,6 +3,7 @@ import Mixxx 1.0 as Mixxx
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
+import "Kit.js" as Kit
 import "." as DJ
 
 // AI disclaimer: this file was written autonomously by an AI agent (Claude).
@@ -1139,7 +1140,7 @@ Rectangle {
     function backPressed() {
         if (prepKeys.opened) {
             return;
-        } else if (cdjExport.opened || normalizeDialog.opened) {
+        } else if (cdjExport.opened || sourceDialog.opened || convertDialog.opened) {
             // They close themselves when nothing is running.
             return;
         } else if (folderDialog.opened || quitDialog.opened || sourceMenu.opened || syncDialog.opened || settingsDialog.opened) {
@@ -1779,7 +1780,7 @@ Rectangle {
     // to a click, tap, long press or the wheel. Every new popup belongs in popupOpen.
     readonly property bool popupOpen: sourceMenu.opened || sortMenu.opened || trackMenu.opened || playlistActions.opened || checkMenu.opened
         || nameDialog.opened || deleteDialog.opened || playlistPicker.opened || quitDialog.opened || loadDialog.opened
-        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened || normalizeDialog.opened
+        || folderDialog.opened || syncDialog.opened || settingsDialog.opened || cdjExport.opened || sourceDialog.opened || convertDialog.opened
         || sectionMenu.opened || reviewDialog.opened || infoDialog.opened || removeDialog.opened || againDialog.opened || rbDeleteDialog.opened || folderSort.opened || playlistCompare.opened || prepKeys.opened
         || (root.prep && prepDeck.popupOpened)
     readonly property bool libraryBlocked: root.libraryCovered || root.popupOpen || root.prepPhoneDeck
@@ -7091,12 +7092,12 @@ Rectangle {
                 visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
                 onClicked: root.toggleTagMode()
             }
-            // PREPARATION on the computer: the same loudness for the files themselves.
+            // PREPARATION on the computer: the same loudness, another format.
             SideItem {
                 icon: "sliders"
-                text: "Normalize"
+                text: "Normalize/Convert"
                 visible: root.prep && root.pcSource && Mixxx.PcSync.serverAvailable
-                onClicked: normalizeDialog.open()
+                onClicked: convertDialog.open()
             }
             SideItem {
                 icon: "more"
@@ -7581,9 +7582,8 @@ Rectangle {
 
         target: Mixxx.PcSync
     }
-    Popup {
-        // ESC closes it (keyboard focus while open).
-        focus: true
+    // The computer without the library of rekordbox: which source is shown.
+    DJ.KitWindow {
         id: sourceMenu
 
         readonly property var sources: {
@@ -7600,97 +7600,86 @@ Rectangle {
             return list;
         }
 
-        modal: true
-        parent: Overlay.overlay
-        padding: Math.round(root.u * 0.4)
-        width: Math.round(root.u * 14)
-        x: parent ? Math.round((parent.width - width) / 2) : 0
-        y: parent ? Math.round(parent.height * 0.25) : 0
+        designHeight: 48 + top + sources.length * 58 + 58
+        designWidth: 440
+        title: "Source"
 
-        background: Rectangle {
-            color: "#26262e"
-            radius: Math.round(root.u * 0.6)
+        Column {
+            spacing: 8
+            width: parent.width
+            y: sourceMenu.top
 
-            // Taps on free space of the popup stay in it (never reach the list below).
-            MouseArea {
-                acceptedButtons: Qt.AllButtons
-                anchors.fill: parent
-            }
-        }
-
-        contentItem: Column {
-            Text {
-                color: root.textDim
-                font.pixelSize: Math.round(root.f * 0.8)
-                leftPadding: root.u
-                text: "Source"
-                topPadding: Math.round(root.u * 0.4)
-                bottomPadding: Math.round(root.u * 0.4)
-            }
             Repeater {
                 model: sourceMenu.sources
 
                 Rectangle {
+                    id: sourceRow
+
                     required property var modelData
                     readonly property bool chosen: modelData.kind === "PC" ? root.pcSource : (!root.pcSource && root.host && root.host.chosenSource === modelData.kind)
 
-                    color: sourceTap.pressed ? "#33333d" : "transparent"
-                    height: Math.round(root.u * 2.6)
-                    radius: Math.round(root.u * 0.4)
-                    width: sourceMenu.availableWidth
+                    color: chosen ? Kit.tint(Kit.accent, 0.16) : sourceTap.containsMouse ? "#1affffff" : Kit.soft
+                    height: 50
+                    radius: 12
+                    width: parent.width
 
+                    DJ.PlayerIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: sourceRow.chosen ? Kit.accent : Kit.dim
+                        height: 19
+                        name: sourceRow.modelData.kind === "PC" ? "pc" : sourceRow.modelData.kind === "TABLET" ? "folder" : "usb"
+                        width: 19
+                        x: 14
+                    }
                     Text {
                         anchors.left: parent.left
-                        anchors.leftMargin: root.u
+                        anchors.leftMargin: 46
+                        anchors.right: sourceCheck.left
+                        anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        color: parent.chosen ? root.accent : root.textMain
-                        font.pixelSize: Math.round(root.f * 0.95)
-                        font.weight: parent.chosen ? Font.DemiBold : Font.Normal
-                        text: parent.modelData.t
+                        color: Kit.text
+                        elide: Text.ElideRight
+                        font.pixelSize: 15
+                        font.weight: sourceRow.chosen ? Font.DemiBold : Font.Normal
+                        text: sourceRow.modelData.t
                     }
-                    TapHandler {
+                    DJ.KitCheck {
+                        id: sourceCheck
+
+                        anchors.right: parent.right
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        on: sourceRow.chosen
+                    }
+                    MouseArea {
                         id: sourceTap
 
-                        onTapped: {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        onClicked: {
+                            const picked = sourceRow.modelData;
                             sourceMenu.close();
-                            if (parent.modelData.kind === "PC") {
+                            if (picked.kind === "PC") {
                                 root.setPcSource(true);
                             } else {
                                 root.setPcSource(false);
-                                root.host.chooseSource(parent.modelData.kind, parent.modelData.t);
+                                root.host.chooseSource(picked.kind, picked.t);
                             }
                             Qt.callLater(() => root.selectTab(root.tab));
                         }
                     }
                 }
             }
-            Rectangle {
-                color: Qt.rgba(1, 1, 1, 0.12)
-                height: 1
-                width: sourceMenu.availableWidth
-            }
             // New, changed and moved files of the music folders.
-            Rectangle {
-                color: rescanTap.pressed ? "#33333d" : "transparent"
-                height: Math.round(root.u * 2.6)
-                radius: Math.round(root.u * 0.4)
-                width: sourceMenu.availableWidth
-
-                Text {
-                    anchors.left: parent.left
-                    anchors.leftMargin: root.u
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Mixxx.Library.libraryScanActive ? root.textDim : root.textMain
-                    font.pixelSize: Math.round(root.f * 0.95)
-                    text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Rescan music folders"
-                }
-                TapHandler {
-                    id: rescanTap
-
-                    onTapped: {
-                        sourceMenu.close();
-                        root.menuAction("rescan");
-                    }
+            DJ.KitPill {
+                enabled: !Mixxx.Library.libraryScanActive
+                height: 40
+                icon: "sync"
+                text: Mixxx.Library.libraryScanActive ? "Scanning …" : "Scan the music folders"
+                onClicked: {
+                    sourceMenu.close();
+                    root.menuAction("rescan");
                 }
             }
         }
@@ -7705,8 +7694,16 @@ Rectangle {
     DJ.CdjExportDialog {
         id: cdjExport
     }
-    DJ.NormalizeDialog {
-        id: normalizeDialog
+    DJ.SourceDialog {
+        id: sourceDialog
+
+        logic: folderDialog
+        player: root
+        scanCount: scanCard.count
+        scanFile: scanCard.file
+    }
+    DJ.ConvertDialog {
+        id: convertDialog
 
         player: root
     }
@@ -9894,7 +9891,11 @@ Rectangle {
             folderDialog.removeArmed = false;
             folderDialog.message = "";
             folderDialog.folders = Mixxx.Library.libraryDirectories();
-            folderDialog.open();
+            // The computer has its own window for it, with the same work behind it.
+            if (root.desktop)
+                sourceDialog.open();
+            else
+                folderDialog.open();
         }
         function browse(path) {
             if (folderDialog.page !== "browse")
@@ -9938,7 +9939,9 @@ Rectangle {
             let already = 0;
             for (const path of paths) {
                 // 0 = added, 1 = already in the library
-                const result = Mixxx.Library.addSource((path.startsWith("/") ? "file://" : "file:///") + path);
+                // (Names with # or % too.)
+                const place = encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
+                const result = Mixxx.Library.addSource((path.startsWith("/") ? "file://" : "file:///") + place);
                 if (result === 0)
                     added++;
                 else if (result === 1)
