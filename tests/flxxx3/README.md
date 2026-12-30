@@ -10,7 +10,7 @@ well-formed. The C++ tests need the self-built dependencies and only run locally
 | Part | What | Needs |
 |---|---|---|
 | `controllers/tst_flx4script.qml` | DDJ-FLX4 mapping: every script function named in `Pioneer-DDJ-FLX4.midi.xml` exists, `init`/`shutdown` run, CUE/LOOP CALL (memory cues, memory loops, loop halve/double), LOAD and INSTANT DOUBLES. The script runs against a stand-in engine (`controllers/mixxxmock.js`) with a test clock. | Only the Windows dependency package (qmltestrunner), no build |
-| `src/test/rekordboxfeature_test.cpp` | Rekordbox import with the demo export in `data/rekordbox-demo`: finding `export.pdb`, tracks and paths in the library tables, the device playlist, beat grid and 3-band waveform from the analysis files, a missing analysis file. | The test build `X:\Dev\FLXXX3-win\build-test` (see `tools/run_tests.sh`) |
+| `src/test/rekordboxfeature_test.cpp` | Rekordbox import with the demo export in `data/rekordbox-demo`: finding `export.pdb`, tracks and paths in the library tables, the device playlist, beat grid and 3-band waveform from the analysis files, a missing analysis file. | The test build `C:\Dev\FLXXX3-win\build-test` (see `tools/run_tests.sh`) |
 
 `tools/run_tests.sh --all` also runs all unit tests of Mixxx. Status 2026-11-20: all 1231
 pass (1227) or are skipped on purpose (4), exit code 0. Before, 41 of 1229 failed; every one

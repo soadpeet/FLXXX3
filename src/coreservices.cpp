@@ -15,6 +15,8 @@
 #include <QFileDialog>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QtGlobal>
@@ -34,6 +36,7 @@
 #include "engine/bufferscalers/rubberbandworkerpool.h"
 #endif
 #include "library/coverartcache.h"
+#include "library/dao/settingsdao.h"
 #include "library/library.h"
 #include "library/library_decl.h"
 #include "library/library_prefs.h"
@@ -934,6 +937,31 @@ std::shared_ptr<ConfigObject<ConfigValueKbd>> CoreServices::getKeyboardConfig() 
     return m_pKeyboardEventFilter->getKeyboardConfig();
 }
 
+#ifdef FLXXX3
+namespace {
+// AUTO GAIN measures the loudest drop since 2026-12-30 (AnalyzerEbur128). The values from before
+// (averages of the whole track) are forgotten once, so that every track is measured the same way
+// (when it is loaded, well below a second). Noted in the library itself.
+void forgetOldLoudness(const QSqlDatabase& database) {
+    const QString kMethodName = QStringLiteral("flxxx3.loudness_method");
+    const QString kMethod = QStringLiteral("loudest_drop_2");
+    const SettingsDAO settings(database);
+    if (settings.getValue(kMethodName) == kMethod) {
+        return;
+    }
+    QSqlQuery query(database);
+    if (!query.exec(QStringLiteral(
+                "UPDATE library SET replaygain=0, replaygain_peak=-1 WHERE replaygain<>0"))) {
+        qWarning() << "FLXXX3 loudness: old values not removed:" << query.lastError();
+        return;
+    }
+    qWarning() << "FLXXX3 loudness: AUTO GAIN compares the loudest drops now,"
+               << query.numRowsAffected() << "tracks are measured again when they are loaded";
+    settings.setValue(kMethodName, kMethod);
+}
+} // namespace
+#endif
+
 bool CoreServices::initializeDatabase() {
     kLogger.info() << "Connecting to database";
     QSqlDatabase dbConnection = mixxx::DbConnectionPooled(m_pDbConnectionPool);
@@ -972,7 +1000,13 @@ bool CoreServices::initializeDatabase() {
     }
 
     kLogger.info() << "Initializing or upgrading database schema";
-    return MixxxDb::initDatabaseSchema(dbConnection);
+    if (!MixxxDb::initDatabaseSchema(dbConnection)) {
+        return false;
+    }
+#ifdef FLXXX3
+    forgetOldLoudness(dbConnection);
+#endif
+    return true;
 }
 
 std::shared_ptr<QDialog> CoreServices::makeDlgPreferences(

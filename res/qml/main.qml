@@ -81,6 +81,15 @@ ApplicationWindow {
     // Computer, ADVANCED SETTINGS > WINDOW: the monitor chosen while the app runs (1 and up);
     // 0 = none yet, the one of START counts.
     property int chosenScreen: 0
+    // UTILITY > DISPLAY > FULL SCREEN: the DJ mode covers the whole monitor (default). The
+    // player and PREPARATION stay in a window. (Not read before the core is ready.)
+    property bool djFullScreen: true
+    function setDjFullScreen(on) {
+        root.djFullScreen = on;
+        Mixxx.Config.setAndroidSetting("dj_full_screen", on ? "1" : "0");
+        if (!isMobile && !root.desktopPlayer)
+            root.visibility = on ? Window.FullScreen : Window.Maximized;
+    }
     // The window was shown full screen once (the start).
     property bool startShown: false
     Timer {
@@ -88,6 +97,25 @@ ApplicationWindow {
 
         interval: 5000
         onTriggered: root.startShown = true
+    }
+    // Leaving full screen, Windows may give the window its old size once more, and a monitor with
+    // another scale factor changes it too: a window larger than its monitor is made to fit.
+    Timer {
+        id: fitTimer
+
+        interval: 600
+        onTriggered: {
+            const area = Qt.application.screens.find(s => s.name === root.screen.name);
+            if (!area || root.visibility !== Window.Windowed)
+                return;
+            if (root.width <= area.width * 0.95 && root.height <= area.height * 0.9)
+                return;
+            console.warn("FLXXX3 window: too large for the monitor,", root.width, "x", root.height, "on", area.width, "x", area.height);
+            root.width = Math.min(root.width, Math.round(area.width * 0.8));
+            root.height = Math.min(root.height, Math.round(area.height * 0.8));
+            root.x = area.virtualX + Math.round((area.width - root.width) / 2);
+            root.y = area.virtualY + Math.round((area.height - root.height) / 2);
+        }
     }
     function moveToScreen(index) {
         const target = Qt.application.screens[index];
@@ -118,6 +146,12 @@ ApplicationWindow {
             Mixxx.DeviceStatus.setStartMonitor(parseInt(Mixxx.Config.androidSetting("adv_start_screen", "2")) || 2);
             return;
         }
+        root.djFullScreen = Mixxx.Config.androidSetting("dj_full_screen", "1") === "1";
+        // The main window tells the mode only after it was built: at the start the one it will
+        // take without a controller (applyStartMode there; with one the DJ mode follows).
+        const startMode = Mixxx.Config.androidSetting("start_mode_nomixer", "last");
+        const inPlayer = root.desktopPlayer || (!content.item && (startMode === "last"
+                ? Mixxx.Config.androidSetting("player_mode", "0") === "1" : startMode !== "dj"));
         // FLXXX3 on the desktop: on the monitor chosen in ADVANCED SETTINGS > START (default
         // the second one; the last one there is when it is not connected).
         if (Mixxx.Product.ui) {
@@ -132,13 +166,17 @@ ApplicationWindow {
                 if (root.desktopPlayer && root.startShown) {
                     // The music player: a normal window, smaller than the screen and in its
                     // middle (it can be maximized as usual).
-                    const w = Math.min(1280, Math.round(target.desktopAvailableWidth * 0.7));
-                    const h = Math.min(800, Math.round(target.desktopAvailableHeight * 0.75));
+                    // Measured on this monitor alone: desktopAvailableWidth/Height span all
+                    // monitors together, so the window reached below the task bar of the small
+                    // one and its lower edge could not be taken (2026-12-30).
+                    const w = Math.min(1280, Math.round(target.width * 0.8));
+                    const h = Math.min(800, Math.round(target.height * 0.8));
                     root.visibility = Window.Windowed;
                     root.width = w;
                     root.height = h;
                     root.x = target.virtualX + Math.max(0, Math.round((target.width - w) / 2));
                     root.y = target.virtualY + Math.max(0, Math.round((target.height - h) / 2));
+                    fitTimer.restart();
                     return;
                 }
                 // (The mode of the last time comes only a little after the start.)
@@ -146,9 +184,9 @@ ApplicationWindow {
                     startShownTimer.restart();
                 console.warn("FLXXX3 window: monitor", screens.indexOf(target) + 1, "of", screens.length,
                         target.name, target.virtualX, target.virtualY, target.width, "x", target.height);
-                // The start: a maximized window on that monitor (first a small one that lies
-                // completely on it, else Windows maximizes it on the monitor it overlaps most).
-                if (!isMobile && !Mixxx.Config.configStartInFullscreenKey) {
+                // A maximized window on that monitor (first a small one that lies completely on it,
+                // else Windows maximizes it on the monitor it overlaps most).
+                if (!isMobile && !Mixxx.Config.configStartInFullscreenKey && (inPlayer || !root.djFullScreen)) {
                     root.visibility = Window.Windowed;
                     root.width = Math.max(root.minimumWidth, Math.min(root.width, Math.round(target.width * 0.8)));
                     root.height = Math.max(root.minimumHeight, Math.min(root.height, Math.round(target.height * 0.8)));
@@ -161,7 +199,7 @@ ApplicationWindow {
                 root.y = target.virtualY;
             }
         }
-        // FLXXX3 starts full screen everywhere (desktop: F11 switches to a maximized window).
+        // The DJ mode: full screen (F11 and UTILITY > DISPLAY switch to a maximized window).
         root.visibility = Mixxx.Config.configStartInFullscreenKey || isMobile || Mixxx.Product.ui
                 ? Window.FullScreen
                 : Window.Windowed;
@@ -170,7 +208,14 @@ ApplicationWindow {
     Shortcut {
         enabled: Mixxx.Product.ui && !root.isMobile
         sequence: "F11"
-        onActivated: root.visibility = root.visibility === Window.FullScreen ? Window.Maximized : Window.FullScreen
+        onActivated: {
+            const full = root.visibility !== Window.FullScreen;
+            // In the DJ mode it is the switch in UTILITY > DISPLAY.
+            if (Mixxx.Core.ready && !root.desktopPlayer)
+                root.setDjFullScreen(full);
+            else
+                root.visibility = full ? Window.FullScreen : Window.Maximized;
+        }
     }
 
     Connections {

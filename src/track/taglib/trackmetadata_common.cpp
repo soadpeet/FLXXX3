@@ -18,6 +18,11 @@ bool parseReplayGainGain(
         pReplayGain->resetRatio();
         return true;
     }
+#ifdef FLXXX3
+    // FLXXX3: other programs write the average loudness of the whole track, AUTO GAIN compares
+    // the loudest drops (AnalyzerEbur128). Never taken from a file, every track is measured here.
+    return false;
+#else
     bool isValid = false;
     double ratio = ReplayGain::ratioFromString(dbGain, &isValid);
     if (isValid) {
@@ -33,6 +38,7 @@ bool parseReplayGainGain(
         pReplayGain->setRatio(ratio);
     }
     return isValid;
+#endif
 }
 
 bool parseReplayGainPeak(

@@ -60,12 +60,18 @@ void ReplayGainSettings::setReplayGainEnabled(bool value) {
 
 bool ReplayGainSettings::getReplayGainAnalyzerEnabled() const {
 #ifdef FLXXX3
-    // FLXXX3: AUTO GAIN (ADVANCED SETTINGS > AUDIO, on by default). The loudness
+    // FLXXX3: AUTO GAIN (UTILITY). The loudness
     // analysis (EBU R128) costs about 20 % of the analysis time of a track; the
     // result is saved, so every track is measured only once.
-    return m_pConfig->getValue(ConfigKey(QStringLiteral("[AndroidDJ]"),
-                                       QStringLiteral("adv_auto_gain")),
-                   QStringLiteral("1")) != QStringLiteral("0");
+    // One switch for the DJ mode (off by default), one for PLAYER and PREPARATION (on by
+    // default): measured when one is on.
+    const QString dj = m_pConfig->getValue(ConfigKey(QStringLiteral("[AndroidDJ]"),
+                                                   QStringLiteral("adv_auto_gain")),
+            QStringLiteral("0"));
+    const QString player = m_pConfig->getValue(ConfigKey(QStringLiteral("[AndroidDJ]"),
+                                                       QStringLiteral("adv_auto_gain_player")),
+            QStringLiteral("1"));
+    return dj != QStringLiteral("0") || player != QStringLiteral("0");
 #else
     return m_pConfig->getValue(
         ConfigKey(kConfigKey, kReplayGainAnalyzerEnabled), true);
@@ -125,10 +131,12 @@ double ReplayGainSettings::deckRatio(const mixxx::ReplayGain& replayGain) {
     // every track there, so the trims and meters stay where they were.
     constexpr double kTargetAboveReplayGainDb = 4.0; // -18 + 4 = -14 LUFS
     double ratio = replayGain.getRatio() * db2ratio(kTargetAboveReplayGainDb);
-    // A quiet track is lifted only up to its loudest sample (no clipping).
+    // A quiet track with high peaks is lifted up to 3 dB above full scale of its loudest
+    // sample, the limiter of the master takes these peaks (as in the music player).
+    constexpr double kOverPeakDb = 3.0;
     const CSAMPLE peak = replayGain.getPeak();
     if (replayGain.hasPeak() && peak > 0.01f) {
-        ratio = std::min(ratio, 1.0 / peak);
+        ratio = std::min(ratio, db2ratio(kOverPeakDb) / peak);
     }
     return ratio;
 #else

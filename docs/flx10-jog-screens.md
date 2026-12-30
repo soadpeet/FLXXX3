@@ -24,7 +24,7 @@ Victor Pineda (Veezuhz), github.com/Veezuhz/Mixxx_FLX10_Controller_Mapping.
 
 ## rekordbox capture (2026-11-22, Windows, USBPcap)
 
-File: `X:\Dev\FLXXX3-captures\flx10-rekordbox.pcap` (not in the repo; first 300 bytes of
+File: `C:\Dev\FLXXX3-captures\flx10-rekordbox.pcap` (not in the repo; first 300 bytes of
 each packet). FLX10 plugged in at 79 s (device address 17), rekordbox started at
 about 133 s, track on deck 1, play, SHIFT + PAGE through the views, jog, deck 2.
 

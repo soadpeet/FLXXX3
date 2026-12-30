@@ -2,6 +2,7 @@
 
 #include <qtmetamacros.h>
 
+#include <QElapsedTimer>
 #include <gsl/pointers>
 #include <memory>
 
@@ -135,6 +136,10 @@ class BaseTrackPlayerImpl : public BaseTrackPlayer {
     /// Slot for change signals from WStarRating (absolute values)
     void slotTrackRatingChangeRequest(int rating) final;
     void slotPlayToggled(double);
+#ifdef FLXXX3
+    /// The channel fader is down: a loudness measured while the track plays is taken now.
+    void slotVolumeChanged(double);
+#endif
 
   private slots:
     void slotCloneChannel(EngineChannel* pChannel);
@@ -240,6 +245,11 @@ class BaseTrackPlayerImpl : public BaseTrackPlayer {
     parented_ptr<ControlProxy> m_pReplayGain;
     parented_ptr<ControlProxy> m_pReplayGainPeak;
     parented_ptr<ControlProxy> m_pPlay;
+#ifdef FLXXX3
+    parented_ptr<ControlProxy> m_pVolume;
+    /// Runs since the current track was loaded.
+    QElapsedTimer m_loadedTimer;
+#endif
     parented_ptr<ControlProxy> m_pLowFilter;
     parented_ptr<ControlProxy> m_pMidFilter;
     parented_ptr<ControlProxy> m_pHighFilter;

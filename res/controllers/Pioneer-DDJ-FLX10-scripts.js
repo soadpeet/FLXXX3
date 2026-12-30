@@ -1779,14 +1779,21 @@ PioneerDDJFLX10.queryPositions = function() {
 // FLXXX3: which SHIFT is held (deck 1: status 0x90, deck 2: 0x91), also for the app
 // ([AndroidDJ] shift_deck: 0 = none, 1 / 2 = that deck), like the DDJ-FLX4 script.
 PioneerDDJFLX10.shiftDown = {};
+// FLXXX3: the pads have a second set of lights that the device shows while SHIFT is held
+// (status + 1: 0x98/0x9A/0x9C/0x9E). rekordbox sends every pad light to both (USB recording),
+// with only the first one the pads went dark as soon as SHIFT was pressed.
+PioneerDDJFLX10._padLight = function(status, note, value) {
+    midi.sendShortMsg(status, note, value);
+    midi.sendShortMsg(status + 1, note, value);
+};
 // FLXXX3: pads of BEAT JUMP (notes 0x20..0x27) and BEAT LOOP (0x60..0x67) are lit all the time
 // (the device only shows the pads of the selected mode). All other pad modes stay dark.
 PioneerDDJFLX10._lightModePads = function() {
     for (var deck = 1; deck <= PioneerDDJFLX10.numDecks; deck++) {
         var status = PioneerDDJFLX10._HOTCUE_STATUS[deck];
         for (var pad = 0; pad < 8; pad++) {
-            midi.sendShortMsg(status, 0x20 + pad, 21);   // BEAT JUMP: green
-            midi.sendShortMsg(status, 0x60 + pad, 37);   // BEAT LOOP: orange
+            PioneerDDJFLX10._padLight(status, 0x20 + pad, 21);   // BEAT JUMP: green
+            PioneerDDJFLX10._padLight(status, 0x60 + pad, 37);   // BEAT LOOP: orange
         }
     }
 };
@@ -2138,7 +2145,7 @@ PioneerDDJFLX10._renderHotcue = function(deck, pad){
   else if (s.loop && PioneerDDJFLX10._hotcueLoopActive(deck, pad)) {
     val = PioneerDDJFLX10._hotcuePhase ? s.color : 0x00;
   } else            { val = s.color; }                               // cue / loop → solid
-  midi.sendShortMsg(PioneerDDJFLX10._HOTCUE_STATUS[deck], pad - 1, val);
+  PioneerDDJFLX10._padLight(PioneerDDJFLX10._HOTCUE_STATUS[deck], pad - 1, val);
 };
 
 // ── PALETTE DISCOVERY ─────────────────────────────────────────────────────
@@ -2716,8 +2723,8 @@ PioneerDDJFLX10._renderSamplerLed = function(n) {   // n = 1..8
     if (!loaded)      { val = 0x00; }                                             // empty → off
     else if (playing) { val = PioneerDDJFLX10._samplerBlinkPhase ? 0x7F : 0x00; } // playing → blink
     else              { val = 0x7F; }                                             // loaded → solid
-    midi.sendShortMsg(PioneerDDJFLX10._SAMPLER_STATUS,
-                      PioneerDDJFLX10._SAMPLER_BASE_NOTE + (n - 1), val);
+    PioneerDDJFLX10._padLight(PioneerDDJFLX10._SAMPLER_STATUS,
+                              PioneerDDJFLX10._SAMPLER_BASE_NOTE + (n - 1), val);
 };
 
 PioneerDDJFLX10._samplerIsBlinking = function(n) {

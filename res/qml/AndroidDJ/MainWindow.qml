@@ -56,12 +56,14 @@ Item {
         target: Mixxx.Analysis
         value: root.mobile ? !Mixxx.PcSync.paired : (AdvSettings.playerMode && AdvSettings.prepMode)
     }
-    // Computer: the DJ mode measures nothing either (loudness for AUTO GAIN: music player and
-    // PREPARATION).
+    // Computer: the DJ mode only measures the loudness of a loaded track, and only with AUTO
+    // GAIN on. (Without it new tracks and those of a stick played at the level of their file:
+    // up to 10 dB apart, 2026-12-29.)
     Binding {
         property: "measureLevels"
         target: Mixxx.Analysis
         value: Qt.platform.os === "android" || Qt.platform.os === "ios" || AdvSettings.playerMode
+                || AdvSettings.values.autoGain !== 0
     }
     Connections {
         // Computer (nothing happens on the phone): the list shows BPM and key of new results.

@@ -559,7 +559,7 @@ Rectangle {
                     color: "#ffb020"
                     font.bold: true
                     font.pixelSize: 20
-                    text: root.listStore && root.menuRow >= 0 && root.listStore.version >= 0
+                    text: root.listStore && view.model && root.menuRow >= 0 && root.listStore.version >= 0
                             && root.listStore.isTagged(view.model.trackInfo(root.menuRow).url)
                             ? "REMOVE TAG" : "TAG"
                 }

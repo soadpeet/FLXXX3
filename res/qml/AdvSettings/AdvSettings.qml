@@ -27,6 +27,7 @@ Item {
         Mixxx.Config.setAndroidSetting("player_mode", playerMode ? "1" : "0");
         if (!playerMode)
             prepMode = false;
+        root.applyAutoGain();
     }
     // PREPARATION mode: the library of the music player with one deck above it to prepare
     // tracks (PrepDeck). Only together with playerMode. Kept for the next start.
@@ -43,9 +44,12 @@ Item {
         // ---- AUDIO (buffer and sample rate are read when the app starts: restart needed) ----
         { key: "audioBuffer", area: "AUDIO", label: "USB AUDIO BUFFER (RESTART NEEDED)", kind: "choice", choices: [{ t: "128 (2.7 ms)", v: 2 }, { t: "256 (5.3 ms)", v: 3 }, { t: "512 (10.7 ms)", v: 4 }, { t: "1024 (21 ms)", v: 5 }], def: 3, mirror: "adv_audio_buffer" },
         { key: "audioRate", area: "AUDIO", label: "SAMPLE RATE (RESTART NEEDED)", kind: "choice", choices: [{ t: "44.1 kHz", v: 44100 }, { t: "48 kHz", v: 48000 }], def: 48000, mirror: "adv_audio_rate" },
-        // AUTO GAIN: every track is measured once (loudness, EBU R128) and played at about the same
+        // AUTO GAIN: every track is measured once (its loudest drop) and played at about the same
         // loudness. Switched in UTILITY (area "UTILITY" is not shown in ADVANCED SETTINGS).
-        { key: "autoGain", area: "UTILITY", label: "AUTO GAIN (SAME LOUDNESS FOR EVERY TRACK)", kind: "choice", choices: [{ t: "ON", v: 1 }, { t: "OFF", v: 0 }], def: 1, mirror: "adv_auto_gain" },
+        // DJ mode: off by default, the DJ sets the trims.
+        { key: "autoGain", area: "UTILITY", label: "AUTO GAIN (SAME LOUDNESS FOR EVERY TRACK)", kind: "choice", choices: [{ t: "ON", v: 1 }, { t: "OFF", v: 0 }], def: 0, mirror: "adv_auto_gain" },
+        // The same for PLAYER and PREPARATION (UTILITY of the player), on its own: on by default.
+        { key: "autoGainPlayer", area: "UTILITY", label: "AUTO GAIN IN PLAYER AND PREPARATION", kind: "choice", choices: [{ t: "ON", v: 1 }, { t: "OFF", v: 0 }], def: 1, mirror: "adv_auto_gain_player" },
         // LIMITER: catches peaks above -0.3 dBFS on the master (two loud tracks, EQ boost)
         // instead of letting them distort; below that it does nothing.
         { key: "limiter", area: "AUDIO", label: "MASTER LIMITER (NO DISTORTION ON PEAKS)", kind: "choice", choices: [{ t: "ON", v: 1 }, { t: "OFF", v: 0 }], def: 1 },
@@ -164,11 +168,13 @@ Item {
         root.applyLimiter();
         root.applyAutoGain();
     }
-    // AUTO GAIN on or off for the decks (the analysis reads adv_auto_gain itself).
+    // AUTO GAIN on or off for the decks, each mode with its own switch (the analysis reads
+    // adv_auto_gain and adv_auto_gain_player itself).
     function applyAutoGain() {
-        if (root.values.autoGain === undefined)
+        const on = root.playerMode ? root.values.autoGainPlayer : root.values.autoGain;
+        if (on === undefined)
             return;
-        pReplayGainEnabled.value = root.values.autoGain ? 1 : 0;
+        pReplayGainEnabled.value = on ? 1 : 0;
     }
     function applyLimiter() {
         if (root.values.limiter === undefined)
@@ -443,6 +449,13 @@ Item {
         try {
             own = JSON.parse(Mixxx.Config.androidSetting("adv_values", "{}")) || {};
         } catch (e) {
+        }
+        // Up to 2026-12-30 one switch for all modes, on by default: now the DJ mode starts with
+        // it off, the player with it on (off if it was switched off).
+        if (own.autoGainPlayer === undefined && own.autoGain !== undefined) {
+            if (own.autoGain === 0)
+                own.autoGainPlayer = 0;
+            own.autoGain = 0;
         }
         const v = {};
         root.defs.forEach(d => {

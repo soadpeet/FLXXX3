@@ -1,6 +1,7 @@
 import "../AdvSettings"
 import Mixxx 1.0 as Mixxx
 import QtQuick 2.12
+import QtQuick.Window 2.12
 import "." as DJ
 
 // Utility ("SHORTCUT") screen modelled on the XDJ-RX3. For now it only shows
@@ -8,10 +9,9 @@ import "." as DJ
 Rectangle {
     id: root
 
-    // Sized so that both columns (34 u and 28 u wide) fit next to each other.
-    // Size unit: the left column with the mode buttons below it needs about 31 units of height
-    // (with BEAT MATCH 35), so that it fits on low screens (phones) too.
-    readonly property real u: Math.max(7, Math.floor(Math.min(width / 66, height / (cdjView ? 35 : 31))))
+    // Size unit: both columns (31.4 u) next to each other; the right one with the mode buttons
+    // above it needs about 33 units of height (with BEAT MATCH 37), for low screens (phones).
+    readonly property real u: Math.max(7, Math.floor(Math.min(width / 66, height / (cdjView ? 37 : 33))))
 
     // Shared with the main window (two-way through the signals below).
     property bool showRemain: true
@@ -86,66 +86,53 @@ Rectangle {
     property string recordDir: Mixxx.Config.androidSetting("recordDir", "")
     Mixxx.ControlProxy { id: brightnessProxy; group: "[AndroidDJ]"; key: "brightness" }
 
-    // SEND LOG (test version): the logs in one file, by mail, WhatsApp ...
-    Rectangle {
-        border.color: sendLogTap.pressed ? "#1f8fe0" : "#4a4a4a"
-        color: sendLogTap.pressed ? "#3a3a3a" : "#202020"
-        height: root.u * 3.2
-        visible: AdvSettings.sendLogButton
-        width: root.u * 10
+    // ---- layout: two columns of the same width, each a grid of three cells, so that all
+    // edges stand below each other ----
+    readonly property real gap: root.u * 0.8
+    readonly property real colW: root.u * 31.4
+    readonly property real cell: (root.colW - 2 * root.gap) / 3
+    readonly property real rowH: root.u * 2.6
+    // A caption with its control below; `span`: how many cells wide.
+    component Field: Column {
+        property int span: 1
+        property alias text: caption.text
 
-        anchors {
-            right: advancedButton.left
-            rightMargin: root.u * 0.4
-            top: advancedButton.top
-        }
+        spacing: 3
+        width: root.cell * span + root.gap * (span - 1)
+
+        DJ.FieldLabel { id: caption; elide: Text.ElideRight; font.pixelSize: root.u * 0.85; width: parent.width }
+    }
+    // A single button.
+    component Key: Rectangle {
+        id: key
+
+        property alias text: keyText.text
+        readonly property alias pressed: keyTap.pressed
+
+        signal tapped
+
+        border.color: "#cfcfcf"
+        color: keyTap.pressed ? "#3a3a3a" : "#2a2a2a"
+        height: root.rowH
 
         Text {
+            id: keyText
+
             anchors.centerIn: parent
             color: "#ffffff"
             font.bold: true
-            font.pixelSize: root.u * 1.0
-            text: "SEND LOG"
+            font.pixelSize: root.u * 0.9
         }
         TapHandler {
-            id: sendLogTap
+            id: keyTap
 
-            onTapped: Mixxx.DeviceStatus.sendLog()
+            onTapped: key.tapped()
         }
     }
-    // Opens ADVANCED SETTINGS: top right, in the row of the mode tiles.
-    Rectangle {
-        id: advancedButton
 
-        border.color: advancedTap.pressed ? "#1f8fe0" : "#4a4a4a"
-        color: advancedTap.pressed ? "#3a3a3a" : "#202020"
-        height: root.u * 3.2
-        width: root.u * 17
-
-        anchors {
-            right: parent.right
-            rightMargin: root.u
-            top: parent.top
-            topMargin: root.u * 0.5
-        }
-
-        Text {
-            anchors.centerIn: parent
-            color: "#ffffff"
-            font.bold: true
-            font.pixelSize: root.u * 1.0
-            text: "ADVANCED SETTINGS"
-        }
-        TapHandler {
-            id: advancedTap
-
-            onTapped: root.advancedRequested()
-        }
-    }
-    // The mode, with the same symbols as in the Utility of the player: top left, all tiles the
-    // same size.
+    // The mode, with the same symbols as in the Utility of the player.
     Row {
-        spacing: root.u * 0.4
+        spacing: root.gap
 
         anchors {
             left: parent.left
@@ -169,17 +156,17 @@ Rectangle {
                 border.color: active || modeTap.pressed ? "#27a8e0" : "#4a4a4a"
                 border.width: active ? 2 : 1
                 color: active ? "#13283a" : (modeTap.pressed ? "#3a3a3a" : "#202020")
-                height: root.u * 3.2
-                width: root.u * 11
+                height: root.u * 3
+                width: root.cell
 
                 Row {
                     anchors.centerIn: parent
-                    spacing: root.u * 0.5
+                    spacing: root.u * 0.4
 
                     DJ.PlayerIcon {
                         anchors.verticalCenter: parent.verticalCenter
                         color: modeTile.active ? "#27a8e0" : "#ffffff"
-                        height: Math.round(root.u * 1.4)
+                        height: Math.round(root.u * 1.3)
                         name: modeTile.modelData.icon
                         width: height
                     }
@@ -187,7 +174,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         color: "#ffffff"
                         font.bold: true
-                        font.pixelSize: root.u * 0.9
+                        font.pixelSize: root.u * 0.85
                         text: modeTile.modelData.t
                     }
                 }
@@ -200,221 +187,135 @@ Rectangle {
             }
         }
     }
-    // Left column: deck settings and vinyl speed.
-    Column {
-        id: leftColumn
-
-        spacing: root.u * 0.35
-        width: root.u * 34
-
-        anchors {
-            left: parent.left
-            leftMargin: root.u
-            top: parent.top
-            topMargin: root.u * 4.3
-        }
-
-        DJ.SectionTitle { u: root.u; text: "DECK SETTING"; width: parent.width }
-        Row {
-            spacing: root.u * 1.2
-
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "TIME" }
-                DJ.Segmented {
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: root.showRemain ? 1 : 0
-                    labels: ["TIME", "REMAIN"]
-                    width: root.u * 11
-
-                    onActivated: index => root.showRemainSelected(index === 1)
-                }
-            }
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "AUTO CUE" }
-                DJ.Segmented {
-                    currentIndex: root.autoCue ? 0 : 1
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    labels: ["ON", "OFF"]
-                    width: root.u * 8
-
-                    onActivated: index => root.autoCueSelected(index === 0)
-                }
-            }
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "LOAD LOCK" }
-                DJ.Segmented {
-                    // LOCK: no track can be loaded into a deck that plays.
-                    currentIndex: Mixxx.Config.androidSetting("loadLock", "1") === "1" ? 0 : 1
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    labels: ["LOCK", "UNLOCK"]
-                    width: root.u * 11
-
-                    onActivated: index => Mixxx.Config.setAndroidSetting("loadLock", index === 0 ? "1" : "0")
-                }
-            }
-        }
-        Row {
-            spacing: root.u * 1.2
-
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "QUANTIZE BEAT VALUE" }
-                DJ.Segmented {
-                    currentIndex: Math.max(0, ["1/8", "1/4", "1/2", "1"].indexOf(root.quantizeBeat))
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    labels: ["1/8", "1/4", "1/2", "1"]
-                    width: root.u * 17
-
-                    onActivated: index => root.quantizeBeatSelected(labels[index])
-                }
-            }
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "QUANTIZE" }
-                DJ.Segmented {
-                    currentIndex: quantize1.value > 0 ? 0 : 1
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    labels: ["ON", "OFF"]
-                    width: root.u * 8
-
-                    onActivated: index => {
-                        quantize1.value = index === 0 ? 1 : 0;
-                        quantize2.value = index === 0 ? 1 : 0;
-                    }
-                }
-            }
-        }
-        // Warning before the end of the track (the waveform blinks red behind the waves, the
-        // closer the end the stronger).
-        Column {
-            spacing: 3
-
-            DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "TRACK END WARNING (WAVEFORM BLINKS)" }
-            DJ.Segmented {
-                readonly property var values: [0, 10, 20, 30, 60]
-
-                currentIndex: values.indexOf(Mixxx.Config.waveformEndOfTrackWarningTime)
-                fontSize: root.u * 0.95
-                height: root.u * 2.5
-                labels: ["OFF", "10 s", "20 s", "30 s", "60 s"]
-                width: root.u * 26
-
-                onActivated: index => Mixxx.Config.waveformEndOfTrackWarningTime = values[index]
-            }
-        }
-        DJ.SectionTitle { u: root.u; text: "DISPLAY"; width: parent.width }
-        Row {
-            spacing: root.u * 1.2
-
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "KEY DISPLAY" }
-                DJ.Segmented {
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: root.keyCamelot ? 1 : 0
-                    labels: ["CLASSIC", "CAMELOT"]
-                    width: root.u * 17
-
-                    onActivated: index => root.keyCamelotSelected(index === 1)
-                }
-            }
-            Column {
-                spacing: 3
-
-                // Keys in the track lists that fit the key of the master deck are green.
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "MATCHING KEYS" }
-                DJ.Segmented {
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: root.matchKeys ? 1 : 0
-                    labels: ["OFF", "ON"]
-                    width: root.u * 12
-
-                    onActivated: index => root.matchKeysSelected(index === 1)
-                }
-            }
-        }
-        Row {
-            spacing: root.u * 1.2
-
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "SCREEN LAYOUT" }
-                DJ.Segmented {
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: root.cdjView ? 1 : 0
-                    labels: ["XDJ", "CDJ"]
-                    width: root.u * 17
-
-                    onActivated: index => root.cdjViewSelected(index === 1)
-                }
-            }
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "DECKS" }
-                DJ.Segmented {
-                    fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: root.fourDecks ? 1 : 0
-                    labels: ["2", "4"]
-                    width: root.u * 12
-
-                    onActivated: index => root.fourDecksSelected(index === 1)
-                }
-            }
-        }
-        Column {
-            spacing: 3
-            visible: root.cdjView
-
-            DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "BEAT MATCH" }
-            DJ.Segmented {
-                fontSize: root.u * 0.95
-                height: root.u * 2.5
-                currentIndex: root.beatMatchMode
-                labels: ["OFF", "WAVEFORM", "PHASE"]
-                width: root.u * 25
-
-                onActivated: index => root.beatMatchModeSelected(index)
-            }
-        }
-        Item { height: root.u * 0.4; width: 1 }
-    }
-    // Right column: waveform colour, mixer. (Library folders are added on the SOURCE screen.)
-    Column {
-        id: rightColumn
-
-        spacing: root.u * 0.35
-        width: root.u * 28
+    // SEND LOG (test version: the logs in one file, by mail, WhatsApp ...) and ADVANCED SETTINGS.
+    Row {
+        spacing: root.gap
 
         anchors {
             right: parent.right
             rightMargin: root.u
             top: parent.top
-            topMargin: root.u * 4.3
+            topMargin: root.u * 0.5
         }
 
-        DJ.SectionTitle { u: root.u; text: "WAVEFORM COLOR"; width: parent.width }
+        Key {
+            border.color: "#4a4a4a"
+            height: root.u * 3
+            text: "SEND LOG"
+            visible: AdvSettings.sendLogButton
+            width: root.cell
+
+            onTapped: Mixxx.DeviceStatus.sendLog()
+        }
+        Key {
+            border.color: "#4a4a4a"
+            height: root.u * 3
+            text: "ADVANCED SETTINGS"
+            width: root.cell * 2 + root.gap
+
+            onTapped: root.advancedRequested()
+        }
+    }
+    // Left column: what the decks do and what their waveforms show.
+    Column {
+        spacing: root.u * 0.35
+        width: root.colW
+
+        anchors {
+            left: parent.left
+            leftMargin: root.u
+            top: parent.top
+            topMargin: root.u * 3.9
+        }
+
+        DJ.SectionTitle { u: root.u; text: "DECK"; width: parent.width }
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 1
+                text: "TIME"
+
+                DJ.Segmented {
+                    currentIndex: root.showRemain ? 1 : 0
+                    fontSize: root.u * 0.9
+                    height: root.rowH
+                    labels: ["TIME", "REMAIN"]
+                    width: parent.width
+
+                    onActivated: index => root.showRemainSelected(index === 1)
+                }
+            }
+            Field {
+                span: 1
+                text: "AUTO CUE"
+
+                DJ.Segmented {
+                    currentIndex: root.autoCue ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
+
+                    onActivated: index => root.autoCueSelected(index === 1)
+                }
+            }
+            Field {
+                span: 1
+                text: "LOAD LOCK"
+
+                // ON: no track can be loaded into a deck that plays.
+                DJ.Segmented {
+                    currentIndex: Mixxx.Config.androidSetting("loadLock", "1") === "1" ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
+
+                    onActivated: index => Mixxx.Config.setAndroidSetting("loadLock", index === 1 ? "1" : "0")
+                }
+            }
+        }
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 1
+                text: "QUANTIZE"
+
+                DJ.Segmented {
+                    currentIndex: quantize1.value > 0 ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
+
+                    onActivated: index => {
+                        quantize1.value = index;
+                        quantize2.value = index;
+                    }
+                }
+            }
+            Field {
+                span: 2
+                text: "QUANTIZE BEAT VALUE"
+
+                DJ.Segmented {
+                    currentIndex: Math.max(0, ["1/8", "1/4", "1/2", "1"].indexOf(root.quantizeBeat))
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["1/8", "1/4", "1/2", "1"]
+                    width: parent.width
+
+                    onActivated: index => root.quantizeBeatSelected(labels[index])
+                }
+            }
+        }
+        DJ.SectionTitle { u: root.u; text: "WAVEFORM"; width: parent.width }
         Row {
             id: colorRow
+
+            spacing: root.gap
 
             // BLUE = simple one-colour signal, RGB = colour by frequency,
             // 3BAND = low/mid/high drawn in three colours.
@@ -437,7 +338,7 @@ Rectangle {
                     border.color: "#cfcfcf"
                     color: colorRow.current === index ? "#1fb0f0" : "#2a2a2a"
                     height: root.u * 3.2
-                    width: root.u * 8
+                    width: root.cell
 
                     Row {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -471,21 +372,90 @@ Rectangle {
                 }
             }
         }
-        DJ.SectionTitle { u: root.u; text: "MIXER SETTING"; width: parent.width }
+        // Warning before the end of the track: the waveform blinks red, the closer the end the
+        // stronger.
         Row {
-            spacing: root.u * 1.2
+            spacing: root.gap
 
-            Column {
-                spacing: 3
+            Field {
+                span: 3
+                text: "TRACK END WARNING"
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "EQ / ISO" }
+                DJ.Segmented {
+                    readonly property var values: [0, 10, 20, 30, 60]
+
+                    currentIndex: values.indexOf(Mixxx.Config.waveformEndOfTrackWarningTime)
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "10 s", "20 s", "30 s", "60 s"]
+                    width: parent.width
+
+                    onActivated: index => Mixxx.Config.waveformEndOfTrackWarningTime = values[index]
+                }
+            }
+        }
+        DJ.SectionTitle { u: root.u; text: "KEY"; width: parent.width }
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 2
+                text: "KEY DISPLAY"
+
+                DJ.Segmented {
+                    currentIndex: root.keyCamelot ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["CLASSIC", "CAMELOT"]
+                    width: parent.width
+
+                    onActivated: index => root.keyCamelotSelected(index === 1)
+                }
+            }
+            Field {
+                span: 1
+                text: "MATCHING KEYS"
+
+                // Keys in the track lists that fit the key of the master deck are green.
+                DJ.Segmented {
+                    currentIndex: root.matchKeys ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
+
+                    onActivated: index => root.matchKeysSelected(index === 1)
+                }
+            }
+        }
+    }
+    // Right column: sound, then the screen.
+    Column {
+        spacing: root.u * 0.35
+        width: root.colW
+
+        anchors {
+            right: parent.right
+            rightMargin: root.u
+            top: parent.top
+            topMargin: root.u * 3.9
+        }
+
+        DJ.SectionTitle { u: root.u; text: "MIXER"; width: parent.width }
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 1
+                text: "EQ / ISO"
+
                 // ISO (default): the bands are killed at the end stop. EQ: at most -26 dB.
                 DJ.Segmented {
                     currentIndex: eqMode.value > 0.5 ? 0 : 1
                     fontSize: root.u * 0.95
-                    height: root.u * 2.5
+                    height: root.rowH
                     labels: ["EQ", "ISO"]
-                    width: root.u * 11
+                    width: parent.width
 
                     onActivated: index => {
                         eqMode.value = index === 0 ? 1 : 0;
@@ -493,243 +463,222 @@ Rectangle {
                     }
                 }
             }
-            Column {
-                spacing: 3
+            Field {
+                span: 1
+                text: "CROSSFADER"
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "CROSSFADER" }
                 DJ.Segmented {
-                    currentIndex: root.crossfaderOn ? 0 : 1
+                    currentIndex: root.crossfaderOn ? 1 : 0
                     fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    labels: ["ON", "OFF"]
-                    width: root.u * 11
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
 
                     onActivated: index => {
-                        root.crossfaderOn = index === 0;
-                        Mixxx.Config.setAndroidSetting("crossfader", index === 0 ? "1" : "0");
+                        root.crossfaderOn = index === 1;
+                        Mixxx.Config.setAndroidSetting("crossfader", index === 1 ? "1" : "0");
+                    }
+                }
+            }
+            Field {
+                span: 1
+                text: "AUTO GAIN"
+
+                // Every track is measured once (loudness) and played at about the same loudness.
+                // Only for the DJ mode, PLAYER and PREPARATION have their own switch.
+                DJ.Segmented {
+                    currentIndex: AdvSettings.values.autoGain === 0 ? 0 : 1
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
+
+                    onActivated: index => AdvSettings.set("autoGain", index)
+                }
+            }
+        }
+        Field {
+            span: 3
+            text: "CHANNEL FADER CURVE"
+
+            Row {
+                id: curveRow
+
+                readonly property int current: Math.round(faderCurve.value)
+
+                spacing: root.gap
+
+                Repeater {
+                    model: 3
+
+                    Rectangle {
+                        id: curveTile
+
+                        required property int index
+
+                        border.color: "#cfcfcf"
+                        color: curveRow.current === index ? "#1fb0f0" : "#2a2a2a"
+                        height: root.rowH
+                        width: root.cell
+
+                        DJ.FadeCurve {
+                            anchors.fill: parent
+                            kind: curveTile.index
+                            selected: curveRow.current === curveTile.index
+                        }
+                        TapHandler {
+                            onTapped: {
+                                faderCurve.value = curveTile.index;
+                                Mixxx.Config.setAndroidSetting("faderCurve", String(curveTile.index));
+                            }
+                        }
                     }
                 }
             }
         }
+        DJ.SectionTitle { u: root.u; text: "OUTPUT"; width: parent.width }
         Row {
-            spacing: root.u * 1.2
+            spacing: root.gap
 
-            Column {
-                spacing: 3
+            Field {
+                span: 2
+                text: headSplit.value > 0 ? "HEADPHONES: 1 EAR CUE, 1 MASTER" : "HEADPHONES"
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: headSplit.value > 0 ? "HEADPHONES: 1 EAR CUE, 1 MASTER" : "HEADPHONES" }
+                // MONO SPLIT: the cue on one ear, the master on the other (see enginemixer.cpp).
                 DJ.Segmented {
-                    // MONO SPLIT: the cue on one ear, the master on the other (see enginemixer.cpp).
                     currentIndex: headSplit.value > 0 ? 0 : 1
-                    fontSize: root.u * 0.8
-                    height: root.u * 2.5
+                    fontSize: root.u * 0.95
+                    height: root.rowH
                     labels: ["MONO SPLIT", "STEREO"]
-                    width: root.u * 13
+                    width: parent.width
 
                     onActivated: index => headSplit.value = index === 0 ? 1 : 0
                 }
             }
-            Column {
-                spacing: 3
-                // Phone: MASTER directly here (there is no stream output).
+            // PC: the settings of the outputs (MASTER, STREAM OUTPUT). Phone: MASTER directly.
+            Field {
+                span: 1
+                text: "MASTER / STREAM"
+                visible: root.desktop
+
+                Key {
+                    text: "SETTINGS  \u203A"
+                    width: parent.width
+
+                    onTapped: outputMenu.open()
+                }
+            }
+            Field {
+                span: 1
+                text: "MASTER"
                 visible: !root.desktop
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "MASTER" }
                 DJ.Segmented {
                     currentIndex: monoMixdown.value > 0 ? 0 : 1
                     fontSize: root.u * 0.8
-                    height: root.u * 2.5
+                    height: root.rowH
                     labels: ["MONO", "STEREO"]
-                    width: root.u * 13
+                    width: parent.width
 
                     onActivated: index => monoMixdown.value = index === 0 ? 1 : 0
                 }
             }
-            // PC: OUTPUT opens the settings of the outputs (MASTER, STREAM OUTPUT, more later).
-            Column {
-                spacing: 3
+        }
+        // Recording of the set (the master output). SETTINGS: format and folder.
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 1
+                text: "RECORDING: " + root.recordFormat
+
+                Key {
+                    text: "SETTINGS  \u203A"
+                    width: parent.width
+
+                    onTapped: recordingMenu.open()
+                }
+            }
+            // REC: starts / stops; while recording it is red and shows the time.
+            Field {
+                span: 2
+                text: " "
+
+                Key {
+                    border.color: root.recording ? "#ff4040" : "#cfcfcf"
+                    color: root.recording ? "#c81e1e" : (pressed ? "#3a3a3a" : "#2a2a2a")
+                    text: root.recording ? "STOP  " + (Mixxx.Recording.durationText || "00:00") : "\u25CF REC"
+                    width: parent.width
+
+                    onTapped: recordToggle.trigger()
+                }
+            }
+        }
+        DJ.SectionTitle { u: root.u; text: "DISPLAY"; width: parent.width }
+        Row {
+            spacing: root.gap
+
+            Field {
+                span: 1
+                text: "SCREEN LAYOUT"
+
+                DJ.Segmented {
+                    currentIndex: root.cdjView ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["XDJ", "CDJ"]
+                    width: parent.width
+
+                    onActivated: index => root.cdjViewSelected(index === 1)
+                }
+            }
+            Field {
+                span: 1
+                text: "DECKS"
+
+                DJ.Segmented {
+                    currentIndex: root.fourDecks ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["2", "4"]
+                    width: parent.width
+
+                    onActivated: index => root.fourDecksSelected(index === 1)
+                }
+            }
+            // Computer: the DJ mode over the whole monitor or in a maximized window (F11 too).
+            Field {
+                span: 1
+                text: "FULL SCREEN"
                 visible: root.desktop
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "OUTPUT" }
-                Rectangle {
-                    border.color: "#cfcfcf"
-                    color: outputTap.pressed ? "#3a3a3a" : "#2a2a2a"
-                    height: root.u * 2.5
-                    width: root.u * 13
+                DJ.Segmented {
+                    currentIndex: root.Window.window && root.Window.window.djFullScreen ? 1 : 0
+                    fontSize: root.u * 0.95
+                    height: root.rowH
+                    labels: ["OFF", "ON"]
+                    width: parent.width
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: root.u * 0.4
-                        anchors.rightMargin: root.u * 0.4
-                        color: "#ffffff"
-                        elide: Text.ElideRight
-                        font.bold: true
-                        font.pixelSize: root.u * 0.75
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "SETTINGS  \u203A"
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    TapHandler {
-                        id: outputTap
-
-                        onTapped: outputMenu.open()
-                    }
+                    onActivated: index => root.Window.window.setDjFullScreen(index === 1)
                 }
             }
         }
         Row {
-            spacing: root.u * 1.2
+            visible: root.cdjView
+            spacing: root.gap
 
-            Column {
-                spacing: 3
+            Field {
+                span: 3
+                text: "BEAT MATCH"
 
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "CHANNEL FADER CURVE" }
-                Row {
-                    id: curveRow
-
-                    readonly property int current: Math.round(faderCurve.value)
-
-                    Repeater {
-                        model: 3
-
-                        Rectangle {
-                            id: curveTile
-
-                            required property int index
-
-                            border.color: "#cfcfcf"
-                            color: curveRow.current === index ? "#1fb0f0" : "#2a2a2a"
-                            height: root.u * 2.8
-                            width: root.u * 5
-
-                            DJ.FadeCurve {
-                                anchors.fill: parent
-                                kind: curveTile.index
-                                selected: curveRow.current === curveTile.index
-                            }
-                            TapHandler {
-                                onTapped: {
-                                    faderCurve.value = curveTile.index;
-                                    Mixxx.Config.setAndroidSetting("faderCurve", String(curveTile.index));
-                                }
-                            }
-                        }
-                    }
-                }
-                // AUTO GAIN: every track is measured once (loudness) and played at about the same
-                // loudness. The value is kept with the advanced settings.
-                // Phone: no gap, so that it stands next to the folder of the recordings.
-                Item { height: root.u * 0.9; width: 1; visible: root.desktop }
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "AUTO GAIN" }
                 DJ.Segmented {
+                    currentIndex: root.beatMatchMode
                     fontSize: root.u * 0.95
-                    height: root.u * 2.5
-                    currentIndex: AdvSettings.values.autoGain === 0 ? 0 : 1
-                    labels: ["OFF", "ON"]
-                    width: root.u * 12
+                    height: root.rowH
+                    labels: ["OFF", "WAVEFORM", "PHASE"]
+                    width: parent.width
 
-                    onActivated: index => AdvSettings.set("autoGain", index === 1 ? 1 : 0)
-                }
-            }
-            // Recording of the set (the master output): WAV or MP3, in Music/FLXXX3.
-            Column {
-                spacing: 3
-
-                DJ.FieldLabel { font.pixelSize: root.u * 0.85; text: "RECORDING" }
-                Row {
-                    spacing: root.u * 0.4
-
-                    DJ.Segmented {
-                        // The format can only change while nothing is recorded.
-                        enabled: !root.recording
-                        currentIndex: root.recordFormat === "MP3" ? 1 : 0
-                        fontSize: root.u * 0.8
-                        height: root.u * 2.8
-                        labels: ["WAV", "MP3"]
-                        opacity: root.recording ? 0.5 : 1
-                        width: root.u * 6.6
-
-                        onActivated: index => {
-                            root.recordFormat = index === 1 ? "MP3" : "WAV";
-                            Mixxx.Config.setAndroidSetting("recordFormat", root.recordFormat);
-                        }
-                    }
-                    // REC: starts / stops; while recording it is red and shows the time.
-                    Rectangle {
-                        border.color: root.recording ? "#ff4040" : "#cfcfcf"
-                        color: root.recording ? "#c81e1e" : (recTap.pressed ? "#3a3a3a" : "#2a2a2a")
-                        height: root.u * 2.8
-                        width: root.u * 4.8
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: "#ffffff"
-                            font.bold: true
-                            font.pixelSize: root.u * 0.85
-                            text: root.recording ? (Mixxx.Recording.durationText || "00:00") : "\u25CF REC"
-                        }
-                        TapHandler {
-                            id: recTap
-
-                            onTapped: recordToggle.trigger()
-                        }
-                    }
-                }
-                Text {
-                    color: "#cfcfcf"
-                    elide: Text.ElideMiddle
-                    font.pixelSize: root.u * 0.75
-                    text: root.recordDir !== "" ? root.recordDir : "Music/FLXXX3 (DEFAULT)"
-                    width: root.u * 12
-                }
-                Row {
-                    spacing: root.u * 0.4
-
-                    Rectangle {
-                        border.color: "#cfcfcf"
-                        color: folderTap.pressed ? "#3a3a3a" : "#2a2a2a"
-                        height: root.u * 2.8
-                        opacity: root.recording ? 0.5 : 1
-                        width: root.u * 5.6
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: "#ffffff"
-                            font.bold: true
-                            font.pixelSize: root.u * 0.8
-                            text: "FOLDER"
-                        }
-                        TapHandler {
-                            id: folderTap
-
-                            // The folder can only change while nothing is recorded.
-                            enabled: !root.recording
-                            onTapped: recordFolderPicker.openAt(root.recordDir)
-                        }
-                    }
-                    Rectangle {
-                        border.color: "#8a8a8a"
-                        color: defaultTap.pressed ? "#3a3a3a" : "#202020"
-                        height: root.u * 2.8
-                        visible: root.recordDir !== ""
-                        width: root.u * 5.6
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: "#ffffff"
-                            font.pixelSize: root.u * 0.8
-                            text: "DEFAULT"
-                        }
-                        TapHandler {
-                            id: defaultTap
-
-                            enabled: !root.recording
-                            onTapped: {
-                                root.recordDir = "";
-                                Mixxx.Config.setAndroidSetting("recordDir", "");
-                            }
-                        }
-                    }
+                    onActivated: index => root.beatMatchModeSelected(index)
                 }
             }
         }
@@ -737,14 +686,20 @@ Rectangle {
     OutputMenu {
         id: outputMenu
     }
-    FolderPicker {
-        id: recordFolderPicker
+    RecordingMenu {
+        id: recordingMenu
 
-        title: "Folder for the recordings"
+        format: root.recordFormat
+        folder: root.recordDir
+        recording: root.recording
 
-        onChosen: path => {
+        onFolderSelected: path => {
             root.recordDir = path;
             Mixxx.Config.setAndroidSetting("recordDir", path);
+        }
+        onFormatSelected: name => {
+            root.recordFormat = name;
+            Mixxx.Config.setAndroidSetting("recordFormat", name);
         }
     }
 }

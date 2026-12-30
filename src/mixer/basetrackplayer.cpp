@@ -25,6 +25,27 @@
 #include "vinylcontrol/defs_vinylcontrol.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 
+#ifdef FLXXX3
+namespace {
+constexpr int kTakeLoudnessMillis = 5000;
+
+// For the log: "drop -8.1 LUFS peak 0.70, AUTO GAIN brings it to -12.1 LUFS".
+QString loudnessText(const mixxx::ReplayGain& replayGain) {
+    if (!replayGain.hasRatio()) {
+        return QStringLiteral("not measured yet");
+    }
+    // The loudest drop, see AnalyzerEbur128.
+    const double lufs = -18.0 - ratio2db(replayGain.getRatio()) +
+            ReplayGainSettings::kDropAboveAverageDb;
+    const double deck = lufs + ratio2db(ReplayGainSettings::deckRatio(replayGain));
+    return QStringLiteral("drop %1 LUFS peak %2, AUTO GAIN brings it to %3 LUFS")
+            .arg(QString::number(lufs, 'f', 1),
+                    QString::number(replayGain.hasPeak() ? replayGain.getPeak() : 0.0, 'f', 2),
+                    QString::number(deck, 'f', 1));
+}
+} // namespace
+#endif
+
 namespace {
 
 constexpr double kNoTrackColor = -1;
@@ -331,6 +352,10 @@ BaseTrackPlayerImpl::BaseTrackPlayerImpl(
     m_pReplayGainPeak = make_parented<ControlProxy>(getGroup(), "replaygain_peak", this);
     m_pPlay = make_parented<ControlProxy>(getGroup(), "play", this);
     m_pPlay->connectValueChanged(this, &BaseTrackPlayerImpl::slotPlayToggled);
+#ifdef FLXXX3
+    m_pVolume = make_parented<ControlProxy>(getGroup(), "volume", this);
+    m_pVolume->connectValueChanged(this, &BaseTrackPlayerImpl::slotVolumeChanged);
+#endif
 
     m_pRateRatio = make_parented<ControlProxy>(getGroup(), "rate_ratio", this);
     m_pPitch = make_parented<ControlProxy>(getGroup(), "pitch", this);
@@ -673,10 +698,17 @@ void BaseTrackPlayerImpl::slotTrackLoaded(TrackPointer pNewTrack,
         // TODO(XXX): Don't hesitate to delete the preceding NOTE if you think
         // that it is not needed anymore.
 
+#ifdef FLXXX3
+        m_loadedTimer.start();
+#endif
         // Update the BPM and duration values that are stored in ControlObjects
         qWarning().noquote() << "FLXXX3 loaded:" << getGroup() << m_pLoadedTrack->getInfo()
                              << "| BPM" << QString::number(m_pLoadedTrack->getBpm(), 'f', 2)
-                             << "| key" << m_pLoadedTrack->getKeyText();
+                             << "| key" << m_pLoadedTrack->getKeyText()
+#ifdef FLXXX3
+                             << "| loudness" << loudnessText(m_pLoadedTrack->getReplayGain())
+#endif
+                ;
         m_pDuration->set(m_pLoadedTrack->getDuration());
         m_pFileBPM->set(m_pLoadedTrack->getBpm());
         m_pKey->set(m_pLoadedTrack->getKey());
@@ -913,9 +945,22 @@ void BaseTrackPlayerImpl::slotSetReplayGain(mixxx::ReplayGain replayGain) {
     // this may lead to an unexpected volume change.
     // FLXXX3: the music player on the phone takes it at once (EnginePregain goes there
     // smoothly). Else a new track played at another level than all others the first time.
-    if (m_pPlay->get() == 0.0 ||
+    // The same in the DJ mode while the channel fader is down (nobody hears it on the master)
+    // and in the first seconds after loading (measuring takes well below one): a track started
+    // right away would play the whole time at the level of its file.
+    const bool now = m_pPlay->get() == 0.0 ||
             ControlObject::toBool(ConfigKey(
-                    QStringLiteral("[ReplayGain]"), QStringLiteral("PlayerLevel")))) {
+                    QStringLiteral("[ReplayGain]"), QStringLiteral("PlayerLevel")))
+#ifdef FLXXX3
+            || m_pVolume->get() <= 0.0 ||
+            (m_loadedTimer.isValid() && m_loadedTimer.elapsed() < kTakeLoudnessMillis)
+#endif
+            ;
+#ifdef FLXXX3
+    qWarning().noquote() << "FLXXX3 loudness:" << getGroup() << loudnessText(replayGain)
+                         << (now ? "taken at once" : "taken when the fader is down or it stops");
+#endif
+    if (now) {
         setReplayGain(ReplayGainSettings::deckRatio(replayGain));
     } else {
         m_replaygainPending = true;
@@ -1009,6 +1054,14 @@ void BaseTrackPlayerImpl::slotPlayToggled(double value) {
         setReplayGain(ReplayGainSettings::deckRatio(m_pLoadedTrack->getReplayGain()));
     }
 }
+
+#ifdef FLXXX3
+void BaseTrackPlayerImpl::slotVolumeChanged(double value) {
+    if (value <= 0 && m_replaygainPending && m_pLoadedTrack) {
+        setReplayGain(ReplayGainSettings::deckRatio(m_pLoadedTrack->getReplayGain()));
+    }
+}
+#endif
 
 EngineDeck* BaseTrackPlayerImpl::getEngineDeck() const {
     return m_pChannel;

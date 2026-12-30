@@ -797,10 +797,10 @@ Popup {
                     text: "Playback"
                 }
                 SwitchRow {
-                    checked: AdvSettings.values.autoGain !== 0
-                    hint: "Every track at the same loudness. A new track is measured while it plays the first time."
+                    checked: AdvSettings.values.autoGainPlayer !== 0
+                    hint: "Every track at the same loudness in PLAYER and PREPARATION (the DJ mode has its own switch). A new track is measured while it plays the first time."
                     text: "Auto gain"
-                    onClicked: AdvSettings.set("autoGain", AdvSettings.values.autoGain !== 0 ? 0 : 1)
+                    onClicked: AdvSettings.set("autoGainPlayer", AdvSettings.values.autoGainPlayer !== 0 ? 0 : 1)
                 }
                 SwitchRow {
                     checked: dialog.player.showKeys

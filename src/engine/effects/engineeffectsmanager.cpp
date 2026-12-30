@@ -165,11 +165,18 @@ void EngineEffectsManager::processInner(
         CSAMPLE* pOut,
         std::size_t numSamples,
         mixxx::audio::SampleRate sampleRate,
-        const GroupFeatureState& groupFeatures,
+        const GroupFeatureState& channelFeatures,
         CSAMPLE_GAIN oldGain,
         CSAMPLE_GAIN newGain,
         bool fadeout) {
     const QList<EngineEffectChain*>& chains = m_chainsByStage.value(stage);
+#ifdef FLXXX3
+    GroupFeatureState groupFeatures = channelFeatures;
+    groupFeatures.faderGainOld = static_cast<float>(oldGain);
+    groupFeatures.faderGainNew = static_cast<float>(newGain);
+#else
+    const GroupFeatureState& groupFeatures = channelFeatures;
+#endif
 
     if (pIn == pOut) {
         // Gain and effects are applied to the buffer in place,

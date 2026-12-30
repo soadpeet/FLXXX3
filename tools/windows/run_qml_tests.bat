@@ -6,7 +6,7 @@ rem qmltestrunner of the Windows dependency package, without a window.
 rem   run_qml_tests.bat [folder or tst_file.qml] [result file]
 rem Usually called by tools/run_tests.sh. Exit code 0 when all tests pass.
 setlocal
-if "%FLXXX3_WIN_DIR%"=="" (set "W=X:\Dev\FLXXX3-win") else (set "W=%FLXXX3_WIN_DIR%")
+if "%FLXXX3_WIN_DIR%"=="" (set "W=C:\Dev\FLXXX3-win") else (set "W=%FLXXX3_WIN_DIR%")
 for %%I in ("%~dp0..\..") do set "SRC=%%~fI"
 set "D=%W%\buildenv\mixxx-deps-2.7-x64-windows-1c20f84a\installed\x64-windows"
 set "INPUT=%~1"

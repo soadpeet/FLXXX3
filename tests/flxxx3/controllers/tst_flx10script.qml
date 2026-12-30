@@ -455,6 +455,17 @@ TestCase {
         compare(flx10._hotcueColorToPad(0xFFFFFF), 127);  // white
     }
 
+    // The pads have a second set of lights for the time SHIFT is held (status + 1): the same
+    // light goes to both, else the hot cues go dark as soon as SHIFT is pressed.
+    function test_hotcueLightsStayWithShift() {
+        const before = flx10._hotcue[2];
+        flx10._hotcue[2] = { 3: { on: true, loop: false, color: 42 } };
+        midi.sent = [];
+        flx10._renderHotcue(2, 3);
+        flx10._hotcue[2] = before;
+        compare(midi.sent, [[0x99, 2, 42], [0x9A, 2, 42]]);
+    }
+
     // A saved loop pad is lit solid; it blinks only while that loop plays.
     function test_savedLoopBlinksOnlyWhenActive() {
         const g = "[Channel1]";

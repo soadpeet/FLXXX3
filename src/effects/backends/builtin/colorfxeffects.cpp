@@ -393,7 +393,7 @@ void NoiseColorEffect::processChannel(ColorFxState* pState,
         CSAMPLE* pOutput,
         const mixxx::EngineParameters& engineParameters,
         const EffectEnableState enableState,
-        const GroupFeatureState&) {
+        const GroupFeatureState& groupFeatures) {
     float amount;
     int side;
     amountAndSide(&amount, &side);
@@ -408,10 +408,21 @@ void NoiseColorEffect::processChannel(ColorFxState* pState,
     // soft start: quiet over the first half of the knob travel
     const float level = std::pow(amount, 2.2f) * 0.5f;
     const float prev = pState->smoothedAmount;
+    // The effect runs behind the channel fader: the noise follows the fader and the crossfader
+    // itself (else it was heard at full level with the fader down).
+#ifdef FLXXX3
+    const float faderOld = groupFeatures.faderGainOld;
+    const float faderNew = groupFeatures.faderGainNew;
+#else
+    Q_UNUSED(groupFeatures);
+    const float faderOld = 1.0f;
+    const float faderNew = 1.0f;
+#endif
     const SINT channels = engineParameters.channelCount();
     const SINT frames = engineParameters.framesPerBuffer();
     for (SINT f = 0; f < frames; ++f) {
-        const float gain = (prev + (level - prev) * static_cast<float>(f + 1) / frames);
+        const float t = static_cast<float>(f + 1) / frames;
+        const float gain = (prev + (level - prev) * t) * (faderOld + (faderNew - faderOld) * t);
         for (SINT c = 0; c < channels; ++c) {
             const int ch = std::min<int>(c, 1);
             const float n = whiteNoise(&pState->noiseSeed);
