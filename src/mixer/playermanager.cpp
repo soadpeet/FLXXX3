@@ -1,5 +1,8 @@
 #include "mixer/playermanager.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QMutexLocker>
 #include <QRegularExpression>
 
@@ -93,6 +96,47 @@ inline QString getDefaultSamplerPath(UserSettingsPointer pConfig) {
 }
 
 } // anonymous namespace
+
+#ifdef Q_OS_WIN
+namespace {
+// Writes the titles of the loaded tracks for StreamVisuals: line 1 is the left
+// side (decks 1/3), line 2 the right side (decks 2/4), each "title<tab>artist".
+// With four decks the track loaded last on a side wins; if it is ejected, the
+// other deck of that side is shown again. Only active when the folder of
+// StreamVisuals exists. Called from the main thread only.
+void writeLoadedTitle(int deckIndex, const TrackPointer& pTrack) {
+    constexpr int kDecks = 4;
+    static QString s_lines[kDecks];
+    static int s_latest[2] = {0, 1};
+    if (deckIndex < 0 || deckIndex >= kDecks) {
+        return;
+    }
+    const QDir dir(qEnvironmentVariable("PROGRAMDATA") + QStringLiteral("/StreamVisuals"));
+    if (qEnvironmentVariableIsEmpty("PROGRAMDATA") || !dir.exists()) {
+        return;
+    }
+    const int side = deckIndex % 2;
+    if (pTrack) {
+        QString title = pTrack->getTitle().simplified();
+        if (title.isEmpty()) {
+            title = QFileInfo(pTrack->getLocation()).completeBaseName();
+        }
+        s_lines[deckIndex] = title + QChar('\t') + pTrack->getArtist().simplified();
+        s_latest[side] = deckIndex;
+    } else {
+        s_lines[deckIndex].clear();
+        if (s_latest[side] == deckIndex) {
+            s_latest[side] = (deckIndex + 2) % kDecks;
+        }
+    }
+    QFile file(dir.filePath(QStringLiteral("decks.txt")));
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        file.write((s_lines[s_latest[0]] + QChar('\n') + s_lines[s_latest[1]] + QChar('\n'))
+                        .toUtf8());
+    }
+}
+} // namespace
+#endif
 
 PlayerManager::PlayerManager(UserSettingsPointer pConfig,
         SoundManager* pSoundManager,
@@ -245,6 +289,11 @@ PlayerManager::PlayerManager(UserSettingsPointer pConfig,
 }
 
 PlayerManager::~PlayerManager() {
+#ifdef Q_OS_WIN
+    for (int i = 0; i < 4; ++i) {
+        writeLoadedTitle(i, TrackPointer());
+    }
+#endif
     kLogger.debug() << "Destroying";
 
     const auto locker = QMutexLocker(&m_mutex);
@@ -469,6 +518,17 @@ void PlayerManager::addDeckInner() {
                 this,
                 &PlayerManager::slotAnalyzeTrack);
     }
+
+#ifdef Q_OS_WIN
+    // Tell the streaming program which tracks are on the decks.
+    connect(pDeck, &BaseTrackPlayer::newTrackLoaded, this, [deckIndex](TrackPointer pTrack) {
+        writeLoadedTitle(deckIndex, pTrack);
+    });
+    connect(pDeck, &BaseTrackPlayer::playerEmpty, this, [deckIndex]() {
+        writeLoadedTitle(deckIndex, TrackPointer());
+    });
+    writeLoadedTitle(deckIndex, TrackPointer());
+#endif
 
     m_players[handleGroup.handle()] = pDeck;
     m_decks.append(pDeck);
